@@ -1,0 +1,136 @@
+import type {
+  AppCapabilities,
+  BootstrapSnapshot,
+  DesktopSettings,
+  ShortcutBinding,
+  WindowRole,
+} from '../../shared';
+
+export const DEFAULT_CAPABILITIES: AppCapabilities = {
+  downloads: false,
+  cloudSync: false,
+  together: false,
+  recognize: false,
+  aiAssistant: false,
+  proEq: false,
+  dlna: false,
+  customBg: false,
+  networkProxy: false,
+  ceruSourceProtocol: false,
+};
+
+export const DEFAULT_SHORTCUTS: ShortcutBinding[] = [
+  { id: 'play_pause', name: '播放 / 暂停', desc: '切换播放状态', keys: 'Ctrl+Alt+P' },
+  { id: 'prev', name: '上一首', desc: '切换到上一首', keys: 'Ctrl+Alt+Left' },
+  { id: 'next', name: '下一首', desc: '切换到下一首', keys: 'Ctrl+Alt+Right' },
+  { id: 'seek_back', name: '快退', desc: '快退 5 秒', keys: 'Ctrl+Alt+J' },
+  { id: 'seek_fwd', name: '快进', desc: '快进 5 秒', keys: 'Ctrl+Alt+L' },
+  { id: 'dlyric', name: '桌面歌词', desc: '切换桌面歌词', keys: 'Ctrl+Alt+D' },
+  { id: 'vol_down', name: '音量 -', desc: '音量降低 5%', keys: 'Ctrl+Alt+Down' },
+  { id: 'vol_up', name: '音量 +', desc: '音量提升 5%', keys: 'Ctrl+Alt+Up' },
+  { id: 'mode_seq', name: '顺序播放', desc: '切换为顺序播放', keys: 'Ctrl+Alt+4' },
+  { id: 'mode_shuf', name: '随机播放', desc: '切换为随机播放', keys: 'Ctrl+Alt+5' },
+  { id: 'mode_loop', name: '单曲循环', desc: '切换单曲循环', keys: 'Ctrl+Alt+6' },
+  { id: 'fav', name: '喜欢 / 取消喜欢', desc: '切换当前歌曲喜爱状态', keys: 'Ctrl+Alt+K' },
+];
+
+export const DEFAULT_SETTINGS: DesktopSettings = {
+  themeMode: 'auto',
+  accentIdx: 0,
+  osStyle: process.platform === 'darwin' ? 'macos' : 'windows',
+  glassLevel: 'standard',
+  prefQuality: 'flac',
+  crossfade: false,
+  lyricOffsetMs: 0,
+  lrcFonts: ['system-ui'],
+  lrcSize: 24,
+  lrcWeight: '600',
+  lrcColor: '#ffffff',
+  lrcShadow: '#000000',
+  lrcAlign: 'center',
+  lrcMaskOn: true,
+  lrcMaskColor: 'rgba(0, 0, 0, 0.4)',
+  lrcShowTrans: true,
+  lrcDoubleLine: false,
+  lrcAlwaysSongInfo: true,
+  dlStyle: 'glass',
+  dlSubMode: 'trans',
+  dlFontSize: 24,
+  dlAlign: 'center',
+  dlUseCustomStyle: false,
+  globalKeysEnabled: true,
+  globalShortcuts: DEFAULT_SHORTCUTS,
+  minimizeToTray: false,
+  pagePreload: true,
+  hdMediaCover: true,
+};
+
+export function createEmptyBootstrapSnapshot(role: WindowRole = 'main'): BootstrapSnapshot {
+  return {
+    role,
+    capabilities: { ...DEFAULT_CAPABILITIES },
+    windowState: {
+      role,
+      miniMode: false,
+      desktopLyricVisible: false,
+      desktopLyricLocked: false,
+      isElectron: true,
+    },
+    player: {
+      revision: 0,
+      playId: null,
+      track: null,
+      status: 'idle',
+      mode: 'sequential',
+      positionMs: 0,
+      durationMs: null,
+      seekable: false,
+      volume: 76,
+      muted: false,
+      quality: null,
+      queueRevision: 0,
+      error: null,
+    },
+    queue: {
+      revision: 0,
+      current: null,
+      upcoming: [],
+      historyCount: 0,
+    },
+    library: {
+      favoriteTrackIds: [],
+      playlists: [],
+      recentHistory: [],
+      local: {
+        roots: [],
+        tracks: [],
+        scanJob: null,
+      },
+    },
+    plugins: {
+      plugins: [],
+      repos: [],
+    },
+    sources: {
+      sources: [],
+      activeSourceId: null,
+      sourceEpoch: 0,
+      protocolMatrix: {
+        lxV2: 'supported',
+        ceruV3: 'planned',
+      },
+    },
+    settings: {
+      ...DEFAULT_SETTINGS,
+      lrcFonts: [...DEFAULT_SETTINGS.lrcFonts],
+      globalShortcuts: DEFAULT_SHORTCUTS.map((entry) => ({ ...entry })),
+    },
+    lyrics: {
+      playId: null,
+      trackId: null,
+      source: 'none',
+      offsetMs: 0,
+      lines: [],
+    },
+  };
+}

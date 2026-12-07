@@ -1,0 +1,168 @@
+import React from 'react';
+import { afterEach, describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { App } from '../App';
+import { MemoryDesktopClient } from '../client/MemoryDesktopClient';
+
+describe('NoraMusic Desktop Frontend (F01 / F02 / F03)', () => {
+  let client: MemoryDesktopClient;
+
+  afterEach(() => {
+    cleanup();
+    client?.dispose();
+  });
+
+  it('renders Discover, supports search without focus-jump, and shows partial catalog failure with retry (F01)', async () => {
+    client = new MemoryDesktopClient({
+      persist: false,
+      failingSearchPluginIds: ['p_cat_qq'],
+    });
+    render(<App client={client} />);
+
+    // Discover heading appears
+    expect(await screen.findByRole('heading', { name: '为你精选' })).toBeInTheDocument();
+
+    // Focusing search input must NOT jump away from Discover
+    const searchInput = screen.getByLabelText('搜索歌曲、歌手或歌单');
+    fireEvent.focus(searchInput);
+    expect(screen.getByRole('heading', { name: '为你精选' })).toBeInTheDocument();
+
+    // Pressing Enter after input navigates to Search and displays partial error + retry button
+    fireEvent.change(searchInput, { target: { value: '周杰伦' } });
+    fireEvent.keyDown(searchInput, { key: 'Enter' });
+
+    expect(await screen.findByRole('heading', { name: '“周杰伦”' })).toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toHaveTextContent(/部分曲库查询失败/);
+
+    // Clicking per-provider Retry recovers QQ catalog
+    const retryBtn = screen.getByRole('button', { name: '重试' });
+    fireEvent.click(retryBtn);
+
+    await waitFor(() => {
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+  });
+
+  it('imports local folder and relocates missing local file (F01)', async () => {
+    client = new MemoryDesktopClient({ persist: false });
+    render(<App client={client} />);
+
+    await screen.findByRole('heading', { name: '为你精选' });
+    fireEvent.click(screen.getByTitle('本地音乐'));
+
+    expect(await screen.findByRole('heading', { name: '本地资料库' })).toBeInTheDocument();
+    expect(screen.getByText(/文件缺失 · 点击重定位/)).toBeInTheDocument();
+
+    // Open import local folder dialog and confirm
+    fireEvent.click(screen.getByRole('button', { name: '导入本地目录' }));
+    expect(await screen.findByText('授权并导入本地音乐目录')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '开始导入' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('夜曲 (本地 Hi-Res 专辑)')).toBeInTheDocument();
+    });
+
+    // Click missing local file -> opens relocate modal -> confirm relocate
+    fireEvent.click(screen.getByText(/文件缺失 · 点击重定位/));
+    expect(await screen.findByText('重新定位缺失的本地文件')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '确认重定位' }));
+
+    await waitFor(() => {
+      expect(screen.queryByText(/文件缺失 · 点击重定位/)).not.toBeInTheDocument();
+    });
+  });
+
+  it('controls playback dock, queue drawer, fullplay (cover/vinyl/pure + Esc), and desktop lyric lock/unlock (F02)', async () => {
+    client = new MemoryDesktopClient({ persist: false });
+    render(<App client={client} />);
+
+    await screen.findByRole('heading', { name: '为你精选' });
+
+    // Play / pause via PlayerDock button
+    const playBtn = screen.getByRole('button', { name: '播放' });
+    fireEvent.click(playBtn);
+    expect(await screen.findByRole('button', { name: '暂停' })).toBeInTheDocument();
+
+    // Open FullPlay with F key and switch to Vinyl, then close with Esc
+    fireEvent.keyDown(window, { key: 'f' });
+    const fullPlayRegion = screen.getByLabelText('全屏沉浸播放');
+    expect(fullPlayRegion).not.toHaveClass('closed');
+
+    fireEvent.click(screen.getByRole('tab', { name: '黑胶' }));
+    expect(screen.getByRole('tab', { name: '黑胶' })).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.getByLabelText('全屏沉浸播放')).toHaveClass('closed');
+    });
+
+    // Open Desktop Lyric, lock it, and unlock via Ctrl+Alt+U
+    fireEvent.click(screen.getByRole('button', { name: '桌面歌词' }));
+    expect(await screen.findByRole('region', { name: '桌面歌词' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '锁定桌面歌词' }));
+    expect(screen.getByRole('region', { name: '桌面歌词' })).toHaveClass('locked');
+
+    fireEvent.keyDown(window, { key: 'u', ctrlKey: true, altKey: true });
+    await waitFor(() => {
+      expect(screen.getByRole('region', { name: '桌面歌词' })).not.toHaveClass('locked');
+    });
+  });
+
+  it('switches themes, manages 4-tab plugin center with install/enable separation & permission confirmation (F03)', async () => {
+    client = new MemoryDesktopClient({ persist: false });
+    render(<App client={client} />);
+
+    await screen.findByRole('heading', { name: '为你精选' });
+
+    // Open Settings -> Appearance -> Dark Theme
+    fireEvent.click(screen.getByRole('button', { name: /设置/ }));
+    expect(await screen.findByRole('heading', { name: '设置' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '深色' }));
+    await waitFor(() => {
+      expect(document.documentElement.dataset.theme).toBe('dark');
+    });
+
+    // Switch to Plugin Center -> verify 4 tabs exist
+    fireEvent.click(screen.getByRole('button', { name: /插件中心/ }));
+    expect(screen.getByRole('tab', { name: /已安装/ })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /插件商店/ })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /更新/ })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /商店源/ })).toBeInTheDocument();
+
+    // Go to Store tab and install YouTube Music plugin (installs disabled!)
+    fireEvent.click(screen.getByRole('tab', { name: /插件商店/ }));
+    const installButtons = screen.getAllByRole('button', { name: '安装' });
+    fireEvent.click(installButtons[0]);
+
+    // Switch back to Installed tab and attempt to enable -> permission modal appears
+    fireEvent.click(screen.getByRole('tab', { name: /已安装/ }));
+    const ytmSwitch = await screen.findByRole('switch', { name: '启用 YouTube Music 曲库' });
+    expect(ytmSwitch).toHaveAttribute('aria-checked', 'false');
+    fireEvent.click(ytmSwitch);
+
+    expect(await screen.findByText('插件权限授权确认')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '同意授权并启用' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('switch', { name: '停用 YouTube Music 曲库' })).toHaveAttribute(
+        'aria-checked',
+        'true'
+      );
+    });
+  });
+
+  it('renders standalone mini and lyric window roles cleanly', async () => {
+    client = new MemoryDesktopClient({ persist: false, role: 'mini' });
+    render(<App client={client} role="mini" />);
+    expect(await screen.findByRole('region', { name: '迷你播放器' })).toBeInTheDocument();
+
+    cleanup();
+    client.dispose();
+
+    client = new MemoryDesktopClient({ persist: false, role: 'lyric' });
+    render(<App client={client} role="lyric" />);
+    expect(await screen.findByRole('region', { name: '桌面歌词' })).toBeInTheDocument();
+  });
+});

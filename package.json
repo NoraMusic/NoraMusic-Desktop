@@ -1,0 +1,46 @@
+{
+  "name": "noramusic-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/desktop/main.cjs",
+  "packageManager": "pnpm@11.20.0",
+  "description": "NoraMusic desktop music player",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "build:desktop": "tsc --noEmit && vite build --base ./ && node scripts/build-desktop.mjs",
+    "start:desktop": "electron .",
+    "package:desktop": "pnpm build:desktop && electron-builder --publish never",
+    "test:host": "vitest run --config vitest.host.config.mts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "ipaddr.js": "2.3.0",
+    "music-metadata": "13.0.5",
+    "quickjs-emscripten": "0.32.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "yauzl": "3.4.0"
+  },
+  "devDependencies": {
+    "@testing-library/jest-dom": "6.9.1",
+    "@testing-library/react": "^16.3.0",
+    "@testing-library/user-event": "^14.6.1",
+    "@types/node": "^24.10.1",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@types/yauzl": "^2.10.3",
+    "@vitejs/plugin-react": "^4.4.1",
+    "electron": "45.6.1",
+    "electron-builder": "26.18.1",
+    "esbuild": "0.25.12",
+    "jsdom": "^26.1.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.4"
+  }
+}

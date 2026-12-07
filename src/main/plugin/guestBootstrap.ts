@@ -1,0 +1,158 @@
+/**
+ * Evaluated inside QuickJS before any package code. The returned dispatch
+ * functions are held by the trusted runner, and never installed on globalThis.
+ */
+export const GUEST_BOOTSTRAP = String.raw`
+(function (post, cancel, crypto) {
+  'use strict';
+  const parse = JSON.parse.bind(JSON);
+  const json = JSON.stringify.bind(JSON);
+  const pending = new Map();
+  const providers = new Map();
+  let serial = 0;
+  let plugin, listener, initialized;
+  let notifyInit;
+  const initialization = new Promise(resolve => { notifyInit = resolve; });
+
+  function call(method, args) {
+    const id = ++serial;
+    const promise = new Promise((resolve, reject) => {
+      if (pending.size >= 16) return reject(Error('Pending operation limit exceeded'));
+      const encoded = json(args);
+      pending.set(id, { resolve, reject });
+      try { post(id, method, encoded); }
+      catch (error) { pending.delete(id); reject(error); }
+    });
+    return { id, promise };
+  }
+  function stop(id) {
+    if (pending.delete(id)) cancel(id);
+  }
+  function rpc(method, args) { return call(method, args).promise; }
+  function setTimeout(fn, delay = 0, ...args) {
+    if (typeof fn !== 'function') throw TypeError('Expected a timer callback');
+    const timer = call('timer.wait', { delay: Number(delay) || 0 });
+    timer.promise.then(() => fn(...args)).catch(() => {});
+    return timer.id;
+  }
+  const noop = () => {};
+  const logger = Object.freeze({ log: noop, debug: noop, info: noop, warn: noop, error: noop });
+  const context = Object.freeze({
+    catalog: Object.freeze({
+      register(key, provider) {
+        if (typeof key !== 'string' || !provider || typeof provider !== 'object' || providers.has(key) || providers.size >= 16)
+          throw Error('Invalid provider registration');
+        const methods = Object.create(null);
+        for (const method of ['search', 'discover', 'getPlaylist']) {
+          if (typeof provider[method] === 'function') methods[method] = provider[method].bind(provider);
+        }
+        providers.set(key, methods);
+      }
+    }),
+    net: Object.freeze({ request: (permissionKey, input) => rpc('net.request', { permissionKey, input }) }),
+    kv: Object.freeze({
+      get: async key => (await rpc('kv.get', { key })).value,
+      set: (key, value) => rpc('kv.set', { key, value }),
+      delete: key => rpc('kv.delete', { key })
+    }),
+    log: logger
+  });
+
+  const buffer = Object.freeze({
+    from(value, encoding = 'utf8') {
+      if (Array.isArray(value) || ArrayBuffer.isView(value)) return Uint8Array.from(value);
+      return Uint8Array.from(parse(crypto('buffer.from', json([String(value), encoding]))));
+    },
+    bufToString(value, encoding = 'utf8') { return crypto('buffer.toString', json([Array.from(value), encoding])); },
+    toBase64: value => crypto('base64', String(value)),
+    fromBase64: value => crypto('unbase64', String(value))
+  });
+  const toBytes = value => typeof value === 'string' ? buffer.from(value) : value;
+  const cryptoUtils = Object.freeze({
+    md5: value => crypto('md5', String(value)),
+    sha256: value => crypto('sha256', String(value)),
+    randomBytes: size => Uint8Array.from(parse(crypto('randomBytes', json(size)))),
+    aesEncrypt: (value, mode, key, iv) => Uint8Array.from(parse(crypto('aesEncrypt',
+      json([Array.from(toBytes(value)), mode, Array.from(toBytes(key)), iv == null ? [] : Array.from(toBytes(iv))])))),
+    rsaEncrypt: (value, key) => Uint8Array.from(parse(crypto('rsaEncrypt', json([Array.from(toBytes(value)), key]))))
+  });
+  function lxApi(scriptInfo) {
+    return Object.freeze({
+      version: '2.0.0', env: 'desktop',
+      EVENT_NAMES: Object.freeze({ request: 'request', inited: 'inited', updateAlert: 'updateAlert' }),
+      currentScriptInfo: Object.freeze(scriptInfo),
+      utils: Object.freeze({ buffer, crypto: cryptoUtils }),
+      on(name, handler) {
+        if (name !== 'request' || typeof handler !== 'function' || listener) throw Error('Invalid LX handler');
+        listener = handler;
+        return Promise.resolve();
+      },
+      send(name, payload) {
+        if (name === 'updateAlert') return Promise.resolve();
+        if (name !== 'inited' || initialized) throw Error('Invalid LX event');
+        initialized = true;
+        notifyInit(payload);
+        return Promise.resolve();
+      },
+      request(url, options, cb) {
+        if (typeof options === 'function') { cb = options; options = {}; }
+        if (typeof cb !== 'function') throw TypeError('Expected an LX request callback');
+        const task = call('lx.request', { url, input: options ?? {} });
+        task.promise.then(response => {
+          let body = response.body;
+          try { body = parse(body); } catch {}
+          return cb(null, { ...response, statusCode: response.status, body }, body);
+        }, error => cb(error, null, undefined)).catch(() => {});
+        return () => stop(task.id);
+      }
+    });
+  }
+  Object.assign(globalThis, { setTimeout, clearTimeout: stop, console: logger, definePlugin: value => value });
+  return Object.freeze({
+    configure(source, runtime, scriptInfo) {
+      if (runtime === 'lx') {
+        Object.defineProperty(globalThis, 'lx', { value: lxApi(parse(scriptInfo)) });
+        (0, eval)(source);
+        return;
+      }
+      const module = { exports: {} };
+      Function('module', 'exports', 'definePlugin', '"use strict";\n' + source)(module, module.exports, globalThis.definePlugin);
+      plugin = module.exports.default ?? module.exports;
+      if (!plugin || typeof plugin.setup !== 'function') throw Error('Expected module.exports = definePlugin({ setup })');
+    },
+    async dispatch(phase, encoded, requestId, deadline) {
+      const args = parse(encoded);
+      let result;
+      if (phase === 'lx.init') {
+        result = await initialization;
+        if (typeof listener !== 'function') throw Error('Missing LX request handler');
+      } else if (phase === 'lx.musicUrl') {
+        result = await listener(args);
+      } else if (phase === 'setup') {
+        providers.clear();
+        await plugin.setup(context);
+        result = Array.from(providers, ([key, methods]) => ({ key, methods: Object.keys(methods) }));
+      } else if (phase === 'migrate') {
+        if (typeof plugin.migrate === 'function') await plugin.migrate(Object.freeze({ ...args, kv: context.kv }));
+        result = { migrated: typeof plugin.migrate === 'function' };
+      } else {
+        const method = providers.get(args.providerKey)?.[phase];
+        if (!method) throw Error('Missing Provider method');
+        result = await method(args.input, Object.freeze({
+          requestId, deadline, remainingMs: () => Math.max(0, deadline - Date.now()),
+          signal: Object.freeze({ get aborted() { return Date.now() >= deadline; } })
+        }));
+      }
+      return json(result === undefined ? null : result);
+    },
+    deliver(id, ok, encoded) {
+      const task = pending.get(id);
+      if (!task) return;
+      pending.delete(id);
+      if (ok) task.resolve(parse(encoded));
+      else task.reject(Error('Host operation unavailable'));
+    },
+    finish() { pending.clear(); }
+  });
+})
+`;

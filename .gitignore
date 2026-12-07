@@ -1,0 +1,45 @@
+node_modules/
+.npm-cache/
+dist/
+out/
+coverage/
+.vite/
+*.log
+.DS_Store
+Thumbs.db
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.local
+*.pem
+*.key
+*.pfx
+*.p12
+*.jks
+*.keystore
+*.mobileprovision
+*.provisionprofile
+*.csr
+.npmrc.local
+certs/local/
+secrets/
+
+# Local state and generated files
+.idea/
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+*.tsbuildinfo
+.cache/
+.tmp/
+
+# Release packages
+*.exe
+*.msi
+*.dmg
+*.blockmap
+*.nmp

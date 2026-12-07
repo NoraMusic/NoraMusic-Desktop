@@ -1,0 +1,899 @@
+import React, { useEffect, useState } from 'react';
+import {
+  useDesktopClient,
+  usePluginsSnapshot,
+  useSourcesSnapshot,
+} from '../client';
+import { useNavigation } from '../state/NavigationContext';
+import { useUI } from '../state/UIContext';
+import { CloseIcon } from './Icons';
+
+export const ModalShell: React.FC = () => {
+  const client = useDesktopClient();
+  const pluginsSnap = usePluginsSnapshot();
+  const sourcesSnap = useSourcesSnapshot();
+  const nav = useNavigation();
+  const ui = useUI();
+
+  const [playlistName, setPlaylistName] = useState('');
+  const [repoName, setRepoName] = useState('');
+  const [repoUrl, setRepoUrl] = useState('');
+  const [srcMode, setSrcMode] = useState<'url' | 'file'>('url');
+  const [srcUrl, setSrcUrl] = useState('');
+  const [srcName, setSrcName] = useState('');
+  const [srcFileName, setSrcFileName] = useState('lx-custom-source-v2.js');
+  const [folderName, setFolderName] = useState('本地 Hi-Res 专辑');
+  const [relocatePath, setRelocatePath] = useState('');
+  const [clearPluginData, setClearPluginData] = useState(false);
+
+  const modal = ui.modal;
+
+  useEffect(() => {
+    if (!modal) return;
+    if (modal.kind === 'createPlaylist') setPlaylistName('');
+    if (modal.kind === 'addRepo') {
+      setRepoName('');
+      setRepoUrl('');
+    }
+    if (modal.kind === 'importSource') {
+      setSrcMode(modal.initialMode);
+      setSrcUrl('');
+      setSrcName('');
+      setSrcFileName('lx-custom-source-v2.js');
+    }
+    if (modal.kind === 'relocateLocalFile') {
+      setRelocatePath(modal.oldPath ? `新目录/${modal.oldPath}` : '新目录/已恢复音频.flac');
+    }
+    if (modal.kind === 'pluginDetail') {
+      setClearPluginData(false);
+    }
+  }, [modal]);
+
+  if (!modal) return null;
+
+  const renderBody = () => {
+    switch (modal.kind) {
+      case 'createPlaylist': {
+        const submit = async () => {
+          const res = await client.library.createPlaylist({ name: playlistName });
+          if (res.ok) {
+            ui.closeModal();
+            ui.showToast(`已创建空歌单「${res.data.name}」`);
+            nav.openPlaylist(res.data.id);
+          } else {
+            ui.showToast(res.error.message);
+          }
+        };
+        return (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <h3 style={{ margin: 0, fontSize: 16 }}>新建自建歌单</h3>
+              <button type="button" className="ic-btn" onClick={ui.closeModal} aria-label="关闭弹窗">
+                <CloseIcon size={14} />
+              </button>
+            </div>
+            <p style={{ margin: '8px 0 12px', fontSize: 12.5, color: 'var(--text-3)' }}>
+              新建歌单默认 0 首曲目，支持同时收藏本地音频与跨曲库线上歌曲。
+            </p>
+            <input
+              autoFocus
+              className="input"
+              placeholder="输入歌单名称（如：深夜无损精选）"
+              value={playlistName}
+              onChange={(e) => setPlaylistName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void submit();
+              }}
+            />
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+              <button type="button" className="btn" onClick={ui.closeModal}>
+                取消
+              </button>
+              <button type="button" className="btn primary" onClick={() => void submit()}>
+                创建歌单
+              </button>
+            </div>
+          </>
+        );
+      }
+
+      case 'confirmClearQueue':
+        return (
+          <>
+            <h3 style={{ margin: '0 0 8px', fontSize: 16 }}>清空待播清单</h3>
+            <p style={{ margin: '0 0 16px', fontSize: 13, color: 'var(--text-2)' }}>
+              将清空接下来所有的待播曲目，当前正在播放的曲目和播放历史不会被删除。
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button type="button" className="btn" onClick={ui.closeModal}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="danger-btn"
+                onClick={async () => {
+                  await client.queue.clearUpcoming();
+                  ui.closeModal();
+                  ui.showToast('已清空待播清单');
+                }}
+              >
+                确认清空
+              </button>
+            </div>
+          </>
+        );
+
+      case 'importLocalFolder': {
+        const submit = async () => {
+          ui.closeModal();
+          const res = await client.library.importLocalFolder({ folderName });
+          if (res.ok) {
+            ui.showToast(`已授权并导入本地目录「${folderName}」`);
+          } else {
+            ui.showToast(res.error.message);
+          }
+        };
+        return (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <h3 style={{ margin: 0, fontSize: 16 }}>授权并导入本地音乐目录</h3>
+              <button type="button" className="ic-btn" onClick={ui.closeModal} aria-label="关闭弹窗">
+                <CloseIcon size={14} />
+              </button>
+            </div>
+            <p style={{ margin: '8px 0 12px', fontSize: 12.5, color: 'var(--text-3)' }}>
+              扫描 MP3 / AAC / M4A / FLAC 文件、提取封面与内嵌标签，按规范化路径自动去重。
+            </p>
+            <input
+              autoFocus
+              className="input"
+              placeholder="输入目录显示名（在 Electron 中将调用系统目录选择器）"
+              value={folderName}
+              onChange={(e) => setFolderName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void submit();
+              }}
+            />
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+              <button type="button" className="btn" onClick={ui.closeModal}>
+                取消
+              </button>
+              <button type="button" className="btn primary" onClick={() => void submit()}>
+                开始导入
+              </button>
+            </div>
+          </>
+        );
+      }
+
+      case 'relocateLocalFile': {
+        const submit = async () => {
+          const res = await client.library.relocateLocalFile({
+            fileId: modal.fileId,
+            newDisplayPath: relocatePath,
+          });
+          if (res.ok) {
+            ui.closeModal();
+            ui.showToast(`已重新定位「${modal.trackTitle}」，原收藏与歌单引用已保留`);
+          } else {
+            ui.showToast(res.error.message);
+          }
+        };
+        return (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <h3 style={{ margin: 0, fontSize: 16 }}>重新定位缺失的本地文件</h3>
+              <button type="button" className="ic-btn" onClick={ui.closeModal} aria-label="关闭弹窗">
+                <CloseIcon size={14} />
+              </button>
+            </div>
+            <p style={{ margin: '8px 0 10px', fontSize: 12.5, color: 'var(--text-2)' }}>
+              曲目「{modal.trackTitle}」原路径不可访问（{modal.oldPath || '未知路径'}）。重新定位后将保留持久 fileId、收藏和歌单记录。
+            </p>
+            <input
+              autoFocus
+              className="input mono"
+              value={relocatePath}
+              onChange={(e) => setRelocatePath(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void submit();
+              }}
+            />
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+              <button type="button" className="btn" onClick={ui.closeModal}>
+                取消
+              </button>
+              <button type="button" className="btn primary" onClick={() => void submit()}>
+                确认重定位
+              </button>
+            </div>
+          </>
+        );
+      }
+
+      case 'pluginPermission': {
+        const p = pluginsSnap.plugins.find((x) => x.id === modal.pluginId);
+        if (!p) return null;
+        const targetPerms =
+          modal.mode === 'update'
+            ? p.permissions.filter((g) => g.isNewInCandidate)
+            : p.permissions.filter((g) => !g.granted);
+
+        const confirm = async () => {
+          if (modal.mode === 'update') {
+            const res = await client.plugins.updatePlugin({
+              pluginId: p.id,
+              approveNewPermissions: true,
+            });
+            if (res.ok) {
+              ui.closeModal();
+              ui.showToast(`已授权并更新「${p.name}」至最新版本`);
+            } else {
+              ui.showToast(res.error.message);
+            }
+          } else {
+            const res = await client.plugins.setEnabled({
+              pluginId: p.id,
+              enabled: true,
+              grantedPermissionKeys: p.permissions.map((g) => g.key),
+            });
+            if (res.ok) {
+              ui.closeModal();
+              ui.showToast(`已授权并启用「${p.name}」`);
+            } else {
+              ui.showToast(res.error.message);
+            }
+          }
+        };
+
+        return (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <h3 style={{ margin: 0, fontSize: 16 }}>
+                {modal.mode === 'update' ? '更新权限确认' : '插件权限授权确认'}
+              </h3>
+              <button type="button" className="ic-btn" onClick={ui.closeModal} aria-label="关闭弹窗">
+                <CloseIcon size={14} />
+              </button>
+            </div>
+            <p style={{ margin: '8px 0 12px', fontSize: 12.5, color: 'var(--text-2)' }}>
+              {modal.mode === 'update'
+                ? `升级「${p.name}」至 v${p.candidateVersion} 申请以下新增权限。拒绝授权将继续保留当前版本 v${p.version} 运行。`
+                : `启用「${p.name}」（${p.publisherName} · v${p.version}）前，请确认其网络访问域权限：`}
+            </p>
+            <div className="perm-box">
+              {targetPerms.map((g) => (
+                <div key={g.key} className="perm-item">
+                  <div>
+                    <div style={{ fontWeight: 600 }}>
+                      {g.name} {g.required ? '(必需)' : '(可选)'}
+                    </div>
+                    <div style={{ color: 'var(--text-3)', marginTop: 2 }}>{g.reason}</div>
+                    <div className="perm-origin-list">
+                      {g.origins.map((o) => (
+                        <span key={o} className="mini-tag mono">
+                          {o}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+              <button type="button" className="btn" onClick={ui.closeModal}>
+                拒绝并保持现状
+              </button>
+              <button type="button" className="btn primary" onClick={() => void confirm()}>
+                {modal.mode === 'update' ? '同意新增权限并更新' : '同意授权并启用'}
+              </button>
+            </div>
+          </>
+        );
+      }
+
+      case 'pluginImportPreflight': {
+        const pre = modal.preflight;
+        return (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <h3 style={{ margin: 0, fontSize: 16 }}>本地包导入预检</h3>
+              <button type="button" className="ic-btn" onClick={ui.closeModal} aria-label="关闭弹窗">
+                <CloseIcon size={14} />
+              </button>
+            </div>
+            <div style={{ margin: '8px 0', fontSize: 12.5, color: 'var(--text-2)' }}>
+              文件：<span className="mono">{pre.fileName}</span>
+            </div>
+
+            {pre.error ? (
+              <div className="perm-box" style={{ borderColor: 'var(--accent-vivid)' }}>
+                <strong style={{ color: 'var(--accent-text)', fontSize: 13 }}>
+                  校验失败（{pre.error.code}）
+                </strong>
+                <div style={{ fontSize: 12.5 }}>{pre.error.message}</div>
+                {pre.error.traceId && (
+                  <div className="mono" style={{ fontSize: 11, color: 'var(--text-3)' }}>
+                    traceId: {pre.error.traceId}
+                  </div>
+                )}
+              </div>
+            ) : pre.fileKind === 'nmp' && pre.plugin ? (
+              <>
+                {pre.warning && (
+                  <p style={{ margin: '6px 0 10px', fontSize: 12, color: 'var(--accent-text)' }}>
+                    {pre.warning}
+                  </p>
+                )}
+                <div className="perm-box">
+                  <div style={{ fontSize: 13, fontWeight: 600 }}>
+                    {pre.plugin.name} · v{pre.plugin.version}
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--text-3)' }}>
+                    发布者：{pre.plugin.publisherName} · 来源：
+                    {pre.plugin.installSource === 'localSigned' ? '本地签名包' : '本地未签名包'}
+                  </div>
+                  <div className="mono" style={{ fontSize: 11, color: 'var(--text-3)' }}>
+                    SHA-256: {pre.plugin.artifactSha256}
+                  </div>
+                  {pre.plugin.permissions.map((g) => (
+                    <div key={g.key} style={{ fontSize: 12 }}>
+                      申请权限：{g.name} → <span className="mono">{g.origins.join(', ')}</span>
+                    </div>
+                  ))}
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+                  <button type="button" className="btn" onClick={ui.closeModal}>
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={async () => {
+                      const res = await client.plugins.confirmLocalInstall({
+                        operationId: pre.operationId,
+                      });
+                      if (res.ok) {
+                        ui.closeModal();
+                        nav.openSettingsTab('plugins', 'installed');
+                        ui.showToast(`已安装「${pre.plugin!.name}」（默认停用，请手动启用并确认权限）`);
+                      } else {
+                        ui.showToast(res.error.message);
+                      }
+                    }}
+                  >
+                    确认安装（默认停用）
+                  </button>
+                </div>
+              </>
+            ) : pre.fileKind === 'lx_js' && pre.sourceDraft ? (
+              <>
+                <div className="perm-box">
+                  <div style={{ fontSize: 13, fontWeight: 600 }}>{pre.sourceDraft.name}</div>
+                  <div style={{ fontSize: 12, color: 'var(--text-3)' }}>
+                    协议：LX 2.0.0 musicUrl · 支持平台：{pre.sourceDraft.platforms.join(' / ')}
+                  </div>
+                  <div className="mono" style={{ fontSize: 11, color: 'var(--text-3)' }}>
+                    摘要：{pre.sourceDraft.scriptDigest}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+                  <button type="button" className="btn" onClick={ui.closeModal}>
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={async () => {
+                      const res = await client.sources.importFromFile({ fileName: pre.fileName });
+                      if (res.ok) {
+                        ui.closeModal();
+                        nav.openSettingsTab('sources');
+                        ui.showToast(`已导入 LX 音源「${res.data.name}」，请确认域后激活`);
+                      } else {
+                        ui.showToast(res.error.message);
+                      }
+                    }}
+                  >
+                    分流导入至音乐源
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="perm-box">
+                  <div style={{ fontSize: 12.5 }}>{pre.warning}</div>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 16 }}>
+                  <button type="button" className="btn primary" onClick={ui.closeModal}>
+                    知道了
+                  </button>
+                </div>
+              </>
+            )}
+          </>
+        );
+      }
+
+      case 'pluginDetail': {
+        const p = pluginsSnap.plugins.find((x) => x.id === modal.pluginId);
+        if (!p) return null;
+        return (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: 16 }}>{p.name}</h3>
+                <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-3)', marginTop: 2 }}>
+                  {p.id} · v{p.version} · API v{p.apiVersion}
+                </div>
+              </div>
+              <button type="button" className="ic-btn" onClick={ui.closeModal} aria-label="关闭弹窗">
+                <CloseIcon size={14} />
+              </button>
+            </div>
+            <p style={{ margin: '10px 0 12px', fontSize: 12.5, color: 'var(--text-2)' }}>
+              {p.description}
+            </p>
+            <div className="perm-box">
+              <div style={{ fontSize: 12, color: 'var(--text-3)' }}>
+                发布者：{p.publisherName}（<span className="mono">{p.publisherId}</span>）
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--text-3)' }}>
+                状态：<strong style={{ color: 'var(--text-1)' }}>{p.state}</strong> · 摘要：
+                <span className="mono">{p.artifactSha256.slice(0, 14)}…</span>
+              </div>
+              {p.previousVersion && (
+                <div style={{ fontSize: 12, color: 'var(--text-3)' }}>
+                  上一可用版本：<span className="mono">v{p.previousVersion}</span>
+                </div>
+              )}
+            </div>
+
+            <div style={{ marginTop: 12 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>权限与授权账本</div>
+              <div className="perm-box">
+                {p.permissions.map((g) => (
+                  <div key={g.key} className="perm-item">
+                    <div>
+                      <div style={{ fontWeight: 600 }}>
+                        {g.name} {g.required ? '· 必需' : '· 可选'}
+                      </div>
+                      <div style={{ color: 'var(--text-3)' }}>{g.reason}</div>
+                      <div className="perm-origin-list">
+                        {g.origins.map((o) => (
+                          <span key={o} className="mini-tag mono">
+                            {o}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    {p.installed && g.granted && (
+                      <button
+                        type="button"
+                        className="danger-btn"
+                        style={{ padding: '4px 9px', fontSize: 11.5 }}
+                        onClick={async () => {
+                          await client.plugins.revokePermission({
+                            pluginId: p.id,
+                            permissionKey: g.key,
+                          });
+                          ui.showToast(
+                            g.required
+                              ? `已撤销必需权限并停用「${p.name}」`
+                              : `已撤销可选权限`
+                          );
+                        }}
+                      >
+                        撤销
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {p.installed && (
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  marginTop: 12,
+                  fontSize: 12,
+                  color: 'var(--text-3)',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={clearPluginData}
+                  onChange={(e) => setClearPluginData(e.target.checked)}
+                />
+                卸载时同时清理该插件的私有 KV 数据（不影响你的收藏与歌单）
+              </label>
+            )}
+
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 8,
+                marginTop: 16,
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ display: 'flex', gap: 6 }}>
+                {p.installed && p.rollbackAvailable && p.previousVersion && (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={async () => {
+                      const res = await client.plugins.rollbackPlugin({ pluginId: p.id });
+                      if (res.ok) {
+                        ui.showToast(`已将「${p.name}」回退至 v${p.previousVersion}（KV 快照已还原）`);
+                      } else {
+                        ui.showToast(res.error.message);
+                      }
+                    }}
+                  >
+                    回退至 v{p.previousVersion}
+                  </button>
+                )}
+                {p.installed && (
+                  <button
+                    type="button"
+                    className="danger-btn"
+                    onClick={async () => {
+                      await client.plugins.uninstallPlugin({
+                        pluginId: p.id,
+                        clearData: clearPluginData,
+                      });
+                      ui.closeModal();
+                      ui.showToast(`已卸载「${p.name}」，收藏与歌单已保留`);
+                    }}
+                  >
+                    卸载插件
+                  </button>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', gap: 6 }}>
+                {p.installed && p.hasUpdate && (
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={async () => {
+                      const res = await client.plugins.updatePlugin({ pluginId: p.id });
+                      if (res.ok) {
+                        ui.showToast(`已更新「${p.name}」至最新版本`);
+                      } else if (res.error.code === 'PLUGIN_PERMISSION_REQUIRED') {
+                        ui.openModal({ kind: 'pluginPermission', pluginId: p.id, mode: 'update' });
+                      } else {
+                        ui.showToast(res.error.message);
+                      }
+                    }}
+                  >
+                    更新至 v{p.candidateVersion}
+                  </button>
+                )}
+                {!p.installed && (
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={async () => {
+                      await client.plugins.installFromStore({ pluginId: p.id });
+                      ui.showToast(`已安装「${p.name}」（默认停用，可在「已安装」中启用）`);
+                    }}
+                  >
+                    安装插件
+                  </button>
+                )}
+                <button type="button" className="btn" onClick={ui.closeModal}>
+                  关闭
+                </button>
+              </div>
+            </div>
+          </>
+        );
+      }
+
+      case 'addRepo': {
+        const submit = async () => {
+          const res = await client.plugins.addRepo({ name: repoName, url: repoUrl });
+          if (res.ok) {
+            ui.closeModal();
+            ui.showToast('已添加商店源并同步索引');
+          } else {
+            ui.showToast(res.error.message);
+          }
+        };
+        return (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <h3 style={{ margin: 0, fontSize: 16 }}>添加商店源</h3>
+              <button type="button" className="ic-btn" onClick={ui.closeModal} aria-label="关闭弹窗">
+                <CloseIcon size={14} />
+              </button>
+            </div>
+            <p style={{ margin: '8px 0 12px', fontSize: 12.5, color: 'var(--text-3)' }}>
+              输入 HTTPS 索引地址（registry.json）或 GitHub 仓库链接。
+            </p>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <input
+                autoFocus
+                className="input"
+                placeholder="商店源名称（如：社区扩展源）"
+                value={repoName}
+                onChange={(e) => setRepoName(e.target.value)}
+              />
+              <input
+                className="input mono"
+                placeholder="https://github.com/org/repo 或 https://.../registry.json"
+                value={repoUrl}
+                onChange={(e) => setRepoUrl(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void submit();
+                }}
+              />
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+              <button type="button" className="btn" onClick={ui.closeModal}>
+                取消
+              </button>
+              <button type="button" className="btn primary" onClick={() => void submit()}>
+                添加并同步
+              </button>
+            </div>
+          </>
+        );
+      }
+
+      case 'importSource': {
+        const submit = async () => {
+          if (srcMode === 'url') {
+            const res = await client.sources.importFromUrl({ url: srcUrl, name: srcName });
+            if (res.ok) {
+              ui.closeModal();
+              ui.showToast(`已导入 LX 音源「${res.data.name}」，请确认域后激活`);
+            } else {
+              ui.showToast(res.error.message);
+            }
+          } else {
+            const res = await client.sources.importFromFile({ fileName: srcFileName });
+            if (res.ok) {
+              ui.closeModal();
+              ui.showToast(`已导入本地 LX 音源「${res.data.name}」`);
+            } else {
+              ui.showToast(res.error.message);
+            }
+          }
+        };
+        return (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <h3 style={{ margin: 0, fontSize: 16 }}>导入 LX 播放音源（v2.0.0）</h3>
+              <button type="button" className="ic-btn" onClick={ui.closeModal} aria-label="关闭弹窗">
+                <CloseIcon size={14} />
+              </button>
+            </div>
+            <div className="seg-control" style={{ margin: '12px 0' }}>
+              <button
+                type="button"
+                className={`seg-tab ${srcMode === 'url' ? 'active' : ''}`}
+                onClick={() => setSrcMode('url')}
+              >
+                HTTPS URL 导入
+              </button>
+              <button
+                type="button"
+                className={`seg-tab ${srcMode === 'file' ? 'active' : ''}`}
+                onClick={() => setSrcMode('file')}
+              >
+                本地 .js 脚本
+              </button>
+            </div>
+
+            {srcMode === 'url' ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <input
+                  autoFocus
+                  className="input"
+                  placeholder="音源备注名（可选）"
+                  value={srcName}
+                  onChange={(e) => setSrcName(e.target.value)}
+                />
+                <input
+                  className="input mono"
+                  placeholder="https://example.com/lx-source.js"
+                  value={srcUrl}
+                  onChange={(e) => setSrcUrl(e.target.value)}
+                />
+                <div className="chips">
+                  <button
+                    type="button"
+                    className="var-chip"
+                    onClick={() => {
+                      setSrcName('LX 社区聚合样本');
+                      setSrcUrl('https://raw.githubusercontent.com/mynora/sources/main/lx-sample-v2.js');
+                    }}
+                  >
+                    填入 LX 示例链接
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <input
+                  autoFocus
+                  className="input mono"
+                  placeholder="脚本文件名（如 lx-source.js）"
+                  value={srcFileName}
+                  onChange={(e) => setSrcFileName(e.target.value)}
+                />
+                <span style={{ fontSize: 12, color: 'var(--text-3)' }}>
+                  也可直接将 `.js` 脚本拖放至主窗口任意位置完成识别和导入。
+                </span>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+              <button type="button" className="btn" onClick={ui.closeModal}>
+                取消
+              </button>
+              <button type="button" className="btn primary" onClick={() => void submit()}>
+                导入到已保存列表
+              </button>
+            </div>
+          </>
+        );
+      }
+
+      case 'sourcePermission': {
+        const src = sourcesSnap.sources.find((s) => s.id === modal.sourceId);
+        if (!src) return null;
+        return (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <h3 style={{ margin: 0, fontSize: 16 }}>确认音源网络访问域</h3>
+              <button type="button" className="ic-btn" onClick={ui.closeModal} aria-label="关闭弹窗">
+                <CloseIcon size={14} />
+              </button>
+            </div>
+            <p style={{ margin: '8px 0 12px', fontSize: 12.5, color: 'var(--text-2)' }}>
+              LX 音源「{src.name}」请求访问以下 HTTPS 域名以解析歌曲播放地址，授权绑定脚本摘要（
+              <span className="mono">{src.scriptDigest}</span>）。
+            </p>
+            <div className="perm-box">
+              {src.pendingOrigins.map((origin) => (
+                <span key={origin} className="mini-tag mono">
+                  {origin}
+                </span>
+              ))}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+              <button type="button" className="btn" onClick={ui.closeModal}>
+                暂不授权
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                onClick={async () => {
+                  await client.sources.approveOrigins({
+                    sourceId: src.id,
+                    origins: src.pendingOrigins,
+                  });
+                  if (modal.activateAfter) {
+                    const actRes = await client.sources.activate({ sourceId: src.id });
+                    if (actRes.ok) {
+                      ui.showToast(`已授权并激活音源「${src.name}」`);
+                    }
+                  } else {
+                    ui.showToast(`已确认「${src.name}」网络域授权`);
+                  }
+                  ui.closeModal();
+                }}
+              >
+                {modal.activateAfter ? '确认域并激活音源' : '确认域授权'}
+              </button>
+            </div>
+          </>
+        );
+      }
+
+      case 'sourceDetail': {
+        const src = sourcesSnap.sources.find((s) => s.id === modal.sourceId);
+        if (!src) return null;
+        return (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <h3 style={{ margin: 0, fontSize: 16 }}>{src.name}</h3>
+              <button type="button" className="ic-btn" onClick={ui.closeModal} aria-label="关闭弹窗">
+                <CloseIcon size={14} />
+              </button>
+            </div>
+            <p style={{ margin: '8px 0 12px', fontSize: 12.5, color: 'var(--text-2)' }}>
+              {src.description}
+            </p>
+            <div className="perm-box">
+              <div style={{ fontSize: 12 }}>
+                协议：<strong>{src.protocol.toUpperCase()}</strong> · 版本：
+                <span className="mono">v{src.version}</span> · 握手状态：{src.handshakeStatus}
+              </div>
+              <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-3)' }}>
+                摘要：{src.scriptDigest}
+              </div>
+              <div style={{ fontSize: 12 }}>
+                支持平台：{src.platforms.join(' / ')} · 音质：{src.qualities.join(' / ')}
+              </div>
+              {src.lastTest && (
+                <div style={{ fontSize: 12, color: 'var(--text-2)' }}>
+                  最近测试：{src.lastTest.message}（{src.lastTest.testedAt}）
+                </div>
+              )}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+              {src.pendingOrigins.length > 0 && (
+                <button
+                  type="button"
+                  className="btn primary"
+                  onClick={() =>
+                    ui.openModal({
+                      kind: 'sourcePermission',
+                      sourceId: src.id,
+                      activateAfter: false,
+                    })
+                  }
+                >
+                  确认待授权域
+                </button>
+              )}
+              <button type="button" className="btn" onClick={ui.closeModal}>
+                关闭
+              </button>
+            </div>
+          </>
+        );
+      }
+
+      case 'capabilityNotice':
+        return (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <h3 style={{ margin: 0, fontSize: 16 }}>{modal.title}</h3>
+              <button type="button" className="ic-btn" onClick={ui.closeModal} aria-label="关闭弹窗">
+                <CloseIcon size={14} />
+              </button>
+            </div>
+            <p style={{ margin: '10px 0 16px', fontSize: 13, lineHeight: 1.6, color: 'var(--text-2)' }}>
+              {modal.description}
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <button type="button" className="btn primary" onClick={ui.closeModal}>
+                知道了
+              </button>
+            </div>
+          </>
+        );
+    }
+  };
+
+  return (
+    <div
+      id="modal-shell"
+      className="modal-mask"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) ui.closeModal();
+      }}
+    >
+      <div
+        id="modal-body"
+        className="modal-card lg-surface"
+        role="dialog"
+        aria-modal="true"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {renderBody()}
+      </div>
+    </div>
+  );
+};

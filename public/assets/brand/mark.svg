@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512"
+     role="img" aria-label="NoraMusic">
+  <title>NoraMusic 标记</title>
+  <defs>
+    <linearGradient id="pillar" gradientUnits="userSpaceOnUse"
+                    x1="142" y1="142" x2="370" y2="378">
+      <stop offset="0%"   stop-color="#DCE2EC"/>
+      <stop offset="55%"  stop-color="#C2CBD9"/>
+      <stop offset="100%" stop-color="#9CA6B8"/>
+    </linearGradient>
+
+    <linearGradient id="ribbon" gradientUnits="userSpaceOnUse"
+                    x1="169" y1="169" x2="343" y2="351">
+      <stop offset="0%"   stop-color="#FFFFFF"/>
+      <stop offset="58%"  stop-color="#E7ECF3"/>
+      <stop offset="100%" stop-color="#C5CEDD"/>
+    </linearGradient>
+
+    <linearGradient id="dot" gradientUnits="userSpaceOnUse"
+                    x1="322" y1="141" x2="364" y2="183">
+      <stop offset="0%"   stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#CFD7E5"/>
+    </linearGradient>
+
+    <filter id="layerShadow" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="8" stdDeviation="9" flood-color="#000000" flood-opacity="0.32"/>
+    </filter>
+  </defs>
+
+  <!-- 音律 N · Monogram -->
+  <rect x="142" y="142" width="54" height="236" rx="27" fill="url(#pillar)"/>
+  <rect x="316" y="214" width="54" height="164" rx="27" fill="url(#pillar)"/>
+  <path d="M169 169 L343 351" fill="none" stroke="url(#ribbon)"
+        stroke-width="54" stroke-linecap="round" filter="url(#layerShadow)"/>
+  <circle cx="343" cy="162" r="27" fill="url(#dot)"/>
+</svg>

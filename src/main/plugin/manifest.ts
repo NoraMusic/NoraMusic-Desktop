@@ -1,0 +1,282 @@
+import type { DiscoverSection, PluginKind } from '../../shared';
+
+export interface NmpPermissionDeclaration {
+  key: string;
+  name: string;
+  required?: boolean;
+  origins?: string[];
+  reason: string;
+}
+
+export interface NmpProviderDeclaration {
+  key: string;
+  platforms: string[];
+  methods: Array<'search' | 'discover' | 'getPlaylist'>;
+  discoverSections?: DiscoverSection[];
+}
+
+export interface NmpManifest {
+  formatVersion: number;
+  apiVersion: number;
+  id: string;
+  publisherId: string;
+  name: string;
+  description?: string;
+  version: string;
+  minAppVersion: string;
+  kind: PluginKind;
+  entry: string;
+  storageSchemaVersion: number;
+  providers?: NmpProviderDeclaration[];
+  permissions?: NmpPermissionDeclaration[];
+}
+
+export interface ManifestValidation {
+  manifest: NmpManifest;
+  permissionFingerprint: string;
+}
+
+export interface ManifestValidationError {
+  path: string;
+  message: string;
+}
+
+export type ManifestValidationResult =
+  | { ok: true; data: ManifestValidation }
+  | { ok: false; errors: ManifestValidationError[] };
+
+const idPattern = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/;
+const versionPattern = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})(?:-(?:0|[1-9]\d*|[0-9]*[A-Za-z-][\w-]*)(?:\.(?:0|[1-9]\d*|[0-9]*[A-Za-z-][\w-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+const safeRelativePath = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9._/-]+$/;
+const supportedMethods = new Set(['search', 'discover', 'getPlaylist']);
+const supportedKinds = new Set<PluginKind>(['catalog', 'lyrics', 'tool', 'sync']);
+const supportedPermissionNames = new Set(['net.https']);
+
+export function validateNmpManifest(input: unknown): ManifestValidationResult {
+  const errors: ManifestValidationError[] = [];
+  if (!isRecord(input)) return { ok: false, errors: [{ path: '', message: 'manifest must be an object' }] };
+
+  const formatVersion = integer(input.formatVersion);
+  const apiVersion = integer(input.apiVersion);
+  const storageSchemaVersion = integer(input.storageSchemaVersion);
+  const id = string(input.id);
+  const publisherId = string(input.publisherId);
+  const name = string(input.name);
+  const version = string(input.version);
+  const minAppVersion = string(input.minAppVersion);
+  const kind = string(input.kind) as PluginKind;
+  const entry = string(input.entry);
+
+  if (formatVersion !== 1) errors.push({ path: 'formatVersion', message: 'must be 1' });
+  if (apiVersion !== 1) errors.push({ path: 'apiVersion', message: 'must be 1' });
+  if (storageSchemaVersion === null || storageSchemaVersion < 0) {
+    errors.push({ path: 'storageSchemaVersion', message: 'must be a non-negative integer' });
+  }
+  if (!id || !idPattern.test(id) || id.length > 128) {
+    errors.push({ path: 'id', message: 'must be a bounded lowercase package identifier' });
+  }
+  if (!publisherId || !idPattern.test(publisherId) || publisherId.length > 128) {
+    errors.push({ path: 'publisherId', message: 'must be a bounded lowercase package identifier' });
+  }
+  if (!name || name.length > 120) errors.push({ path: 'name', message: 'must be 1-120 characters' });
+  if (!isVersion(version)) errors.push({ path: 'version', message: 'must be SemVer' });
+  if (!isVersion(minAppVersion)) {
+    errors.push({ path: 'minAppVersion', message: 'must be SemVer' });
+  }
+  if (!supportedKinds.has(kind)) errors.push({ path: 'kind', message: 'unsupported plugin kind' });
+  if (!entry || !safeRelativePath.test(entry) || !entry.endsWith('.js')) {
+    errors.push({ path: 'entry', message: 'must be a safe relative JavaScript path' });
+  }
+
+  const providers = parseProviders(input.providers, errors);
+  const permissions = parsePermissions(input.permissions, errors);
+  if (kind === 'catalog' && providers.length === 0) {
+    errors.push({ path: 'providers', message: 'catalog plugins need at least one provider' });
+  }
+  if (new Set(providers.map(({ key }) => key)).size !== providers.length) errors.push({ path: 'providers', message: 'duplicate provider key' });
+  if (new Set(permissions.map(({ key }) => key)).size !== permissions.length) errors.push({ path: 'permissions', message: 'duplicate permission key' });
+
+  if (errors.length) return { ok: false, errors };
+  const manifest: NmpManifest = {
+    formatVersion: formatVersion!,
+    apiVersion: apiVersion!,
+    id,
+    publisherId,
+    name,
+    description: string(input.description).slice(0, 1000) || undefined,
+    version,
+    minAppVersion,
+    kind,
+    entry,
+    storageSchemaVersion: storageSchemaVersion!,
+    ...(providers.length ? { providers } : {}),
+    ...(permissions.length ? { permissions } : {}),
+  };
+  return {
+    ok: true,
+    data: {
+      manifest,
+      permissionFingerprint: fingerprintPermissions(permissions),
+    },
+  };
+}
+
+export function normalizeOrigin(value: string): string | null {
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) {
+      return null;
+    }
+    if (parsed.port || parsed.hostname.endsWith('.') || parsed.hostname.includes('*')) return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+export function compareVersions(left: string, right: string): number {
+  const split = (version: string) => {
+    const bare = version.split('+')[0];
+    const dash = bare.indexOf('-');
+    return { release: (dash < 0 ? bare : bare.slice(0, dash)).split('.').map(Number),
+      pre: dash < 0 ? undefined : bare.slice(dash + 1).split('.') };
+  };
+  const { release: a, pre: aPre } = split(left);
+  const { release: b, pre: bPre } = split(right);
+  for (let index = 0; index < 3; index += 1) {
+    if (a[index] !== b[index]) return a[index] > b[index] ? 1 : -1;
+  }
+  if (!aPre || !bPre) return aPre ? -1 : bPre ? 1 : 0;
+  for (let index = 0; index < Math.max(aPre.length, bPre.length); index++) {
+    const x = aPre[index];
+    const y = bPre[index];
+    if (x === y) continue;
+    if (x === undefined || y === undefined) return x === undefined ? -1 : 1;
+    const xn = /^\d+$/.test(x);
+    const yn = /^\d+$/.test(y);
+    if (xn && yn && x.length !== y.length) return x.length < y.length ? -1 : 1;
+    if (xn !== yn) return xn ? -1 : 1;
+    return x < y ? -1 : 1;
+  }
+  return 0;
+}
+
+export const isVersion = (value: unknown): value is string =>
+  typeof value === 'string' && value.length <= 80 && versionPattern.test(value) && !value.includes('_');
+export const isStableVersion = (value: string): boolean => !value.split('+')[0].includes('-');
+
+export function fingerprintPermissions(permissions: NmpPermissionDeclaration[]): string {
+  return permissions
+    .map((permission) => ({
+      key: permission.key,
+      name: permission.name,
+      required: permission.required === true,
+      origins: [...(permission.origins ?? [])].sort(),
+      reason: permission.reason,
+    }))
+    .sort((a, b) => a.key.localeCompare(b.key))
+    .map((permission) => stableJson(permission))
+    .join('|');
+}
+
+function parseProviders(input: unknown, errors: ManifestValidationError[]): NmpProviderDeclaration[] {
+  if (input === undefined) return [];
+  if (!Array.isArray(input) || input.length > 16) {
+    errors.push({ path: 'providers', message: 'must be an array' });
+    return [];
+  }
+  const providers: NmpProviderDeclaration[] = [];
+  input.forEach((raw, index) => {
+    if (!isRecord(raw)) {
+      errors.push({ path: `providers[${index}]`, message: 'must be an object' });
+      return;
+    }
+    const key = string(raw.key);
+    const platforms = stringArray(raw.platforms);
+    const methods = stringArray(raw.methods);
+    const sections = stringArray(raw.discoverSections);
+    if (!key || !idPattern.test(key)) errors.push({ path: `providers[${index}].key`, message: 'invalid key' });
+    if (!platforms.length || platforms.some((platform) => !idPattern.test(platform))) {
+      errors.push({ path: `providers[${index}].platforms`, message: 'must contain valid platform identifiers' });
+    }
+    if (!methods.length || methods.some((method) => !supportedMethods.has(method))) {
+      errors.push({ path: `providers[${index}].methods`, message: 'contains an unsupported method' });
+    }
+    if (raw.discoverSections !== undefined && (!Array.isArray(raw.discoverSections)
+      || !methods.includes('discover') || sections.length !== raw.discoverSections.length
+      || sections.some((section) => !['recommend', 'ranks', 'playlists'].includes(section)))) {
+      errors.push({ path: `providers[${index}].discoverSections`, message: 'invalid discovery sections' });
+    }
+    if (key && platforms.length && methods.length && methods.every((method) => supportedMethods.has(method))) {
+      providers.push({
+        key, platforms: [...new Set(platforms)], methods: [...new Set(methods)] as NmpProviderDeclaration['methods'],
+        ...(sections.length && { discoverSections: [...new Set(sections)] as DiscoverSection[] }),
+      });
+    }
+  });
+  return providers;
+}
+
+function parsePermissions(input: unknown, errors: ManifestValidationError[]): NmpPermissionDeclaration[] {
+  if (input === undefined) return [];
+  if (!Array.isArray(input) || input.length > 32) {
+    errors.push({ path: 'permissions', message: 'must be an array' });
+    return [];
+  }
+  const permissions: NmpPermissionDeclaration[] = [];
+  input.forEach((raw, index) => {
+    if (!isRecord(raw)) {
+      errors.push({ path: `permissions[${index}]`, message: 'must be an object' });
+      return;
+    }
+    const key = string(raw.key);
+    const name = string(raw.name);
+    const reason = string(raw.reason);
+    const rawOrigins = raw.origins;
+    const origins = rawOrigins === undefined ? [] : stringArray(rawOrigins);
+    if (!key || key.length > 128 || !idPattern.test(key)) errors.push({ path: `permissions[${index}].key`, message: 'invalid key' });
+    if (!supportedPermissionNames.has(name)) errors.push({ path: `permissions[${index}].name`, message: 'unsupported permission' });
+    if (!reason || reason.length > 240) errors.push({ path: `permissions[${index}].reason`, message: 'must be 1-240 characters' });
+    if (!Array.isArray(rawOrigins) || !origins.length || origins.length > 32 || origins.length !== rawOrigins.length) {
+      errors.push({ path: `permissions[${index}].origins`, message: 'must be an array of strings' });
+    }
+    const normalizedOrigins = origins.map(normalizeOrigin);
+    if (normalizedOrigins.some((origin) => origin === null)) {
+      errors.push({ path: `permissions[${index}].origins`, message: 'origins must be exact HTTPS origins' });
+    }
+    if (key && supportedPermissionNames.has(name) && reason && normalizedOrigins.every(Boolean)) {
+      permissions.push({
+        key,
+        name: name as NmpPermissionDeclaration['name'],
+        required: raw.required === true,
+        origins: [...new Set(normalizedOrigins as string[])].sort(),
+        reason,
+      });
+    }
+  });
+  return permissions;
+}
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+  if (isRecord(value)) {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function string(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function stringArray(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string').map((item) => item.trim()).filter(Boolean) : [];
+}
+
+function integer(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) ? value : null;
+}

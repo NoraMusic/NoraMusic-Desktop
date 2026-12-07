@@ -1,0 +1,38 @@
+appId: com.noramusic.desktop
+productName: NoraMusic
+directories:
+  output: out
+  buildResources: build
+files:
+  - dist/desktop/**/*.cjs
+  - dist/desktop/audio.js
+  - dist/renderer/**
+  - "!**/*.map"
+asar: true
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch: [x64]
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  allowElevation: true
+  perMachine: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: NoraMusic
+  menuCategory: NoraMusic
+  uninstallDisplayName: NoraMusic
+  deleteAppDataOnUninstall: false
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  include: build/installer.nsh
+  language: "2052"
+  artifactName: ${productName}-Setup-${version}-${arch}.${ext}
+mac:
+  icon: build/icon.png
+  target:
+    - target: dmg
+      arch: [arm64]
+  category: public.app-category.music

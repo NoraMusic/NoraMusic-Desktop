@@ -1,0 +1,229 @@
+import React, { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
+import type { DiscoverSection } from '../../shared';
+
+export type MainView =
+  | 'discover'
+  | 'together'
+  | 'my_playlists'
+  | 'playlist_detail'
+  | 'recent'
+  | 'local'
+  | 'search'
+  | 'settings';
+
+export type LocalTab = 'all' | 'downloaded' | 'cached' | 'tasks';
+export type SettingsTab =
+  | 'appearance'
+  | 'audio'
+  | 'lyrics'
+  | 'sources'
+  | 'plugins'
+  | 'storage'
+  | 'keys'
+  | 'network'
+  | 'system'
+  | 'ai'
+  | 'cloud';
+export type PluginSubTab = 'installed' | 'store' | 'updates' | 'repos';
+
+export interface RouteEntry {
+  view: MainView;
+  playlistId: string;
+  discoverTab: DiscoverSection;
+  settingsTab: SettingsTab;
+  pluginSubTab: PluginSubTab;
+  localTab: LocalTab;
+}
+
+interface NavigationState extends RouteEntry {
+  discoverPlugin: string; // 'all' or pluginId
+  playlistCategory: string;
+  searchQuery: string;
+  searchSource: string; // 'all' or pluginId
+  canGoBack: boolean;
+  canGoForward: boolean;
+  transitionDir: 'none' | 'left' | 'right';
+}
+
+interface NavigationContextValue extends NavigationState {
+  go: (view: MainView) => void;
+  openPlaylist: (playlistId: string) => void;
+  setDiscoverTab: (tab: DiscoverSection) => void;
+  setDiscoverPlugin: (pluginId: string) => void;
+  setPlaylistCategory: (cat: string) => void;
+  setLocalTab: (tab: LocalTab) => void;
+  openSettingsTab: (tab: SettingsTab, pluginSub?: PluginSubTab) => void;
+  setPluginSubTab: (sub: PluginSubTab) => void;
+  setSearchQuery: (q: string) => void;
+  setSearchSource: (source: string) => void;
+  goBack: () => void;
+  goForward: () => void;
+  saveScrollTop: (scrollTop: number) => void;
+  getSavedScrollTop: () => number;
+}
+
+const DEFAULT_ENTRY: RouteEntry = {
+  view: 'discover',
+  playlistId: 'pl_fav',
+  discoverTab: 'recommend',
+  settingsTab: 'appearance',
+  pluginSubTab: 'installed',
+  localTab: 'all',
+};
+
+const NavigationCtx = createContext<NavigationContextValue | null>(null);
+
+function routeKey(entry: RouteEntry): string {
+  return `${entry.view}:${entry.playlistId}:${entry.discoverTab}:${entry.settingsTab}:${entry.localTab}`;
+}
+
+function sameEntry(a: RouteEntry, b: RouteEntry): boolean {
+  return (
+    a.view === b.view &&
+    a.playlistId === b.playlistId &&
+    a.discoverTab === b.discoverTab &&
+    a.settingsTab === b.settingsTab &&
+    a.pluginSubTab === b.pluginSubTab &&
+    a.localTab === b.localTab
+  );
+}
+
+export const NavigationProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [history, setHistory] = useState<RouteEntry[]>([DEFAULT_ENTRY]);
+  const [historyIdx, setHistoryIdx] = useState(0);
+  const [discoverPlugin, setDiscoverPlugin] = useState('all');
+  const [playlistCategory, setPlaylistCategory] = useState('全部');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchSource, setSearchSource] = useState('all');
+  const [transitionDir, setTransitionDir] = useState<'none' | 'left' | 'right'>('none');
+
+  const scrollPositionsRef = useRef<Map<string, number>>(new Map());
+  const current = history[historyIdx] || DEFAULT_ENTRY;
+
+  const pushEntry = useCallback(
+    (patch: Partial<RouteEntry>, dir: 'none' | 'left' | 'right' = 'none') => {
+      setTransitionDir(dir);
+      setHistory((prev) => {
+        const cur = prev[historyIdx] || DEFAULT_ENTRY;
+        const next: RouteEntry = { ...cur, ...patch };
+        if (sameEntry(cur, next)) return prev;
+        const sliced = prev.slice(0, historyIdx + 1);
+        sliced.push(next);
+        setHistoryIdx(sliced.length - 1);
+        return sliced;
+      });
+    },
+    [historyIdx]
+  );
+
+  const go = useCallback((view: MainView) => pushEntry({ view }), [pushEntry]);
+
+  const openPlaylist = useCallback(
+    (playlistId: string) => pushEntry({ view: 'playlist_detail', playlistId }),
+    [pushEntry]
+  );
+
+  const setDiscoverTab = useCallback(
+    (tab: DiscoverSection) => {
+      const order: DiscoverSection[] = ['recommend', 'ranks', 'playlists'];
+      const curIdx = order.indexOf(current.discoverTab);
+      const nextIdx = order.indexOf(tab);
+      const dir = nextIdx > curIdx ? 'left' : nextIdx < curIdx ? 'right' : 'none';
+      pushEntry({ view: 'discover', discoverTab: tab }, dir);
+    },
+    [current.discoverTab, pushEntry]
+  );
+
+  const setLocalTab = useCallback((localTab: LocalTab) => pushEntry({ view: 'local', localTab }), [pushEntry]);
+
+  const openSettingsTab = useCallback(
+    (settingsTab: SettingsTab, pluginSub?: PluginSubTab) =>
+      pushEntry({
+        view: 'settings',
+        settingsTab,
+        ...(pluginSub ? { pluginSubTab: pluginSub } : {}),
+      }),
+    [pushEntry]
+  );
+
+  const setPluginSubTab = useCallback(
+    (pluginSubTab: PluginSubTab) => pushEntry({ view: 'settings', settingsTab: 'plugins', pluginSubTab }),
+    [pushEntry]
+  );
+
+  const goBack = useCallback(() => {
+    setTransitionDir('right');
+    setHistoryIdx((idx) => (idx > 0 ? idx - 1 : idx));
+  }, []);
+
+  const goForward = useCallback(() => {
+    setTransitionDir('left');
+    setHistoryIdx((idx) => (idx < history.length - 1 ? idx + 1 : idx));
+  }, [history.length]);
+
+  const saveScrollTop = useCallback(
+    (scrollTop: number) => {
+      scrollPositionsRef.current.set(routeKey(current), scrollTop);
+    },
+    [current]
+  );
+
+  const getSavedScrollTop = useCallback(() => {
+    return scrollPositionsRef.current.get(routeKey(current)) ?? 0;
+  }, [current]);
+
+  const value = useMemo<NavigationContextValue>(
+    () => ({
+      ...current,
+      discoverPlugin,
+      playlistCategory,
+      searchQuery,
+      searchSource,
+      canGoBack: historyIdx > 0,
+      canGoForward: historyIdx < history.length - 1,
+      transitionDir,
+      go,
+      openPlaylist,
+      setDiscoverTab,
+      setDiscoverPlugin,
+      setPlaylistCategory,
+      setLocalTab,
+      openSettingsTab,
+      setPluginSubTab,
+      setSearchQuery,
+      setSearchSource,
+      goBack,
+      goForward,
+      saveScrollTop,
+      getSavedScrollTop,
+    }),
+    [
+      current,
+      discoverPlugin,
+      playlistCategory,
+      searchQuery,
+      searchSource,
+      historyIdx,
+      history.length,
+      transitionDir,
+      go,
+      openPlaylist,
+      setDiscoverTab,
+      setLocalTab,
+      openSettingsTab,
+      setPluginSubTab,
+      goBack,
+      goForward,
+      saveScrollTop,
+      getSavedScrollTop,
+    ]
+  );
+
+  return <NavigationCtx.Provider value={value}>{children}</NavigationCtx.Provider>;
+};
+
+export function useNavigation(): NavigationContextValue {
+  const ctx = useContext(NavigationCtx);
+  if (!ctx) throw new Error('useNavigation must be used inside NavigationProvider');
+  return ctx;
+}

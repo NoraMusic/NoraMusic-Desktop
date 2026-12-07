@@ -1,0 +1,268 @@
+import assert from 'node:assert/strict';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { app, BrowserWindow, Menu } from 'electron';
+import type { BootstrapSnapshot, LibrarySnapshot, PlayerSnapshot, PlaylistSummary, Result, TrackSummary } from '../src/shared';
+import { DesktopHost, registerDesktopSchemes } from '../src/main/desktopHost';
+import { readPublisher } from '../src/main/plugin/artifact';
+import type { DesktopRuntime } from '../src/main/runtime/desktopRuntime';
+import type { SourceEpochController } from '../src/main/playback/sourceEpoch';
+import { boundedBody, NetworkBroker } from '../src/main/plugin/network';
+import { installPluginFixtures, restorePlugins, smokePlugins, SmokePluginNetwork } from './smoke-plugins';
+import { OfficialStoreFixtureNetwork, OfficialStoreLiveNetwork, smokeOfficialStore } from './smoke-official-store';
+import { soakDesktop } from './smoke-soak';
+
+declare const NORA_SMOKE_OFFICIAL_PUBLISHERS: Array<Parameters<typeof readPublisher>[0]>;
+
+const profile = process.env.NORA_SMOKE_PROFILE!;
+const library = join(profile, '样本音乐');
+const fileIdPath = join(profile, 'track-id.txt');
+const resultPath = join(profile, 'library-state.json');
+const relocatedTitle = `已重定位-${basename(profile)}`;
+const restoring = process.argv.includes('--restore-smoke');
+const officialPreview = process.argv.includes('--official-store-preview');
+const officialRestore = process.argv.includes('--restore-official-store');
+const officialLive = process.argv.includes('--live-official-store');
+const preparingPerformance = process.argv.includes('--prepare-performance');
+const soakMinutes = Number(process.argv.find((arg) => arg.startsWith('--soak-minutes='))?.split('=')[1] ?? 0);
+const pluginFixtures = process.env.NORA_SMOKE_FIXTURES!;
+const desktopRoot = process.env.NORA_SMOKE_DESKTOP!;
+app.setPath('userData', profile);
+registerDesktopSchemes();
+
+const deadline = setTimeout(() => {
+  console.error('NoraMusic desktop smoke test timed out');
+  app.exit(1);
+}, 65_000 + soakMinutes * 60_000);
+
+void app.whenReady().then(async () => {
+  if (process.argv.includes('--live-https')) {
+    await verifyProductionHttps();
+    clearTimeout(deadline);
+    app.exit(0);
+    return;
+  }
+  Menu.setApplicationMenu(null);
+  await mkdir(library, { recursive: true });
+  const dataDir = join(profile, 'desktop');
+  if (!officialPreview && !officialRestore && !officialLive) {
+    const pluginDir = join(dataDir, 'plugins');
+    await mkdir(pluginDir, { recursive: true });
+    await writeFile(join(pluginDir, 'trusted-publishers.json'), await readFile(join(pluginFixtures, 'trusted-publishers.json')));
+    if (!restoring) {
+      await writeFile(join(library, '本地测试.wav'), testTone());
+      await writeFile(join(library, '本地测试.lrc'), '[00:00.50]开头\n[00:04.50]跳转');
+    }
+  }
+  const preview = officialPreview || officialRestore ? new OfficialStoreFixtureNetwork(pluginFixtures) : undefined;
+  const fixtureNetwork = preview ?? new SmokePluginNetwork(pluginFixtures);
+  const live = officialLive ? new OfficialStoreLiveNetwork() : undefined;
+  const publishers = preview || live ? NORA_SMOKE_OFFICIAL_PUBLISHERS.map(readPublisher) : undefined;
+  const dialog = {
+    pickFolder: async () => library,
+    pickFile: async () => fixtureNetwork.selectedFile,
+  };
+  const host = new DesktopHost(desktopRoot, dataDir, dialog, false, live ?? fixtureNetwork, publishers);
+  try {
+    await host.start();
+    const main = BrowserWindow.getAllWindows().find((window) => window.getBounds().width > 720)!;
+    const renderer = main.webContents;
+    if (renderer.isLoadingMainFrame()) await new Promise<void>((done) => renderer.once('did-finish-load', done));
+    const call = <T>(channel: string, payload?: unknown): Promise<Result<T>> =>
+      renderer.executeJavaScript(
+        `window.noraDesktop.invoke(${JSON.stringify(channel)}, ${JSON.stringify(payload)})`,
+      );
+    const invoke = async <T>(channel: string, payload?: unknown): Promise<T> => {
+      const result = await call<T>(channel, payload);
+      assert(result.ok, result.ok ? undefined : `${channel}: ${result.error.code} ${result.error.message}`);
+      return result.data;
+    };
+    const read = () => invoke<BootstrapSnapshot>('app:bootstrap');
+    const audio = BrowserWindow.getAllWindows().find((window) => window.webContents.getURL().startsWith('app://audio/'))
+      ?? BrowserWindow.getAllWindows().find((window) => window.getBounds().width === 1)!;
+    const verify = { invoke, call, renderer, audio, network: fixtureNetwork, read, until };
+    await until(async () => await renderer.executeJavaScript('document.querySelector(".app-desktop-root") !== null'), 'React window mount');
+
+    if (preview || live) {
+      await smokeOfficialStore({
+        ...verify, audible: async () => audio.webContents.isCurrentlyAudible(),
+      }, { preview, restarting: officialRestore });
+      if (preview && officialRestore) assert.equal(preview.indexReads, 0, 'The restored store should reuse its cached index');
+      live?.assertRange();
+    } else if (soakMinutes > 0) {
+      // Counts are read only by the test app, keeping the production IPC surface unchanged.
+      type Probe = {
+        media: { leases: Map<string, unknown> };
+        runtime: Pick<DesktopRuntime, 'topics'>;
+        sources: { epoch: SourceEpochController };
+      };
+      const probe = host as unknown as Probe;
+      await soakDesktop(verify, soakMinutes, () => ({
+        leases: probe.media.leases.size,
+        resolutions: probe.sources.epoch.pendingCount(),
+        subscriptions: probe.runtime.topics.listenerCount(),
+        windows: BrowserWindow.getAllWindows().length,
+      }));
+    } else if (preparingPerformance) {
+      await installPluginFixtures(verify);
+      const fixture = testTone(2);
+      for (let from = 1; from < 3000; from += 32) {
+        const paths = Array.from({ length: Math.min(32, 3000 - from) },
+          (_, index) => join(library, `${String(from + index).padStart(4, '0')}.wav`));
+        await Promise.all(paths.map((path) => writeFile(path, fixture)));
+      }
+      const state = await invoke<LibrarySnapshot>('library:importLocalFolder');
+      assert.equal(state.local.tracks.length, 3000);
+      console.log('Prepared a temporary library with 3,000 local tracks and two enabled catalog plugins');
+    } else if (restoring) {
+      const snapshot = await read();
+      const saved = JSON.parse(await readFile(resultPath, 'utf8'));
+      assert.equal(snapshot.player.status, 'paused');
+      assert.equal(snapshot.player.track?.title, relocatedTitle);
+      assert.equal(snapshot.player.track?.id, await readFile(fileIdPath, 'utf8'));
+      assert(snapshot.player.positionMs >= 4000);
+      assert.equal(snapshot.settings.themeMode, 'dark');
+      assert.equal(snapshot.library.favoriteTrackIds[0], snapshot.player.track?.id);
+      assert.equal(snapshot.library.local.tracks.length, saved.trackCount);
+      assert.equal(snapshot.library.playlists.find(({ id }) => id === saved.playlistId)?.trackCount, 1);
+      assert.equal(snapshot.queue.upcoming[0]?.track.id, snapshot.player.track?.id);
+      assert.equal(snapshot.lyrics.lines[1]?.text, '跳转');
+      await invoke('player:resume');
+      await until(async () => (await read()).player.status === 'playing');
+      assert((await read()).player.positionMs >= 4000);
+      console.log('PASS real Electron restart, SQLite state, lyrics and resume from saved position');
+      await restorePlugins(verify);
+    } else {
+      await smokePlugins(verify);
+      const snapshot = await invoke<LibrarySnapshot>('library:importLocalFolder');
+      const track = snapshot.local.tracks.find(({ title }) => title === '本地测试');
+      assert(track?.key.kind === 'local');
+      const imported = await invoke<LibrarySnapshot>('library:importLocalFolder');
+      assert.deepEqual(imported.local.tracks.map(({ id }) => id).sort(), snapshot.local.tracks.map(({ id }) => id).sort());
+      for (const file of snapshot.local.tracks.filter(({ id }) => id !== track.id)) await verifyLocal(file);
+      if (snapshot.local.tracks.length === 4) console.log('PASS offline MP3, AAC/M4A and FLAC audible playback');
+      const moved = join(profile, '迁移后.wav');
+      const original = join(library, '本地测试.wav');
+      await rename(original, moved);
+      const missing = await call('player:playTrack', { key: track.key });
+      assert(!missing.ok);
+      assert.equal(missing.error.code, 'LOCAL_FILE_MISSING');
+      const relinked = join(library, `${relocatedTitle}.wav`);
+      await rename(moved, relinked);
+      await rename(join(library, '本地测试.lrc'), join(library, `${relocatedTitle}.lrc`));
+      fixtureNetwork.selectedFile = relinked;
+      const relocated = await invoke<LibrarySnapshot>('library:relocateLocalFile', { fileId: track.key.fileId });
+      const current = relocated.local.tracks.find(({ id }) => id === track.id);
+      assert(current && !current.localFileMissing);
+      await invoke('library:setFavorite', { key: track.key, favorite: true });
+      const playlist = await invoke<PlaylistSummary>('library:createPlaylist', { name: '测试收藏歌单' });
+      await invoke('library:addToPlaylist', { playlistId: playlist.id, key: track.key });
+      await invoke('settings:patch', { themeMode: 'dark' });
+      await verifyLocal(current);
+      await invoke('queue:enqueueNext', { key: track.key });
+      const { player } = await read();
+      assert.equal(player.seekable, true);
+      await invoke('player:seek', { playId: player.playId, positionMs: 4200 });
+      await until(async () => (await read()).player.positionMs >= 4200);
+      await verifyAudioCrash(verify);
+      await invoke('window:toggleMiniMode', { open: true });
+      await invoke('window:showMain');
+      assert.equal((await read()).windowState.miniMode, false);
+      await invoke('window:toggleDesktopLyric', { open: true });
+      await invoke('window:setDesktopLyricLocked', { locked: true });
+      assert.equal((await read()).windowState.desktopLyricLocked, true);
+      await invoke('window:setDesktopLyricLocked', { locked: false });
+      await invoke('window:toggleDesktopLyric', { open: false });
+      await invoke('player:pause');
+      assert.equal((await read()).player.status, 'paused');
+      await writeFile(fileIdPath, track.id);
+      await writeFile(resultPath, JSON.stringify({ trackCount: snapshot.local.tracks.length, playlistId: playlist.id, relocatedTitle }));
+      console.log('PASS real Electron directory import, deduplication, relocation, audible playback, seek, favorites, playlist, queue and window switch');
+    }
+    async function verifyLocal(track: TrackSummary): Promise<void> {
+      await invoke<PlayerSnapshot>('player:playTrack', { key: track.key });
+      await until(async () => {
+        const { player } = await read();
+        if (player.error) throw new Error(`Local ${track.title}: ${player.error.message}`);
+        return player.track?.id === track.id && player.status === 'playing' && player.positionMs > 250
+          && audio.webContents.isCurrentlyAudible();
+      });
+    }
+  } finally {
+    await host.stop();
+  }
+  clearTimeout(deadline);
+  app.exit(0);
+}).catch((error) => {
+  clearTimeout(deadline);
+  console.error(error);
+  app.exit(1);
+});
+
+async function until(predicate: () => Promise<boolean>, expected = 'desktop behavior'): Promise<void> {
+  const untilMs = Date.now() + 8_000;
+  while (Date.now() < untilMs) {
+    if (await predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  }
+  throw new Error(`Timed out waiting for ${expected}`);
+}
+
+async function verifyAudioCrash({ audio, read, invoke }: Pick<Parameters<typeof smokePlugins>[0], 'audio' | 'read' | 'invoke'>) {
+  const before = await read();
+  const oldId = audio.webContents.id;
+  const oldPid = audio.webContents.getOSProcessId();
+  audio.webContents.forcefullyCrashRenderer();
+  await until(async () => audio.isDestroyed() && (await read()).player.status === 'paused', 'audio renderer crash recovery');
+  const paused = await read();
+  assert.equal(paused.player.playId, before.player.playId);
+  assert.equal(paused.player.track?.id, before.player.track?.id);
+  assert(paused.player.positionMs >= before.player.positionMs);
+  assert.equal(paused.player.seekable, false);
+  assert.deepEqual(paused.queue, before.queue);
+
+  await invoke('player:resume');
+  await until(async () => {
+    const replacement = BrowserWindow.getAllWindows().find((win) => win.webContents.getURL().startsWith('app://audio/'));
+    if (!replacement || replacement.webContents.id === oldId || replacement.webContents.getOSProcessId() === oldPid) return false;
+    const { player } = await read();
+    return player.status === 'playing' && player.playId === before.player.playId && player.positionMs >= paused.player.positionMs
+      && replacement.webContents.isCurrentlyAudible();
+  }, 'playback from a replacement audio renderer');
+  console.log('PASS crashing the audio renderer preserves the position and queue, and resume plays from a new process');
+}
+
+async function verifyProductionHttps(): Promise<void> {
+  const origin = 'https://raw.githubusercontent.com';
+  const network = new NetworkBroker();
+  const response = await network.request({
+    url: `${origin}/nodejs/node/v22.12.0/LICENSE`,
+    signal: AbortSignal.timeout(8000),
+    headers: { range: 'bytes=0-127' },
+    authorize: (actual) => assert.equal(actual, origin),
+  });
+  assert.equal(response.status, 206);
+  assert.match(response.headers.get('content-range') ?? '', /^bytes 0-127\/\d+$/);
+  assert.equal((await boundedBody(response, 128)).length, 128);
+  console.log('PASS production HTTPS broker connects to a public origin and preserves an actual upstream Range response');
+}
+
+function testTone(seconds = 8): Buffer {
+  const rate = 16_000;
+  const samples = seconds * rate;
+  const pcm = Buffer.alloc(44 + samples * 2);
+  pcm.write('RIFF', 0);
+  pcm.writeUInt32LE(pcm.length - 8, 4);
+  pcm.write('WAVEfmt ', 8);
+  pcm.writeUInt32LE(16, 16);
+  pcm.writeUInt16LE(1, 20);
+  pcm.writeUInt16LE(1, 22);
+  pcm.writeUInt32LE(rate, 24);
+  pcm.writeUInt32LE(rate * 2, 28);
+  pcm.writeUInt16LE(2, 32);
+  pcm.writeUInt16LE(16, 34);
+  pcm.write('data', 36);
+  pcm.writeUInt32LE(samples * 2, 40);
+  for (let index = 0; index < samples; index++) pcm.writeInt16LE(Math.round(2300 * Math.sin(2 * Math.PI * 440 * index / rate)), 44 + index * 2);
+  return pcm;
+}

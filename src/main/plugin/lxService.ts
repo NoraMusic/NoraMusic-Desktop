@@ -1,0 +1,488 @@
+import { randomUUID } from 'node:crypto';
+import { mkdir, unlink, writeFile } from 'node:fs/promises';
+import { basename, extname, join } from 'node:path';
+import type { MusicSourceDTO, Quality, SourcesSnapshot, TrackSummary } from '../../shared';
+import type { LibraryService } from '../library/libraryService';
+import type { DesktopStorage } from '../library/storage';
+import type { RemoteMedia } from '../playback/mediaBroker';
+import type { ResolveRemote } from '../playback/playbackCoordinator';
+import { SourceEpochController } from '../playback/sourceEpoch';
+import { HostError, record, text } from '../runtime/hostError';
+import { MAX_SCRIPT, readBoundedFile, sha256 } from './artifact';
+import { buildMusicInfo, inspectLx, QUALITIES, readHandshake } from './lxMetadata';
+import { normalizeOrigin } from './manifest';
+import { boundedBody, httpsUrl, requestHeaders, type NetworkBroker } from './network';
+import { guestHttp, timer } from './pluginService';
+import { GuestRunner, type GuestTransportFactory } from './runnerClient';
+
+interface Source {
+  dto: MusicSourceDTO;
+  fileName: string;
+}
+
+interface Runtime {
+  runner: GuestRunner;
+  capabilities: Map<string, Quality[]>;
+}
+
+interface Options {
+  storage: DesktopStorage;
+  library: LibraryService;
+  network: NetworkBroker;
+  root: string;
+  transport: GuestTransportFactory;
+  changed(state: SourcesSnapshot): void;
+  activeChanged(revokedSourceId?: string): void;
+}
+
+interface CacheEntry {
+  media: RemoteMedia;
+  quality: Quality;
+  until: number;
+}
+
+const SOURCE_LIMIT = 32;
+const CACHE_LIMIT = 128;
+
+export class LxService {
+  private readonly rows = new Map<string, Source>();
+  private readonly epoch = new SourceEpochController();
+  private readonly cache = new Map<string, CacheEntry>();
+  private readonly runners = new Set<GuestRunner>();
+  private readonly stopping = new AbortController();
+  private runtime?: Runtime;
+  private starting?: Promise<Runtime>;
+  private activation?: AbortController;
+  private tail: Promise<unknown> = Promise.resolve();
+  private testing = false;
+
+  constructor(private readonly options: Options) {}
+
+  async restore(): Promise<void> {
+    const [sources, [active]] = await Promise.all([
+      this.options.storage.read<Source>('lxSource'),
+      this.options.storage.read<{ id: string }>('lxActive'),
+    ]);
+    for (const row of sources) this.rows.set(row.dto.id, row);
+    if (active && this.rows.has(active.id)) this.epoch.activate(active.id);
+    this.changed();
+  }
+
+  list(): SourcesSnapshot {
+    const { activeSourceId, epoch } = this.epoch.snapshot();
+    return {
+      sources: [...this.rows.values()].map(({ dto }) => ({ ...structuredClone(dto), active: dto.id === activeSourceId })),
+      activeSourceId, sourceEpoch: epoch, protocolMatrix: { lxV2: 'supported', ceruV3: 'planned' },
+    };
+  }
+
+  async importFromUrl({ url, name }: { url: string; name?: string }): Promise<MusicSourceDTO> {
+    const parsed = httpsUrl(url);
+    const response = await this.options.network.request({
+      url: parsed.href, signal: AbortSignal.any([AbortSignal.timeout(12_000), this.stopping.signal]), authorize: () => {},
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new HostError('SOURCE_RESOLVE_FAILED', '无法下载 LX 脚本。', true);
+    }
+    const bytes = await boundedBody(response, MAX_SCRIPT);
+    return await this.import(bytes, basename(parsed.pathname) || 'source.js', { type: 'url', url: `${parsed.origin}${parsed.pathname}`, name });
+  }
+
+  async importFromFile({ fileName, filePath }: { fileName: string; filePath?: string }): Promise<MusicSourceDTO> {
+    if (!filePath || extname(fileName).toLowerCase() !== '.js') throw new HostError('UNKNOWN', '请选择 LX .js 文件。');
+    return await this.import(await readBoundedFile(filePath, MAX_SCRIPT), fileName, { type: 'file' });
+  }
+
+  async importVerified(fileName: string, bytes: Buffer): Promise<MusicSourceDTO> {
+    return await this.import(bytes, fileName, { type: 'file' });
+  }
+
+  approveOrigins({ sourceId, origins }: { sourceId: string; origins: string[] }): Promise<SourcesSnapshot> {
+    return this.serial(async () => {
+      const row = this.require(sourceId);
+      const approved = origins.map(normalizeOrigin);
+      if (approved.some((origin) => !origin || !row.dto.pendingOrigins.includes(origin))) {
+        throw new HostError('PLUGIN_PERMISSION_REQUIRED', '网络域清单已变化，请重新核对。', true, 'grantPermission', sourceId);
+      }
+      const next = {
+        ...row.dto,
+        approvedOrigins: [...new Set([...row.dto.approvedOrigins, ...approved as string[]])].sort(),
+        pendingOrigins: row.dto.pendingOrigins.filter((origin) => !approved.includes(origin)),
+      };
+      if (!next.pendingOrigins.length && next.handshakeStatus === 'needsPermission') next.handshakeStatus = 'untested';
+      await this.save(row, next);
+      return this.changed();
+    });
+  }
+
+  async activate({ sourceId }: { sourceId: string }): Promise<SourcesSnapshot> {
+    const row = this.require(sourceId);
+    this.abortActivation();
+    const controller = new AbortController();
+    this.activation = controller;
+    const signal = AbortSignal.any([controller.signal, this.stopping.signal]);
+    let candidate: Runtime | undefined;
+    try {
+      if (row.dto.pendingOrigins.length) throw permission(sourceId);
+      candidate = await this.launch(row, signal);
+      const ready = candidate;
+      return await this.serial(async () => {
+        signal.throwIfAborted();
+        if (this.rows.get(sourceId) !== row) throw new DOMException('Cancelled', 'AbortError');
+        if (row.dto.pendingOrigins.length) throw permission(sourceId);
+        const next = this.ready(row, ready.capabilities);
+        await this.options.storage.write([this.entry(row, next), { namespace: 'lxActive', id: 'active', value: { id: sourceId } }]);
+        const previous = this.runtime;
+        row.dto = next;
+        this.runtime = ready;
+        candidate = undefined;
+        this.starting = undefined;
+        this.epoch.activate(sourceId);
+        this.closeRuntime(previous);
+        this.cache.clear();
+        this.options.activeChanged();
+        return this.changed();
+      });
+    } catch (error) {
+      if (!signal.aborted && !(error instanceof HostError && error.code === 'PLUGIN_PERMISSION_REQUIRED')) {
+        await this.recordFailure(row).catch(() => {});
+      }
+      if (error instanceof HostError || signal.aborted) throw error;
+      throw new HostError('SOURCE_RESOLVE_FAILED', 'LX 音源未能完成握手。', true, 'chooseSource', sourceId);
+    } finally {
+      if (candidate) this.closeRuntime(candidate);
+      if (this.activation === controller) this.activation = undefined;
+    }
+  }
+
+  deactivate(): Promise<SourcesSnapshot> {
+    this.abortActivation();
+    return this.serial(async () => {
+      const { activeSourceId } = this.epoch.snapshot();
+      await this.options.storage.write([{ namespace: 'lxActive', id: 'active' }]);
+      this.epoch.deactivate();
+      this.dropActiveRuntime();
+      this.options.activeChanged(activeSourceId ?? undefined);
+      return this.changed();
+    });
+  }
+
+  async testSource({ sourceId }: { sourceId: string }): Promise<MusicSourceDTO> {
+    const row = this.require(sourceId);
+    if (this.testing) throw new HostError('UNKNOWN', '正在测试另一个音乐源。', true);
+    this.testing = true;
+    const started = performance.now();
+    const signal = AbortSignal.any([this.stopping.signal, AbortSignal.timeout(12_000)]);
+    let test: Runtime | undefined;
+    let status: MusicSourceDTO['handshakeStatus'] = 'failed';
+    let result: NonNullable<MusicSourceDTO['lastTest']>['status'] = 'failed';
+    let message = 'LX 握手失败。';
+    try {
+      test = await this.launch(row, signal);
+      status = 'ready';
+      result = 'handshake_ok';
+      message = 'LX 握手可用。';
+      const sample = this.options.library.findRemoteTrack([...test.capabilities.keys()]);
+      if (sample && !row.dto.pendingOrigins.length) {
+        const resolved = await this.resolveOn(row, test, sample, 'flac24bit', signal);
+        const response = await resolved.media.open({ method: 'GET', range: 'bytes=0-0', signal });
+        await response.body?.cancel().catch(() => {});
+        if (![200, 206].includes(response.status)) throw new HostError('SOURCE_RESOLVE_FAILED', '样本媒体请求失败。', true);
+        result = 'sample_ok';
+        message = `样本解址与媒体读取成功（${resolved.quality}）。`;
+      } else if (row.dto.pendingOrigins.length) {
+        message = 'LX 握手可用，确认待授权域后可继续测试播放。';
+      } else message = 'LX 握手可用，搜索相应平台的曲目后可测试样本。';
+    } catch (error) {
+      status = test ? 'ready' : 'failed';
+      result = 'failed';
+      message = error instanceof HostError ? error.message : test ? '样本媒体暂不可用。' : message;
+    } finally {
+      this.closeRuntime(test);
+      this.testing = false;
+    }
+    return this.serial(async () => {
+      if (this.rows.get(sourceId) !== row) throw new DOMException('Cancelled', 'AbortError');
+      const next = {
+        ...(test ? this.ready(row, test.capabilities) : row.dto),
+        handshakeStatus: row.dto.pendingOrigins.length ? 'needsPermission' as const : status,
+        lastTest: { status: result, message, testedAt: new Date().toISOString(), latencyMs: Math.round(performance.now() - started) },
+      };
+      await this.save(row, next);
+      this.changed();
+      return { ...next, active: this.epoch.snapshot().activeSourceId === sourceId };
+    });
+  }
+
+  async testAllSources(): Promise<SourcesSnapshot> {
+    for (const { dto } of [...this.rows.values()]) {
+      if (this.rows.has(dto.id)) await this.testSource({ sourceId: dto.id });
+    }
+    return this.list();
+  }
+
+  removeSource({ sourceId }: { sourceId: string }): Promise<SourcesSnapshot> {
+    this.abortActivation();
+    return this.serial(async () => {
+      const row = this.require(sourceId);
+      const active = this.epoch.snapshot().activeSourceId === sourceId;
+      await this.options.storage.write([
+        { namespace: 'lxSource', id: sourceId },
+        ...(active ? [{ namespace: 'lxActive', id: 'active' }] : []),
+      ]);
+      this.rows.delete(sourceId);
+      await unlink(this.scriptPath(row.dto.scriptDigest)).catch(() => {});
+      if (active) { this.epoch.deactivate(); this.dropActiveRuntime(); }
+      this.options.activeChanged(sourceId);
+      return this.changed();
+    });
+  }
+
+  resolve: ResolveRemote = async (track, preferred, signal, refresh) => {
+    const { activeSourceId } = this.epoch.snapshot();
+    if (!activeSourceId) throw new HostError('SOURCE_REQUIRED', '请先激活 LX 音源。', true, 'chooseSource');
+    const row = this.require(activeSourceId);
+    const lease = this.epoch.beginResolve();
+    const key = `${lease.epoch}:${row.dto.scriptDigest}:${track.id}:${preferred}`;
+    const cancel = AbortSignal.any([signal, lease.signal, this.stopping.signal, AbortSignal.timeout(12_000)]);
+    try {
+      cancel.throwIfAborted();
+      const cached = this.cache.get(key);
+      if (!refresh && cached && cached.until > Date.now()) return cached;
+      this.cache.delete(key);
+      if (!this.runtime?.runner.alive) {
+        if (!this.starting) {
+          const generation = this.epoch.snapshot().epoch;
+          const startSignal = AbortSignal.any([lease.signal, this.stopping.signal, AbortSignal.timeout(5500)]);
+          this.starting = this.launch(row, startSignal).then((runtime) => {
+            if (startSignal.aborted || this.epoch.snapshot().epoch !== generation) {
+              this.closeRuntime(runtime);
+              throw new DOMException('Cancelled', 'AbortError');
+            }
+            this.runtime = runtime;
+            const capabilities = this.ready(row, runtime.capabilities);
+            void this.serial(async () => {
+              if (this.runtime !== runtime) return;
+              await this.save(row, { ...capabilities, pendingOrigins: row.dto.pendingOrigins, approvedOrigins: row.dto.approvedOrigins });
+              this.changed();
+            }).catch(() => {});
+            return runtime;
+          });
+          const launch = this.starting;
+          void launch.finally(() => { if (this.starting === launch) this.starting = undefined; }).catch(() => {});
+        }
+        await this.starting;
+      }
+      if (!this.epoch.isCurrent(lease)) throw new DOMException('Cancelled', 'AbortError');
+      const result = await this.resolveOn(row, this.runtime!, track, preferred, cancel);
+      cancel.throwIfAborted();
+      if (!this.epoch.isCurrent(lease)) throw new DOMException('Cancelled', 'AbortError');
+      if (this.cache.size >= CACHE_LIMIT) this.cache.delete(this.cache.keys().next().value!);
+      this.cache.set(key, { ...result, until: Math.min(Date.now() + 30_000, result.media.expiresAt ?? Infinity) });
+      return result;
+    } finally { this.epoch.finish(lease.requestId); }
+  };
+
+  interruptPlayback(): void {
+    this.epoch.cancelPending();
+    this.dropActiveRuntime();
+  }
+
+  async close(): Promise<void> {
+    this.stopping.abort();
+    this.abortActivation();
+    this.interruptPlayback();
+    for (const runner of this.runners) runner.close();
+    this.runners.clear();
+    await this.tail;
+  }
+
+  private async resolveOn(row: Source, runtime: Runtime, track: TrackSummary, preferred: Quality, signal: AbortSignal) {
+    if (track.key.kind !== 'remote') throw new HostError('SOURCE_MISSING_BINDING', '曲目缺少在线标识。');
+    const { platform, trackId } = track.key;
+    const available = runtime.capabilities.get(platform);
+    if (!available?.length) throw new HostError('SOURCE_UNSUPPORTED_PLATFORM', '当前音源未声明这首歌的平台。', true, 'chooseSource', row.dto.id);
+    const choices = QUALITIES.slice(QUALITIES.indexOf(preferred)).filter((quality) => available.includes(quality)
+      && (!track.qualities?.length || track.qualities.includes(quality)));
+    if (!choices.length) throw new HostError('SOURCE_RESOLVE_FAILED', '当前音质设置与该曲目可用音质不匹配。', true, 'chooseSource', row.dto.id);
+    const binding = this.options.library.remoteTrack(track.key)?.sourceBinding;
+    const musicInfo = buildMusicInfo(platform, trackId, track.title, track.artistText, track.album, binding);
+    for (const quality of choices) {
+      try {
+        const result = await runtime.runner.invoke('lx.musicUrl', { source: platform, action: 'musicUrl', info: { type: quality, musicInfo } }, 7000, signal);
+        const descriptor = typeof result === 'string' ? { url: result } : record(result);
+        const url = httpsUrl(text(descriptor.url, 4096));
+        await this.authorize(row, url.origin);
+        const expiresAt = Number.isSafeInteger(descriptor.expiresAt) && Number(descriptor.expiresAt) > 0
+          ? Number(descriptor.expiresAt) : undefined;
+        if (expiresAt !== undefined && expiresAt <= Date.now()) continue;
+        const headers = requestHeaders(descriptor.headers);
+        const media: RemoteMedia = {
+          kind: 'remote', sourceId: row.dto.id, expiresAt,
+          open: ({ method, range, signal }) => this.options.network.request({
+            url: url.href, method, signal, headers: { ...headers, ...(range ? { range } : {}) },
+            authorize: (origin) => {
+              this.requireOrigin(row, origin);
+            },
+          }).catch(async (error) => {
+            if (error instanceof OriginRequired) await this.addPending(row, error.origin);
+            throw error;
+          }),
+        };
+        return { media, quality };
+      } catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof HostError && error.code === 'PLUGIN_PERMISSION_REQUIRED') throw error;
+        if (!runtime.runner.alive) break;
+      }
+    }
+    throw new HostError('SOURCE_RESOLVE_FAILED', 'LX 音源无法为此曲目提供有效的播放地址。', true, 'chooseSource', row.dto.id);
+  }
+
+  private async launch(row: Source, signal: AbortSignal): Promise<Runtime> {
+    const bytes = await readBoundedFile(this.scriptPath(row.dto.scriptDigest), MAX_SCRIPT);
+    if (sha256(bytes) !== row.dto.scriptDigest) throw new HostError('SOURCE_RESOLVE_FAILED', '已保存的音源文件发生变化，请重新导入。');
+    const artifact = inspectLx(bytes, row.fileName);
+    if (artifact.kind !== 'lx') throw new HostError('SOURCE_RESOLVE_FAILED', '无法识别 LX 音源文件。');
+    for (const runner of this.runners) if (!runner.alive) this.runners.delete(runner);
+    if (this.runners.size >= 3) throw new HostError('SOURCE_RESOLVE_FAILED', '音乐源运行进程已满。', true);
+    let networkCount = 0;
+    const runner = new GuestRunner(this.options.transport, async (method, payload, call) => {
+      const args = record(payload);
+      if (method === 'timer.wait') { await timer(args.delay, call.signal); return null; }
+      if (method !== 'lx.request' || networkCount >= 2) throw new HostError('SOURCE_RESOLVE_FAILED', '不支持的 LX 宿主调用。');
+      const input = record(args.input);
+      networkCount++;
+      try {
+        return await guestHttp(this.options.network, { ...input, url: args.url },
+          (origin) => this.requireOrigin(row, origin), call.signal);
+      } catch (error) {
+        if (error instanceof OriginRequired) await this.addPending(row, error.origin);
+        throw error;
+      } finally { networkCount--; }
+    });
+    this.runners.add(runner);
+    try {
+      const dto = row.dto;
+      const result = await runner.start('lx', artifact.script, { name: dto.name, version: dto.version, author: dto.author, description: dto.description }, signal);
+      if (row.dto.pendingOrigins.length && !result) throw permission(dto.id);
+      return { runner, capabilities: readHandshake(result) };
+    } catch (error) {
+      this.closeRuntime({ runner, capabilities: new Map() });
+      throw error;
+    }
+  }
+
+  private requireOrigin(row: Source, origin: string): void {
+    this.stopping.signal.throwIfAborted();
+    if (this.rows.get(row.dto.id) !== row) throw new DOMException('Cancelled', 'AbortError');
+    if (!row.dto.approvedOrigins.includes(origin)) throw new OriginRequired(row.dto.id, origin);
+  }
+
+  private async authorize(row: Source, origin: string): Promise<void> {
+    try { this.requireOrigin(row, origin); }
+    catch (error) {
+      if (error instanceof OriginRequired) await this.addPending(row, error.origin);
+      throw error;
+    }
+  }
+
+  private addPending(row: Source, origin: string): Promise<void> {
+    return this.serial(async () => {
+      if (this.rows.get(row.dto.id) !== row || row.dto.approvedOrigins.includes(origin) || row.dto.pendingOrigins.includes(origin)) return;
+      if (row.dto.pendingOrigins.length + row.dto.approvedOrigins.length >= 32) return;
+      await this.save(row, { ...row.dto, handshakeStatus: 'needsPermission', pendingOrigins: [...row.dto.pendingOrigins, origin].sort() });
+      this.changed();
+    });
+  }
+
+  private import(bytes: Buffer, fileName: string, origin: { type: 'file' | 'url'; url?: string; name?: string }): Promise<MusicSourceDTO> {
+    return this.serial(async () => {
+      const draft = inspectLx(bytes, fileName);
+      if (draft.kind !== 'lx') throw new HostError('SOURCE_UNSUPPORTED_PLATFORM', '请选择可识别的 LX .js 音源。');
+      const existing = [...this.rows.values()].find(({ dto }) => dto.scriptDigest === draft.dto.scriptDigest);
+      if (existing) return { ...existing.dto, active: this.epoch.snapshot().activeSourceId === existing.dto.id };
+      if (this.rows.size >= SOURCE_LIMIT) throw new HostError('UNKNOWN', '已保存的音乐源达到上限。');
+      const id = randomUUID();
+      const name = origin.name ?? draft.dto.name;
+      const dto: MusicSourceDTO = {
+        ...draft.dto, name, id, short: name.slice(0, 12), protocol: 'lx', supportedInV1: true,
+        originType: origin.type, sourceUrl: origin.url ?? fileName, active: false,
+        handshakeStatus: draft.dto.pendingOrigins.length ? 'needsPermission' : 'untested', approvedOrigins: [],
+      };
+      await mkdir(this.options.root, { recursive: true });
+      const path = this.scriptPath(dto.scriptDigest);
+      try { await writeFile(path, bytes, { flag: 'wx', flush: true }); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        if (sha256(await readBoundedFile(path, MAX_SCRIPT)) !== dto.scriptDigest) throw new HostError('SOURCE_RESOLVE_FAILED', '本机缓存的音源文件已损坏。');
+      }
+      const row = { dto, fileName };
+      await this.save(row, dto);
+      this.rows.set(id, row);
+      this.changed();
+      return dto;
+    });
+  }
+
+  private ready(row: Source, capabilities: Map<string, Quality[]>): MusicSourceDTO {
+    return { ...row.dto, platforms: [...capabilities.keys()],
+      qualities: QUALITIES.filter((quality) => [...capabilities.values()].some((items) => items.includes(quality))),
+      handshakeStatus: row.dto.pendingOrigins.length ? 'needsPermission' : 'ready' };
+  }
+
+  private async recordFailure(row: Source): Promise<void> {
+    await this.serial(async () => {
+      if (this.rows.get(row.dto.id) !== row) return;
+      await this.save(row, { ...row.dto, handshakeStatus: row.dto.pendingOrigins.length ? 'needsPermission' : 'failed' });
+      this.changed();
+    });
+  }
+
+  private abortActivation(): void { this.activation?.abort(); this.activation = undefined; }
+  private dropActiveRuntime(): void {
+    this.closeRuntime(this.runtime);
+    this.runtime = undefined;
+    this.starting = undefined;
+    this.cache.clear();
+  }
+  private closeRuntime(runtime?: Runtime): void {
+    if (!runtime) return;
+    runtime.runner.close();
+    this.runners.delete(runtime.runner);
+  }
+  private require(id: string): Source {
+    const row = this.rows.get(id);
+    if (!row) throw new HostError('SOURCE_REQUIRED', '找不到此音乐源。');
+    return row;
+  }
+  private scriptPath(digest: string): string {
+    if (!/^[0-9a-f]{64}$/.test(digest)) throw new HostError('SOURCE_RESOLVE_FAILED', '音源文件摘要无效。');
+    return join(this.options.root, `${digest}.js`);
+  }
+  private entry(row: Source, dto: MusicSourceDTO) { return { namespace: 'lxSource', id: dto.id, value: { ...row, dto } }; }
+  private async save(row: Source, dto: MusicSourceDTO): Promise<void> {
+    await this.options.storage.write([this.entry(row, dto)]);
+    row.dto = dto;
+  }
+  private serial<T>(fn: () => Promise<T>): Promise<T> {
+    const work = this.tail.then(() => { this.stopping.signal.throwIfAborted(); return fn(); });
+    this.tail = work.catch(() => {});
+    return work;
+  }
+  private changed(): SourcesSnapshot {
+    const snapshot = this.list();
+    this.options.changed(snapshot);
+    return snapshot;
+  }
+}
+
+class OriginRequired extends HostError {
+  constructor(id: string, readonly origin: string) {
+    super('PLUGIN_PERMISSION_REQUIRED', '音源需要连接待授权的网络域。', true, 'grantPermission', id);
+  }
+}
+function permission(id: string) {
+  return new HostError('PLUGIN_PERMISSION_REQUIRED', '请先核对并授权此音源的网络域。', true, 'grantPermission', id);
+}

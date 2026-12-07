@@ -1,0 +1,132 @@
+name: Desktop verification
+
+on:
+  workflow_dispatch:
+    inputs:
+      plugin_ref:
+        description: NoraMusic-Plugins commit or tag containing the smoke fixtures
+        required: true
+        type: string
+      public_range:
+        description: Run the production HTTPS Range probe against a public endpoint
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            name: windows-x64
+            target: --win nsis --x64
+            installer: out/*.exe
+          - os: macos-15
+            name: macos-arm64
+            target: --mac dmg --arm64
+            installer: out/*.dmg
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: NoraMusic-Desktop
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: NoraMusic-Desktop
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: mynora-dot/NoraMusic-Plugins
+          ref: ${{ inputs.plugin_ref }}
+          token: ${{ secrets.NORAMUSIC_PLUGINS_READ_TOKEN || github.token }}
+          path: NoraMusic-Plugins
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26'
+      - run: npm install --global pnpm@11.20.0
+      - run: pnpm install --frozen-lockfile
+      - name: Check the plugin authoring tools
+        working-directory: NoraMusic-Plugins
+        run: |
+          npm ci --ignore-scripts
+          npm test
+      - run: pnpm test:host
+      - run: pnpm build:desktop
+      - name: Verify the official plugin store with test signatures
+        run: node scripts/smoke-desktop.mjs --official-store-preview
+      - run: pnpm exec electron-builder ${{ matrix.target }} --publish never
+      - name: Verify Windows installer and playback
+        if: runner.os == 'Windows'
+        env:
+          NORA_CHECK_PUBLIC_RANGE: ${{ inputs.public_range }}
+        shell: pwsh
+        run: |
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $installers = @(Get-ChildItem -LiteralPath out -Filter '*.exe' -File)
+          if ($installers.Count -ne 1) { throw 'Expected one NSIS installer' }
+          Get-FileHash -LiteralPath $installers[0].FullName -Algorithm SHA256
+          $payload = Join-Path $env:RUNNER_TEMP 'noramusic-nsis'
+          $extractor = Get-Command 7z.exe -CommandType Application -ErrorAction SilentlyContinue |
+            Select-Object -First 1 -ExpandProperty Source
+          if (!$extractor) { $extractor = Join-Path $env:ProgramFiles '7-Zip\7z.exe' }
+          if (!(Test-Path -LiteralPath $extractor -PathType Leaf)) { throw '7-Zip executable is missing' }
+          & $extractor e -bso0 -bsp0 "-o$payload" $installers[0].FullName '$PLUGINSDIR\app-64.7z'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $appArchive = Join-Path $payload 'app-64.7z'
+          if (!(Test-Path -LiteralPath $appArchive -PathType Leaf)) { throw 'app-64.7z is missing from the NSIS installer' }
+          & $extractor x -bso0 -bsp0 "-o$payload" $appArchive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $executable = Join-Path $payload 'NoraMusic.exe'
+          if (!(Test-Path -LiteralPath $executable -PathType Leaf)) { throw 'NoraMusic.exe is missing from the extracted NSIS payload' }
+          $flags = @('--ffmpeg', 'ffmpeg', '--packaged', $executable, '--windows-installer')
+          if ($env:NORA_CHECK_PUBLIC_RANGE -eq 'true') { $flags += '--live-https' }
+          node scripts/smoke-desktop.mjs @flags
+      - name: Verify macOS disk image and playback
+        if: runner.os == 'macOS'
+        env:
+          NORA_CHECK_PUBLIC_RANGE: ${{ inputs.public_range }}
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        shell: bash
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            brew install ffmpeg
+          fi
+          shopt -s nullglob
+          images=(out/*.dmg)
+          if [[ "${#images[@]}" -ne 1 ]]; then
+            echo 'Expected one DMG' >&2
+            exit 1
+          fi
+          shasum -a 256 "${images[0]}"
+          hdiutil verify "${images[0]}"
+          volumes="$(mktemp -d "${RUNNER_TEMP}/noramusic-dmg.XXXXXX")"
+          mkdir "$volumes/mount" "$volumes/Applications"
+          hdiutil attach -readonly -nobrowse -mountpoint "$volumes/mount" "${images[0]}"
+          trap 'hdiutil detach "$volumes/mount"' EXIT
+          ditto "$volumes/mount/NoraMusic.app" "$volumes/Applications/NoraMusic.app"
+          hdiutil detach "$volumes/mount"
+          trap - EXIT
+          executable="$volumes/Applications/NoraMusic.app/Contents/MacOS/NoraMusic"
+          [[ "$(lipo -archs "$executable")" == 'arm64' ]]
+          flags=(--ffmpeg ffmpeg --packaged "$executable")
+          if [[ "$NORA_CHECK_PUBLIC_RANGE" == 'true' ]]; then
+            flags+=(--live-https)
+          fi
+          node scripts/smoke-desktop.mjs "${flags[@]}"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: noramusic-${{ matrix.name }}-test-installer
+          path: NoraMusic-Desktop/${{ matrix.installer }}
+          if-no-files-found: error
+          compression-level: 0
