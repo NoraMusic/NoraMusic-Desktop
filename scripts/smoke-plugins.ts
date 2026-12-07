@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { app, powerMonitor, type BrowserWindow, type WebContents } from 'electron';
 import type {
   BootstrapSnapshot, CatalogScope, CatalogSearchState, DesktopError, DiscoverSnapshot, MusicSourceDTO,
-  PlaylistDetail, PluginDTO, PluginImportPreflight, PluginsSnapshot, Result, SourcesSnapshot,
+  PlayerSnapshot, PlaylistDetail, PluginDTO, PluginImportPreflight, PluginsSnapshot, Result, SourcesSnapshot,
 } from '../src/shared';
 import { NetworkBroker } from '../src/main/plugin/network';
 
@@ -152,6 +152,7 @@ export async function smokePlugins(smoke: Smoke): Promise<void> {
   assert.deepEqual(network.audioPaths.slice(offset, offset + 2).map((path) => path.split('/').at(-1)), ['tone-expired.wav', 'tone.wav']);
   console.log('PASS expired upstream URL triggers one LX refresh and playback recovers');
   await invoke('sources:activate', { sourceId: source.id });
+  await verifyPlaylistPlayback(smoke, playlist, nextTrack);
   console.log('PASS signed NMP store and local install, two catalog providers, pagination, discovery, playlist and audible LX Range playback');
 
   const revoked = await invoke<PluginsSnapshot>('plugins:revokePermission', {
@@ -518,6 +519,44 @@ async function verifySleepCancelsLookup(
   console.log('PASS suspend cancels an in-flight LX lookup without automatically restarting it on wake');
 }
 
+async function verifyPlaylistPlayback(
+  { invoke, call, until, network, read, audio }: Smoke,
+  playlist: PlaylistDetail,
+  nextTrack: CatalogSearchState['items'][number],
+) {
+  const payload = { playlistId: playlist.playlist.id };
+  const beforePages = network.playlistContinuations;
+  await invoke('player:playPlaylist', payload);
+  const queued = await read();
+  assert.equal(network.playlistContinuations, beforePages + 1);
+  assert.deepEqual([queued.queue.current, ...queued.queue.upcoming].map((item) => item?.track.id), playlist.tracks.map(({ id }) => id));
+  await until(async () => (await read()).player.status === 'playing' && audio.webContents.isCurrentlyAudible());
+
+  try {
+    network.playlistMode = 'unavailable';
+    await expectError(call('player:playPlaylist', payload), 'UNKNOWN');
+    const failed = await read();
+    assert.equal(failed.player.playId, queued.player.playId);
+    assert.deepEqual(failed.queue, queued.queue);
+
+    const started = network.playlistContinuations;
+    const cancelled = network.playlistCancellations;
+    network.playlistMode = 'stall';
+    const superseded = expectError(call('player:playPlaylist', payload), 'CANCELLED');
+    void superseded.catch(() => {});
+    await until(async () => network.playlistContinuations > started);
+    assert.deepEqual((await read()).queue, queued.queue);
+    const selected = await invoke<PlayerSnapshot>('player:playTrack', { key: nextTrack.key });
+    await superseded;
+    await until(async () => network.playlistCancellations > cancelled);
+    assert.equal((await read()).player.playId, selected.playId);
+    assert.equal((await read()).player.track?.id, nextTrack.id);
+  } finally {
+    network.playlistMode = 'approved';
+  }
+  console.log('PASS playlist playback queues all pages, preserves the queue on failure, and cancels a superseded load');
+}
+
 export async function restorePlugins({ invoke, until }: Smoke): Promise<void> {
   await until(async () => installed(await invoke<PluginsSnapshot>('plugins:list'), STUDIO).state === 'ready');
   const state = await invoke<PluginsSnapshot>('plugins:list');
@@ -592,6 +631,9 @@ export class SmokePluginNetwork extends NetworkBroker {
   stallCatalog = false;
   catalogStalls = 0;
   catalogCancellations = 0;
+  playlistMode: 'approved' | 'stall' | 'unavailable' = 'approved';
+  playlistContinuations = 0;
+  playlistCancellations = 0;
   lookupMode: 'approved' | 'stall' | 'unapproved' = 'approved';
   lookupRequests = 0;
   lookupCancellations = 0;
@@ -624,6 +666,15 @@ export class SmokePluginNetwork extends NetworkBroker {
         this.catalogStalls++;
         try { await delay(8500, undefined, { signal }); }
         finally { if (signal?.aborted) this.catalogCancellations++; }
+      }
+      return await read('catalog.json', 'application/json');
+    }
+    if (url === `${EXAMPLES}/catalog-sessions/catalog.json?continuation=1`) {
+      this.playlistContinuations++;
+      if (this.playlistMode === 'unavailable') return new Response(null, { status: 503 });
+      if (this.playlistMode === 'stall') {
+        try { await delay(8500, undefined, { signal }); }
+        finally { if (signal?.aborted) this.playlistCancellations++; }
       }
       return await read('catalog.json', 'application/json');
     }
