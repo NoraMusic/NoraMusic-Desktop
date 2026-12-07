@@ -263,9 +263,17 @@ export const ContextMenu: React.FC = () => {
           type="button"
           className="ctx-item"
           role="menuitem"
-          onClick={() => {
+          onClick={async () => {
             close();
-            if (track.key.kind === 'local') {
+            if (track.key.kind !== 'local') return;
+            if (client.isElectron) {
+              const res = await client.library.relocateLocalFile({ fileId: track.key.fileId });
+              if (res.ok) {
+                ui.showToast(`已重新定位「${track.title}」`);
+              } else if (res.error.code !== 'CANCELLED') {
+                ui.showToast(res.error.message);
+              }
+            } else {
               ui.openModal({
                 kind: 'relocateLocalFile',
                 fileId: track.key.fileId,

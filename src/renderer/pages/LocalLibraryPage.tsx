@@ -18,6 +18,19 @@ export const LocalLibraryPage: React.FC = () => {
   const playableTracks = localTracks.filter((t) => !t.localFileMissing);
   const scanJob = library.local.scanJob;
 
+  const handleImportLocalFolder = async () => {
+    if (client.isElectron) {
+      const res = await client.library.importLocalFolder();
+      if (res.ok) {
+        ui.showToast('已完成本地音乐目录导入');
+      } else if (res.error.code !== 'CANCELLED') {
+        ui.showToast(res.error.message);
+      }
+      return;
+    }
+    ui.openModal({ kind: 'importLocalFolder' });
+  };
+
   const handlePlayAllLocal = async () => {
     if (playableTracks.length === 0) {
       ui.showToast('当前没有可直接播放的本地音频文件');
@@ -76,7 +89,7 @@ export const LocalLibraryPage: React.FC = () => {
           <button
             type="button"
             className="btn primary"
-            onClick={() => ui.openModal({ kind: 'importLocalFolder' })}
+            onClick={() => void handleImportLocalFolder()}
           >
             <FolderPlusIcon size={14} />
             <span>导入本地目录</span>
@@ -124,7 +137,7 @@ export const LocalLibraryPage: React.FC = () => {
           <button
             type="button"
             className="btn primary"
-            onClick={() => ui.openModal({ kind: 'importLocalFolder' })}
+            onClick={() => void handleImportLocalFolder()}
           >
             导入本地音乐目录
           </button>

@@ -447,6 +447,27 @@ export const ModalShell: React.FC = () => {
                   上一可用版本：<span className="mono">v{p.previousVersion}</span>
                 </div>
               )}
+              {p.lastError && (
+                <div
+                  style={{
+                    marginTop: 4,
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    background: 'var(--accent-soft)',
+                    color: 'var(--accent-text)',
+                    fontSize: 12,
+                  }}
+                >
+                  <div>
+                    <strong>故障诊断（{p.lastError.code}）</strong>：{p.lastError.message}
+                  </div>
+                  {(p.lastError.traceId || p.traceId) && (
+                    <div className="mono" style={{ fontSize: 11, opacity: 0.85, marginTop: 2 }}>
+                      traceId: {p.lastError.traceId || p.traceId}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div style={{ marginTop: 12 }}>
@@ -558,6 +579,27 @@ export const ModalShell: React.FC = () => {
               </div>
 
               <div style={{ display: 'flex', gap: 6 }}>
+                {p.installed && (p.state === 'faulted' || p.state === 'invalid') && (
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={async () => {
+                      const res = await client.plugins.setEnabled({
+                        pluginId: p.id,
+                        enabled: true,
+                      });
+                      if (res.ok) {
+                        ui.showToast(`已重新启动「${p.name}」`);
+                      } else if (res.error.code === 'PLUGIN_PERMISSION_REQUIRED') {
+                        ui.openModal({ kind: 'pluginPermission', pluginId: p.id, mode: 'enable' });
+                      } else {
+                        ui.showToast(res.error.message);
+                      }
+                    }}
+                  >
+                    重试启用
+                  </button>
+                )}
                 {p.installed && p.hasUpdate && (
                   <button
                     type="button"
@@ -721,6 +763,12 @@ export const ModalShell: React.FC = () => {
                   </button>
                 </div>
               </div>
+            ) : client.isElectron ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <span style={{ fontSize: 12.5, color: 'var(--text-2)' }}>
+                  点击下方按钮将调用系统文件选择器导入本地 LX `.js` 脚本，或直接将 `.js` 文件拖入主窗口任意位置。
+                </span>
+              </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <input
@@ -741,7 +789,7 @@ export const ModalShell: React.FC = () => {
                 取消
               </button>
               <button type="button" className="btn primary" onClick={() => void submit()}>
-                导入到已保存列表
+                {srcMode === 'file' && client.isElectron ? '选择本地 .js 文件' : '导入到已保存列表'}
               </button>
             </div>
           </>

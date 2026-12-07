@@ -25,14 +25,28 @@ export const TrackList: React.FC<TrackListProps> = ({
   const nav = useNavigation();
   const ui = useUI();
 
+  const handleRelocate = async (track: TrackSummary) => {
+    if (track.key.kind !== 'local') return;
+    if (client.isElectron) {
+      const res = await client.library.relocateLocalFile({ fileId: track.key.fileId });
+      if (res.ok) {
+        ui.showToast(`已重新定位「${track.title}」，原收藏与歌单引用已保留`);
+      } else if (res.error.code !== 'CANCELLED') {
+        ui.showToast(res.error.message);
+      }
+      return;
+    }
+    ui.openModal({
+      kind: 'relocateLocalFile',
+      fileId: track.key.fileId,
+      trackTitle: track.title,
+      oldPath: track.localDisplayPath,
+    });
+  };
+
   const handlePlay = async (track: TrackSummary) => {
     if (track.key.kind === 'local' && track.localFileMissing) {
-      ui.openModal({
-        kind: 'relocateLocalFile',
-        fileId: track.key.fileId,
-        trackTitle: track.title,
-        oldPath: track.localDisplayPath,
-      });
+      await handleRelocate(track);
       return;
     }
     const res = await client.player.playTrack({ key: track.key });
@@ -41,12 +55,7 @@ export const TrackList: React.FC<TrackListProps> = ({
       if (res.error.action === 'chooseSource') {
         nav.openSettingsTab('sources');
       } else if (res.error.action === 'pickLocalFile' && track.key.kind === 'local') {
-        ui.openModal({
-          kind: 'relocateLocalFile',
-          fileId: track.key.fileId,
-          trackTitle: track.title,
-          oldPath: track.localDisplayPath,
-        });
+        await handleRelocate(track);
       }
     }
   };
