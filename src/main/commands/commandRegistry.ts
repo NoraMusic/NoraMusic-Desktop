@@ -188,16 +188,12 @@ export class CommandRegistry {
     this.register('player:playPlaylist', async (payload) => {
       const input = record(payload);
       const playlistId = text(input.playlistId, 512);
-      const detail = this.library.playlist(playlistId)
-        ?? await this.catalog.playlist({ kind: 'all' }, playlistId);
-      return {
-        ok: true,
-        data: await this.playback.playList(
-          detail.tracks.slice(0, 2000).map((track) => track.key),
-          0,
-          input.shuffle === true,
-        ),
-      };
+      const shuffle = input.shuffle === true;
+      const detail = this.library.playlist(playlistId);
+      const data = detail
+        ? await this.playback.playList(detail.tracks.slice(0, 2000).map(({ key }) => key), 0, shuffle)
+        : await this.playback.playPlaylist((signal) => this.catalog.playlist({ kind: 'all' }, playlistId, signal), shuffle);
+      return { ok: true, data };
     });
     this.register('player:playTrackList', async (payload) => {
       const input = record(payload);

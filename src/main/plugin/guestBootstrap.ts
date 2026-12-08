@@ -10,7 +10,7 @@ export const GUEST_BOOTSTRAP = String.raw`
   const pending = new Map();
   const providers = new Map();
   let serial = 0;
-  let plugin, listener, initialized;
+  let plugin, ceru, ceruInfo, ceruResolve, listener, initialized;
   let notifyInit;
   const initialization = new Promise(resolve => { notifyInit = resolve; });
 
@@ -107,6 +107,53 @@ export const GUEST_BOOTSTRAP = String.raw`
       }
     });
   }
+  async function setupCeru() {
+    const { manifest, activate } = ceru;
+    if (manifest?.manifestVersion !== 3 || manifest.engines?.logicRuntime !== 'ceru-js@1'
+      || typeof activate !== 'function') throw Error('Expected packaged Ceru v3 logic');
+    const declarations = (manifest.provides?.providers ?? []).filter(
+      provider => Array.isArray(provider.protocols) && provider.protocols.includes('music.resolve@1'));
+    if (declarations.length !== 1 || typeof declarations[0].id !== 'string') throw Error('Expected one Ceru music resolver');
+    const providerId = declarations[0].id;
+    let registering = true;
+    try {
+      await activate(Object.freeze({
+        plugin: Object.freeze({ id: ceruInfo.id, name: ceruInfo.name, version: ceruInfo.version }),
+        config: Object.freeze({ get: async () => parse(json(manifest.config ?? {})) }),
+        providers: Object.freeze({
+          register(id, provider) {
+            if (!registering || id !== providerId || ceruResolve || typeof provider?.tracks?.resolve !== 'function') {
+              throw Error('Invalid Ceru resolver registration');
+            }
+            ceruResolve = provider.tracks.resolve.bind(provider.tracks);
+          }
+        }),
+        playback: Object.freeze({ failure: (error) => ({ ...error, ok: false }) }),
+        http: Object.freeze({
+          async request({ permissionKey, url, method, headers, json: body, responseType }) {
+            if (responseType !== undefined && responseType !== 'text' && responseType !== 'json') {
+              throw Error('Unsupported response type');
+            }
+            const response = await rpc('net.request', { permissionKey, input: { url, method, headers, body } });
+            if (responseType !== 'text') {
+              try { return { ...response, body: parse(response.body) }; }
+              catch (error) { if (responseType === 'json') throw error; }
+            }
+            return response;
+          }
+        }),
+        log: logger,
+      }));
+    } finally { registering = false; }
+    if (!ceruResolve) throw Error('Missing Ceru resolver');
+    return { id: manifest.id, providerId, qualities: declarations[0].qualities };
+  }
+  function operation(requestId, deadline) {
+    return Object.freeze({
+      requestId, deadline, remainingMs: () => Math.max(0, deadline - Date.now()),
+      signal: Object.freeze({ get aborted() { return Date.now() >= deadline; } })
+    });
+  }
   Object.assign(globalThis, { setTimeout, clearTimeout: stop, console: logger, definePlugin: value => value });
   return Object.freeze({
     configure(source, runtime, scriptInfo) {
@@ -117,6 +164,11 @@ export const GUEST_BOOTSTRAP = String.raw`
       }
       const module = { exports: {} };
       Function('module', 'exports', 'definePlugin', '"use strict";\n' + source)(module, module.exports, globalThis.definePlugin);
+      if (runtime === 'ceru') {
+        ceru = module.exports;
+        ceruInfo = parse(scriptInfo);
+        return;
+      }
       plugin = module.exports.default ?? module.exports;
       if (!plugin || typeof plugin.setup !== 'function') throw Error('Expected module.exports = definePlugin({ setup })');
     },
@@ -128,6 +180,10 @@ export const GUEST_BOOTSTRAP = String.raw`
         if (typeof listener !== 'function') throw Error('Missing LX request handler');
       } else if (phase === 'lx.musicUrl') {
         result = await listener(args);
+      } else if (phase === 'ceru.resolve') {
+        result = await ceruResolve(args.ref, args.quality, operation(requestId, deadline));
+      } else if (phase === 'setup' && ceru) {
+        result = await setupCeru();
       } else if (phase === 'setup') {
         providers.clear();
         await plugin.setup(context);
@@ -138,10 +194,7 @@ export const GUEST_BOOTSTRAP = String.raw`
       } else {
         const method = providers.get(args.providerKey)?.[phase];
         if (!method) throw Error('Missing Provider method');
-        result = await method(args.input, Object.freeze({
-          requestId, deadline, remainingMs: () => Math.max(0, deadline - Date.now()),
-          signal: Object.freeze({ get aborted() { return Date.now() >= deadline; } })
-        }));
+        result = await method(args.input, operation(requestId, deadline));
       }
       return json(result === undefined ? null : result);
     },

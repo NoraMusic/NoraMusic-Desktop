@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { app, BrowserWindow, Menu } from 'electron';
-import type { BootstrapSnapshot, LibrarySnapshot, PlayerSnapshot, PlaylistSummary, Result, TrackSummary } from '../src/shared';
+import type { LibrarySnapshot, PlayerSnapshot, PlaylistSummary, Result, TrackSummary } from '../src/shared';
+import type { HostBootstrapSnapshot as BootstrapSnapshot } from '../src/main/contracts/plugin';
 import { DesktopHost, registerDesktopSchemes } from '../src/main/desktopHost';
 import { readPublisher } from '../src/main/plugin/artifact';
 import type { DesktopRuntime } from '../src/main/runtime/desktopRuntime';
@@ -199,8 +200,8 @@ void app.whenReady().then(async () => {
   app.exit(1);
 });
 
-async function until(predicate: () => Promise<boolean>, expected = 'desktop behavior'): Promise<void> {
-  const untilMs = Date.now() + 8_000;
+async function until(predicate: () => Promise<boolean>, expected = 'desktop behavior', timeoutMs = 8_000): Promise<void> {
+  const untilMs = Date.now() + timeoutMs;
   while (Date.now() < untilMs) {
     if (await predicate()) return;
     await new Promise((resolve) => setTimeout(resolve, 30));
@@ -223,10 +224,11 @@ async function verifyAudioCrash({ audio, read, invoke }: Pick<Parameters<typeof 
 
   await invoke('player:resume');
   await until(async () => {
-    const replacement = BrowserWindow.getAllWindows().find((win) => win.webContents.getURL().startsWith('app://audio/'));
-    if (!replacement || replacement.webContents.id === oldId || replacement.webContents.getOSProcessId() === oldPid) return false;
     const { player } = await read();
-    return player.status === 'playing' && player.playId === before.player.playId && player.positionMs >= paused.player.positionMs
+    if (player.status !== 'playing' || player.playId !== before.player.playId) return false;
+    assert(player.positionMs >= paused.player.positionMs, 'The replacement renderer must start at the saved position');
+    const replacement = BrowserWindow.getAllWindows().find((win) => win.webContents.getURL().startsWith('app://audio/'));
+    return !!replacement && replacement.webContents.id !== oldId && replacement.webContents.getOSProcessId() !== oldPid
       && replacement.webContents.isCurrentlyAudible();
   }, 'playback from a replacement audio renderer');
   console.log('PASS crashing the audio renderer preserves the position and queue, and resume plays from a new process');

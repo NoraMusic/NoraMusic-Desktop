@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import type { PlaylistDetail } from '../../shared';
 import { useDesktopClient, useLibrarySnapshot } from '../client';
 import { useNavigation } from '../state/NavigationContext';
+import { usePreferences } from '../state/PreferencesContext';
 import { useUI } from '../state/UIContext';
 import { TrackList } from '../components/TrackList';
 import { ModeIcon, MoreIcon, PlayIcon } from '../components/Icons';
@@ -11,6 +12,7 @@ export const PlaylistDetailPage: React.FC = () => {
   const library = useLibrarySnapshot();
   const nav = useNavigation();
   const ui = useUI();
+  const { downloadPlaylistAll } = usePreferences();
 
   const [detail, setDetail] = useState<PlaylistDetail | null>(null);
 
@@ -94,6 +96,35 @@ export const PlaylistDetailPage: React.FC = () => {
               </button>
             </div>
             <div className="pl-actions-r">
+              <button
+                type="button"
+                className="pl-circle-btn"
+                disabled={tracks.length === 0}
+                onClick={() => {
+                  const added = downloadPlaylistAll(
+                    tracks.map((t) => ({
+                      id: t.id,
+                      title: t.title,
+                      artist: t.artistText,
+                      cover: t.artwork?.url,
+                    })),
+                    'flac'
+                  );
+                  ui.showToast(
+                    added > 0
+                      ? `已将 ${added} 首曲目加入 FLAC 下载队列`
+                      : '歌单内曲目已在下载队列或已下载完成'
+                  );
+                }}
+                title="全部下载"
+                aria-label="全部下载"
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+              </button>
               <button
                 type="button"
                 className="pl-circle-btn"

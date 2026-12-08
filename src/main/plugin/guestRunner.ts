@@ -1,7 +1,7 @@
 import { constants, createCipheriv, createHash, publicEncrypt, randomBytes } from 'node:crypto';
 import { getQuickJS, type QuickJSContext, type QuickJSHandle } from 'quickjs-emscripten';
 import { GUEST_BOOTSTRAP } from './guestBootstrap';
-import { MAX_WIRE, RUNNER_WIRE_VERSION } from './runnerClient';
+import { MAX_WIRE, RUNNER_WIRE_VERSION, type GuestMode } from './runnerClient';
 
 const MiB = 1024 * 1024;
 
@@ -18,7 +18,7 @@ export function startGuestRunner(post: Post): (message: unknown) => void {
   let api: QuickJSHandle | undefined;
   let active: Active | undefined;
   let booting = false;
-  let guestMode: 'nmp' | 'lx';
+  let guestMode: GuestMode;
   let reported: string | undefined;
 
   function send(message: Record<string, unknown>) {
@@ -101,7 +101,7 @@ export function startGuestRunner(post: Post): (message: unknown) => void {
     if (message.wire !== RUNNER_WIRE_VERSION) return;
     if (message.type === 'load' && !booting && typeof message.session === 'string') {
       booting = true;
-      guestMode = message.mode === 'lx' ? 'lx' : 'nmp';
+      guestMode = message.mode === 'lx' || message.mode === 'ceru' ? message.mode : 'nmp';
       session = message.session;
       void run(message, guestMode === 'lx' ? 'lx.init' : message.phase === 'configure' ? 'configure' : 'setup', true);
     } else if (message.session === session && active && message.type === 'hostResult' && message.id === active.id) {

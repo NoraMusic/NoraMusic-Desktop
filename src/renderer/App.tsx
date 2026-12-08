@@ -10,6 +10,7 @@ import {
   useWindowState,
 } from './client';
 import { NavigationProvider, useNavigation } from './state/NavigationContext';
+import { PreferencesProvider, usePreferences } from './state/PreferencesContext';
 import { UIProvider, useUI } from './state/UIContext';
 import { Sidebar } from './components/Sidebar';
 import { Topbar } from './components/Topbar';
@@ -31,6 +32,7 @@ import { MyPlaylistsPage } from './pages/MyPlaylistsPage';
 import { RecentPage } from './pages/RecentPage';
 import { LocalLibraryPage } from './pages/LocalLibraryPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { TogetherPage } from './pages/TogetherPage';
 import type { DesktopClient } from '../shared';
 
 function buildKeyCombo(e: KeyboardEvent): string | null {
@@ -108,10 +110,33 @@ const MainShell: React.FC = () => {
   const library = useLibrarySnapshot();
   const winState = useWindowState();
   const nav = useNavigation();
+  const { prefs, toggleABDevice } = usePreferences();
   const ui = useUI();
 
   const viewportRef = useRef<HTMLElement | null>(null);
   const dragDepthRef = useRef(0);
+
+  // Sync custom global background & sidebar translucency CSS variables
+  useEffect(() => {
+    const winEl = document.getElementById('main-window');
+    if (!winEl) return;
+    winEl.classList.toggle('has-global-bg', prefs.bgEnabled);
+    if (prefs.bgEnabled) {
+      const hex = prefs.bgSbColor;
+      let rgb = '247, 247, 249';
+      if (hex && /^#[0-9a-f]{6}$/i.test(hex)) {
+        rgb = `${parseInt(hex.slice(1, 3), 16)}, ${parseInt(hex.slice(3, 5), 16)}, ${parseInt(hex.slice(5, 7), 16)}`;
+      } else if (document.documentElement.dataset.theme === 'dark') {
+        rgb = '24, 24, 28';
+      }
+      const alpha = Math.max(0, Math.min(1, prefs.bgSbOpacity / 100));
+      winEl.style.setProperty('--sb-custom-bg', `rgba(${rgb}, ${alpha.toFixed(2)})`);
+      winEl.style.setProperty('--sb-custom-blur', `blur(${prefs.bgSbBlur}px)`);
+    } else {
+      winEl.style.removeProperty('--sb-custom-bg');
+      winEl.style.removeProperty('--sb-custom-blur');
+    }
+  }, [prefs.bgEnabled, prefs.bgSbColor, prefs.bgSbOpacity, prefs.bgSbBlur, settings.themeMode]);
 
   // Restore saved scroll position when view/tab changes
   useEffect(() => {
@@ -224,7 +249,15 @@ const MainShell: React.FC = () => {
         return;
       }
 
-      // 3. Ctrl+Alt+U unlocks desktop lyric
+      // 3. Alt+O switches A/B output devices when no modal is open
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'o' && !ui.modal) {
+        e.preventDefault();
+        const res = toggleABDevice();
+        ui.showToast(`已切换至输出设备 ${res.active}：${res.device}`);
+        return;
+      }
+
+      // 4. Ctrl+Alt+U unlocks desktop lyric
       if (e.ctrlKey && e.altKey && e.key.toLowerCase() === 'u') {
         e.preventDefault();
         if (winState.desktopLyricLocked) {
@@ -355,6 +388,8 @@ const MainShell: React.FC = () => {
     switch (nav.view) {
       case 'discover':
         return <DiscoverPage />;
+      case 'together':
+        return <TogetherPage />;
       case 'search':
         return <SearchPage />;
       case 'playlist_detail':
@@ -380,12 +415,52 @@ const MainShell: React.FC = () => {
       <LiquidRefractFilter />
       <div
         id="main-window"
-        className={`window ${ui.sidebarCollapsed ? 'sidebar-collapsed' : ''}`}
+        className={`window ${ui.sidebarCollapsed ? 'sidebar-collapsed' : ''} ${
+          prefs.bgEnabled ? 'has-global-bg' : ''
+        }`}
         onDragEnter={handleDragEnter}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={(e) => void handleDrop(e)}
       >
+        <div
+          id="global-bg-layer"
+          className={`global-bg-layer ${prefs.bgEnabled ? 'on' : ''}`}
+          aria-hidden="true"
+        >
+          {prefs.bgEnabled &&
+            (prefs.bgIsVideo ? (
+              <video
+                src={prefs.bgSrc}
+                autoPlay
+                loop
+                muted
+                playsInline
+                style={{
+                  width: '100%',
+                  height: '100%',
+                  objectFit: 'cover',
+                  opacity: prefs.bgOpacity / 100,
+                  filter: `blur(${prefs.bgBlur}px) brightness(${prefs.bgBrightness}%)`,
+                  transform: 'scale(1.06)',
+                }}
+              />
+            ) : (
+              <img
+                src={prefs.bgSrc}
+                alt=""
+                style={{
+                  width: '100%',
+                  height: '100%',
+                  objectFit: 'cover',
+                  opacity: prefs.bgOpacity / 100,
+                  filter: `blur(${prefs.bgBlur}px) brightness(${prefs.bgBrightness}%)`,
+                  transform: 'scale(1.06)',
+                }}
+              />
+            ))}
+        </div>
+
         <LaunchSplash />
 
         <main
@@ -403,6 +478,35 @@ const MainShell: React.FC = () => {
         <Topbar />
         <PlayerDock />
         <QueueDrawer />
+        {prefs.aiOrbEnabled && (
+          <button
+            id="ai-orb"
+            type="button"
+            className="ai-orb"
+            onClick={() => ui.openModal({ kind: 'aiAssistant' })}
+            title="Nora AI 音乐助手"
+            aria-label="打开 AI 音乐助手"
+          >
+            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <defs>
+                <linearGradient id="aiOrbGrad" x1="4" y1="4" x2="20" y2="20" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stopColor="#ff6b8b" />
+                  <stop offset="52%" stopColor="var(--accent-vivid)" />
+                  <stop offset="100%" stopColor="#a78bfa" />
+                </linearGradient>
+              </defs>
+              <path
+                d="M10.5 5.3 Q11.4 11.6 17.7 12.5 Q11.4 13.4 10.5 19.7 Q9.6 13.4 3.3 12.5 Q9.6 11.6 10.5 5.3 Z"
+                fill="url(#aiOrbGrad)"
+              />
+              <path
+                d="M18.2 3.6 Q18.55 5.85 20.8 6.2 Q18.55 6.55 18.2 8.8 Q17.85 6.55 15.6 6.2 Q17.85 5.85 18.2 3.6 Z"
+                fill="url(#aiOrbGrad)"
+                opacity="0.88"
+              />
+            </svg>
+          </button>
+        )}
         <FullPlay />
         <DropOverlay />
         <ModalShell />
@@ -431,23 +535,25 @@ export const App: React.FC<AppProps> = ({ client, role }) => {
 
   return (
     <DesktopProvider client={client} role={resolvedRole}>
-      <NavigationProvider>
-        <UIProvider>
-          {resolvedRole === 'mini' ? (
-            <div className="standalone-role-root">
-              <LiquidRefractFilter />
-              <MiniWindow standalone />
-            </div>
-          ) : resolvedRole === 'lyric' ? (
-            <div className="standalone-role-root">
-              <LiquidRefractFilter />
-              <DesktopLyric standalone />
-            </div>
-          ) : (
-            <MainShell />
-          )}
-        </UIProvider>
-      </NavigationProvider>
+      <PreferencesProvider>
+        <NavigationProvider>
+          <UIProvider>
+            {resolvedRole === 'mini' ? (
+              <div className="standalone-role-root">
+                <LiquidRefractFilter />
+                <MiniWindow standalone />
+              </div>
+            ) : resolvedRole === 'lyric' ? (
+              <div className="standalone-role-root">
+                <LiquidRefractFilter />
+                <DesktopLyric standalone />
+              </div>
+            ) : (
+              <MainShell />
+            )}
+          </UIProvider>
+        </NavigationProvider>
+      </PreferencesProvider>
     </DesktopProvider>
   );
 };

@@ -9,6 +9,7 @@ export type ContextMenuState =
       y: number;
       track: TrackSummary;
       contextPlaylistId?: string;
+      localView?: 'downloaded' | 'cached';
     }
   | {
       kind: 'playlist';
@@ -34,7 +35,7 @@ export interface SelectMenuState {
 
 export type ModalState =
   | null
-  | { kind: 'createPlaylist' }
+  | { kind: 'createPlaylist'; initialTab?: 'create' | 'import' }
   | { kind: 'confirmClearQueue' }
   | { kind: 'pluginDetail'; pluginId: string }
   | { kind: 'pluginPermission'; pluginId: string; mode: 'enable' | 'update' }
@@ -45,6 +46,13 @@ export type ModalState =
   | { kind: 'sourcePermission'; sourceId: string; activateAfter?: boolean }
   | { kind: 'relocateLocalFile'; fileId: string; trackTitle: string; oldPath?: string }
   | { kind: 'importLocalFolder' }
+  | { kind: 'saveEqPreset' }
+  | { kind: 'aiAssistant' }
+  | { kind: 'recognize' }
+  | { kind: 'login'; initialTab?: 'account' | 'server' }
+  | { kind: 'roomSongPicker' }
+  | { kind: 'roomInvite' }
+  | { kind: 'roomSettings' }
   | { kind: 'capabilityNotice'; title: string; description: string };
 
 interface UIContextValue {

@@ -43,7 +43,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v6
         with:
-          repository: mynora-dot/NoraMusic-Plugins
+          repository: NoraMusic/NoraMusic-Plugins
           ref: ${{ inputs.plugin_ref }}
           token: ${{ secrets.NORAMUSIC_PLUGINS_READ_TOKEN || github.token }}
           path: NoraMusic-Plugins

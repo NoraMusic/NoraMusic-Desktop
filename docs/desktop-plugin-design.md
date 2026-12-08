@@ -1,12 +1,12 @@
 # NoraMusic 桌面端插件宿主与 SDK 设计
 
-接口草案 · 2026 年 12 月 7 日 · Nora Plugin API v1
+接口草案 · 2026 年 12 月 8 日修订 · Nora Plugin API v1
 
-首版用 `.nmp` 曲库插件提供搜索、发现和歌单，用单独的 LX `.js` 音源解析远程歌曲。开发一份纯 JS/TS 插件包即可在 Windows 和 macOS 使用。已启用的曲库可有多个，LX 音源可保存多个，当前激活项最多一个。
+首版用 `.nmp` 曲库插件提供搜索、发现和歌单，用 `.nmp` 音乐源插件解址。开发一份纯 JS/TS 插件包即可在 Windows 和 macOS 使用。可以启用多个曲库和音乐源，播放时最多选用一个音乐源。
 
 [桌面端详细设计](desktop-technical-design.md) · [开发计划](desktop-development-plan.md) · [产品需求](../../NoraMusic/docs/noramusic-desktop-requirements.md)
 
-插件仓库 [NoraMusic-Plugins](../../NoraMusic-Plugins/README.md) 维护插件源码、SDK 类型、LX 样本、打包签名工具和 `registry.json`。桌面仓库维护宿主以及消费实际成品的回归测试。官方源构建从 `NORA_OFFICIAL_PUBLISHERS_FILE` 读取公开的 Ed25519 SPKI 记录。配置后，宿主注册固定的官方索引地址，优先展示匹配内置发布者和公钥标识的官方条目。安装或升级时再用内置公钥验签。测试使用独立生成的发布者密钥。
+插件仓库维护插件源码、SDK 类型、LX 样本、打包签名工具和 `registry.json`。桌面仓库维护宿主及回归测试。构建从 `NORA_OFFICIAL_PUBLISHERS_FILE` 读取 Ed25519 发布者公钥记录。配置公钥后，宿主同步 `NoraMusic/NoraMusic-Plugins` 的 `main/registry.json`，优先展示匹配内置公钥的官方条目，安装和升级时再验签。没有配置公钥时，商店仍显示官方仓库入口和暂不可用的原因。旧仓库地址沿用同一商店 ID，缓存保留至新地址同步成功。[NoraMusic-Plugins](../../NoraMusic-Plugins/README.md)
 
 ## 1. CeruMusic 对照
 
@@ -14,7 +14,7 @@
 
 | 参考点 | CeruMusic 实现 | Nora v1 设计 |
 | --- | --- | --- |
-| 协议分流 | `runtimes.ts` 先静态识别，再按 v2/v3 调对应 Core。注释头脚本另走兼容路径。[源码](../../CeruMusic/src/main/services/plugin/runtimes.ts#L8) | 独立的 `NmpV1Adapter` 和 `LxV2Adapter`。导入器静态识别文件，宿主再按协议启动。 |
+| 协议分流 | `runtimes.ts` 先静态识别，再按 v2/v3 调对应 Core。注释头脚本另走兼容路径。[源码](../../CeruMusic/src/main/services/plugin/runtimes.ts#L8) | 静态校验 `.nmp` 清单，根据曲库、LX 或 Ceru v3 解址协议启动受限 runner。 |
 | 运行及通信 | v3 将 worker 与宿主契约分发相连。视图会话和各项能力单独接入。[源码](../../CeruMusic/src/main/services/plugin/v3/V3PluginHost.ts#L227) | Electron `utilityProcess` 运行受限 QuickJS 客户环境。RPC 按能力分发。插件中心用宿主中立 DTO 呈现。 |
 | 授权 | 把权限 key、能力名及规范化 scope 组成指纹，每次调用检查当前授权。[源码](../../CeruMusic/src/main/services/plugin/shared/permissions.ts#L21) | 授权账本绑定插件、发布者、权限和规范化作用域。新增范围重新确认，撤权时取消请求及相关媒体流。 |
 | 曲库注册与生命周期 | 按归属路由 Provider，安装、启停、运行状态独立。更新先验证候选，失败时恢复旧文件或权限。[路由](../../CeruMusic/src/main/services/plugin/musicRegistry.ts) · [安装和更新](../../CeruMusic/src/main/services/plugin/index.ts#L381) · [启停](../../CeruMusic/src/main/services/plugin/index.ts#L570) | 按已启用实例建立可撤销的曲库注册。文件存放在不可变版本目录，SQLite 一次提交活跃版本，保留上一版和 KV 快照。 |
@@ -22,13 +22,13 @@
 | 媒体 | 宿主保管播放请求头，另有临时媒体令牌和 Range 管道。[请求头](../../CeruMusic/src/main/services/plugin/playbackRequests.ts#L34) · [媒体令牌](../../CeruMusic/src/main/services/plugin/media/mediaProtocol.ts#L158) | `MediaBroker` 统一管理本地文件和上游流。请求头绑定来源、授权、目标及 `playId`，只向可信音频页提供临时句柄。 |
 | 回归 | 用真实 worker 验证恢复、坏包、升级失败、撤权及媒体释放。[测试](../../CeruMusic/src/main/services/plugin/__tests__/upgrade.test.ts#L309) | 切换、回退、超时、重启及撤权在独立用户目录中验证，并用两个正式安装包跑冒烟测试。 |
 
-Nora 自建宿主、SDK 和 React 管理页。首版能力只有曲库数据、受控 HTTPS 与私有 KV。CeruMusic 的插件 UI、Hook、受信任 Node 模式、原生模块和监听服务都在首版范围之外。CeruMusic 源码仓库声明 `AGPL-3.0-only`，本文参考结构和行为，后续若需要复用代码或引入其包，先确定具体依赖及分发许可。[CeruMusic 许可证](../../CeruMusic/LICENSE)
+Nora 自建宿主、SDK 和 React 管理页。首版能力包括曲库数据、解址、受控 HTTPS 与曲库私有 KV。完整的 CeruMusic v3 UI、Hook、Node 模式、原生模块和监听服务另行评估。澜音插件的解址实现对照 CeruMusic v3 的作者示例。[音源接口](../../CeruMusic/docs/guide/plugins/v3/provider.md) · [参考项目许可证](../../CeruMusic/LICENSE)
 
 | 文件协议 | 首版行为 |
 | --- | --- |
-| Nora `.nmp` | ZIP 封装。支持商店、本地文件和拖入。首版支持 `catalog` 类型。 |
-| LX `.js` | 进入音源管理。支持文件、拖入及 HTTPS URL。以 LX 2.0.0 `musicUrl` 的双端样本为兼容范围。 |
-| Ceru v2 / v3 单文件以及无法识别的 JS | 展示静态识别结果和兼容状态。Ceru 包直装列入后续，优先评估当前参考快照的 v3 曲库 Provider 子集。先验证成品识别、作者样本、请求及数据映射，再经独立适配器注册到同一曲库路由。 |
+| Nora `.nmp` | ZIP 封装。支持商店、本地文件和拖入。`catalog` 负责曲库，`source` 负责解址。 |
+| LX `.js` | 已启用洛雪时可作为附加脚本，通过文件、拖入及 HTTPS URL 导入。每份脚本单独确认域名。 |
+| Ceru v3 解址逻辑 | `.nmp` 封装后接入 `music.resolve@1`。直接安装第三方 Ceru 文件仍为后续兼容工作。 |
 
 ## 2. `.nmp` 文件、清单和商店
 
@@ -150,7 +150,7 @@ runner 将异步宿主结果转换为 guest Promise。宿主 RPC 或定时任务
 | `hostCall` / `hostResult` | 用独立 `rpcId` 加 `parentCallId`。可信宿主从连接会话确定插件及发布者，检查调用还在运行，并检查当前权限和限额。 |
 | `cancel` / `shutdown` | 先取消关联 HTTP、计时器和候选结果，要求 runner 释放调用。未在宽限期确认即终止该进程。关闭连接按同样规则清理。 |
 
-起始预算供双端原型验证后锁定。启用握手 5 秒，搜索和发现单曲库 5 秒，LX `musicUrl` 单个播放意图 12 秒（首个尝试和降质共用），生命周期或迁移 3 秒，取消宽限 250 毫秒。guest 堆 32 MiB、栈 512 KiB、单条 RPC 1 MiB、KV 每插件 2 MiB。每插件最多 2 个关联 HTTP、全局最多 8 个。按需启动与回收空闲进程，默认最多 4 个曲库进程和 1 个在用 LX 进程，试激活时允许额外的候选进程。注册状态与进程存活分开，回收空闲实例后可按需重新启动。主进程记录超时和崩溃，连续失败的实例进入故障状态等待用户重试。
+启用握手限时 5 秒，搜索和发现单曲库限时 4.5 秒。单次在线播放解址限时 12 秒，首次尝试和降质共用。迁移限时 3 秒。guest 堆 32 MiB、栈 512 KiB、单条 RPC 1 MiB、KV 每插件 2 MiB。每个插件运行实例同时处理最多 2 个关联 HTTP 请求，共用宿主的 8 个连接额度。曲库和 `.nmp` 音源共用最多 4 个常用进程。旧 LX 附加脚本使用独立进程。手动测试使用一个临时实例，结束后回收。注册状态与进程存活分开，回收空闲实例后可按需重新启动。
 
 `GrantStore` 按 `pluginId / publisherPrincipal / permissionKey / capability / normalizedScope` 保存允许、拒绝和撤销记录。使用 HTTPS 规范化 origin 精确匹配。每次请求、重定向和媒体读取均检查实际权限、有效期和目的地。`NetworkBroker` 将连接目标绑定到验证过的 DNS 地址，按原始域名验证证书，并限制重定向次数、请求头、并发、时限和正文大小。插件网络、包下载、封面及媒体流分别应用对应的网络策略。包下载和媒体流支持流式读，认证信息只留在授权 origin 和宿主会话内。账户、私网服务和自定义代理由以后独立的能力接入。
 
@@ -172,22 +172,23 @@ runner 将异步宿主结果转换为 guest Promise。宿主 RPC 或定时任务
 
 版本文件按内容摘要保存为 `plugins/artifacts/<sha256>.nmp`。SQLite 的 `plugin` 文档保存当前和上一版本、启用状态及授权，每一版本的私有数据单独保存在 `pluginKV`。启动时按数据库引用重新验签并恢复，随后清理成品目录中没有任何当前或回退版本引用的摘要文件。无效版本会标记错误，可重新选择原包修复或回退。批量更新逐项执行并返回结果。
 
-## 6. LX 音源兼容
+## 6. 音乐源插件和协议
 
-`lx.version` 以 `2.0.0` 为兼容基线，`lx.env` 使用上游桌面值 `desktop`。首版实现 `lx.on(request, handler)`、`lx.send(inited, data)`、受控的 `lx.request`、样本所需的计时和编码方法。宿主解析 `sources[platform]` 下的 `type`、`actions` 和 `qualitys`，只启用受支持的远程 `musicUrl` 动作。调用形状为 `{ source, action: 'musicUrl', info: { type, musicInfo } }`。`info.type` 取 `128k / 320k / flac / flac24bit`，`lx.request` 的取消函数与宿主请求关联。平台字段按已验证样本适配。[LX 桌面规范](https://lxmusic.toside.cn/desktop/custom-source) · [移动端协议](../../NoraMusic/mobile/lib/domain/models/runtime_bridge.dart#L221) · [现有运行桥](../../NoraMusic/mobile/assets/lx/runtime.js#L114) · [音质映射](../../NoraMusic/mobile/lib/domain/services/track_resolver.dart#L93)
+`kind: 'source'` 的清单声明 `source.protocol`、`source.platforms` 和 `source.mediaPermission`。`platforms` 将平台 ID 映射到可用音质，`mediaPermission` 引用必需的 `net.https` 权限。曲库与音源共用商店条目和签名校验。宿主校验下载包的类型和条目相符。两类解址入口只使用各自的协议及清单权限，当前均使用 `storageSchemaVersion: 0`。
 
-1. 用户选择文件、拖入或填写 URL 后，静态读取名称、版本、简介和校验摘要。URL 来自受控 HTTPS 下载，保存不可变脚本副本。导入完成进入已保存列表。
-2. 用户选择激活或测试后，宿主在隔离实例启动脚本，等待 `inited` 并读取可用平台和音质。脚本网络授权按 `sourceId + scriptDigest + origin` 记录。只有用户在音源管理里确认后才能执行相应请求。遇到未确认的目标时，界面显示待授权的 origin 并提供重新测试入口。
-3. 激活成功才提交 `activeSourceId` 与新的 `sourceEpoch`，原音源的在途解析随即取消。激活失败保留旧音源。每个激活动作绑定一个序号，较早的验证晚到时不覆盖较新的选择。
-4. 播放远程曲目时按平台和曲目字段构建 `musicInfo`，经 `musicUrl` 取得 URL。若首发样本需要请求头，首轮另验证范围有限的 `{ url, headers?, expiresAt? }` 扩展。宿主校验实际音质、网络目标和权限，然后把描述交给媒体代理。源脚本和媒体首发使用已授权 HTTPS 目的地。解析结果只存内存，按 `trackKey + quality + scriptDigest + sourceEpoch` 索引，过期、撤权、切换源或 session 终止时清除。
-5. 测试结果区分「握手可用」「样本解址成功」「解址或上游不可用」，展示真实耗时和错误类型。测试不改变当前源。脚本 URL 的版本检查只展示候选，替换前按新摘要重新验证与确认。
+| 官方插件 | 合约 | 授权和结果 |
+| --- | --- | --- |
+| 洛雪音源 `com.noramusic.source.luoxue` | `source.protocol: lx`。`lx.version` 为 `2.0.0`，环境为桌面。握手须覆盖清单中申报的平台及音质。`lx.EVENT_NAMES.request` 收到 `{ source, action: 'musicUrl', info: { type, musicInfo } }`。 | `lx.request` 可通过单独声明的 `source.requestPermission` 在解址期间使用。返回 HTTPS URL 字符串或 `{ url, headers?, expiresAt? }`。 |
+| 澜音音源 `com.noramusic.source.ceru` | `source.protocol: ceru-v3`。入口包含 `exports.manifest` 和 `exports.activate`。`ctx.providers.register` 注册外层清单 `source.providerId` 对应的 `tracks.resolve(ref, quality, operation)`。`ref.id` 是平台曲目 ID，`ref.data.platform` 是平台。 | 只支持解址所需的 `plugin / config.get / providers.register / playback.failure / http.request / log`。`http.request` 只在解址期间使用声明的权限，支持文本和 JSON。成功返回 `{ ok: true, url, headers?, expiresAt?, quality? }`。 |
 
-LX 的错误至少区分 `SOURCE_REQUIRED`、`SOURCE_UNSUPPORTED_PLATFORM`、`SOURCE_MISSING_BINDING`、`SOURCE_INIT_TIMEOUT`、`SOURCE_RESOLVE_FAILED`、`MEDIA_EXPIRED` 和 `CANCELLED`。首版按当前源选择音质和有限重试，用户可以明确切换源。平台登记先对齐移动端已使用的编码与宿主允许的 `musicInfo` 字段，每个平台以实际 LX 兼容样本为准。[移动端平台和握手过滤](../../NoraMusic/mobile/lib/domain/services/source_handshake_parser.dart#L45)
+安装后由用户授权并启用。选用时校验音源已启用、握手可用，成功后写入 `activeSourceId` 并递增 `sourceEpoch`。候选握手失败时保留已选源。正在执行的解址随切源取消。禁用、撤权或卸载会撤销对应源的媒体句柄。当前音源成功换版或回退时保留选择并重新解析。移除无关源不会重新发起正在执行的解址。
 
-跨平台标题匹配、自动跨源回退和原型中的澜音协议筛选列入后续范围。
+宿主以 `platform + trackId` 找曲目，取曲目、所选音质和音源能力的交集。校验结果的 HTTPS 地址、请求头、音质和有效期，再交给媒体代理。每次请求和重定向复查媒体授权。解析结果按 `trackKey + quality + 摘要 + sourceEpoch` 缓存在内存中。音源测试使用单独的临时实例，检查握手，并在有匹配曲目时尝试解址和小范围读取。测试一次只运行一个，使用当前版本的授权。停用、撤权或换版会取消涉及该插件的测试。测试和解址错误沿 `sources` 或 `player` 公开状态回传。未安装插件时返回商店指引。已装但未选用时返回选源指引。
+
+旧 LX 记录保留原脚本和授权，启用洛雪音源后可读、测试和选用。导入附加脚本时静态读取元数据并保存按摘要固定的副本。附加脚本的授权仍按脚本和域记录。洛雪插件停用时取消其附加脚本的解址，保留脚本以便再次启用。两种官方包目前播放 NoraMusic 自制样本。[LX 桌面规范](https://lxmusic.toside.cn/desktop/custom-source) · [澜音解址接口](../../CeruMusic/docs/guide/plugins/v3/provider.md)
 
 ## 7. SDK 和宿主的交付验证
 
 - 插件仓库提供最小 TypeScript SDK 示例、离线曲库和 HTTPS 曲库。示例按锁定的 TypeScript 版本编译后进入 `.nmp` 打包流程。发布候选用桌面内置公钥核对签名及索引历史，宿主测试覆盖商店安装和本地导入。[插件作者说明](../../NoraMusic-Plugins/README.md)
 - 运行时回归覆盖超时回收、请求取消、启停重启、权限拒绝或撤销、旧代次回包丢弃、仓库离线或索引损坏、两个 Provider 部分失败、坏包留存、更新成功或失败以及数据回退。
-- 双端确认 LX 选定样本的初始化、`musicUrl`、平台与音质匹配、请求头、Range、连续切歌和音源切换。样本协议与使用权限随验收记录保存。
+- 双端确认洛雪 `musicUrl` 与澜音 `music.resolve@1` 的初始化、平台与音质匹配、请求头、Range、连续切歌和音源切换。在已启用洛雪后复测旧 LX 附加脚本的文件和 URL 导入。样本协议与使用权限随验收记录保存。

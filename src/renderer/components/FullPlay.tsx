@@ -9,9 +9,11 @@ import {
   useWindowState,
 } from '../client';
 import { useNavigation } from '../state/NavigationContext';
+import { FP_EQ_PRESETS, usePreferences } from '../state/PreferencesContext';
 import { useUI } from '../state/UIContext';
 import {
   ChevDownIcon,
+  CloseIcon,
   formatDurationMs,
   HeartIcon,
   ModeIcon,
@@ -44,6 +46,52 @@ function findActiveLyricIndex(lines: Array<{ startMs: number }>, adjustedPosMs: 
   return ans;
 }
 
+const FP_EQ_BANDS = ['60Hz', '230Hz', '910Hz', '4kHz', '14kHz'];
+
+function buildFpEqSvg(vals: number[]) {
+  const w = 310;
+  const h = 54;
+  const padX = 24;
+  const padY = 10;
+  const step = (w - padX * 2) / (vals.length - 1);
+  const pts = vals.map((v, i) => ({
+    x: padX + i * step,
+    y: h / 2 - (Math.max(-6, Math.min(6, v)) / 6) * (h / 2 - padY),
+  }));
+  let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+  for (let i = 0; i < pts.length - 1; i += 1) {
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(pts.length - 1, i + 2)];
+    d += ` C ${(p1.x + (p2.x - p0.x) / 6).toFixed(1)} ${(p1.y + (p2.y - p0.y) / 6).toFixed(1)}, ${(p2.x - (p3.x - p1.x) / 6).toFixed(1)} ${(p2.y - (p3.y - p1.y) / 6).toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+  }
+  const area = `${d} L ${pts[pts.length - 1].x.toFixed(1)} ${h} L ${pts[0].x.toFixed(1)} ${h} Z`;
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="fpEqG" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.22" />
+          <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <line
+        x1="0"
+        y1={h / 2}
+        x2={w}
+        y2={h / 2}
+        stroke="rgba(255,255,255,0.12)"
+        strokeDasharray="3 4"
+      />
+      <path d={area} fill="url(#fpEqG)" />
+      <path d={d} fill="none" stroke="rgba(255,255,255,0.92)" strokeWidth="2" strokeLinecap="round" />
+      {pts.map((p, idx) => (
+        <circle key={idx} cx={p.x} cy={p.y} r="2.8" fill="#ffffff" />
+      ))}
+    </svg>
+  );
+}
+
 export const FullPlay: React.FC = () => {
   const client = useDesktopClient();
   const player = usePlayerSnapshot();
@@ -52,9 +100,11 @@ export const FullPlay: React.FC = () => {
   const library = useLibrarySnapshot();
   const winState = useWindowState();
   const nav = useNavigation();
+  const { prefs, applyFpEqPreset, setFpEqBand } = usePreferences();
   const ui = useUI();
 
   const [volOpen, setVolOpen] = useState(false);
+  const [eqOpen, setEqOpen] = useState(false);
   const [draggingPct, setDraggingPct] = useState<number | null>(null);
   const lyricsBoxRef = useRef<HTMLDivElement | null>(null);
 
@@ -136,7 +186,10 @@ export const FullPlay: React.FC = () => {
       className={`fullplay ${ui.fullPlay ? '' : 'closed'}`}
       aria-label="全屏沉浸播放"
       aria-hidden={!ui.fullPlay}
-      onClick={() => setVolOpen(false)}
+      onClick={() => {
+        setVolOpen(false);
+        setEqOpen(false);
+      }}
     >
       <img
         className="fp-bg-img"
@@ -218,9 +271,23 @@ export const FullPlay: React.FC = () => {
             </button>
             <button
               type="button"
+              className={`fp-btn ${eqOpen ? 'on' : ''}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                const next = !eqOpen;
+                setEqOpen(next);
+                if (next && ui.queueOpen) ui.setQueueOpen(false);
+              }}
+              title="均衡器"
+            >
+              EQ
+            </button>
+            <button
+              type="button"
               className={`fp-btn ic ${ui.queueOpen ? 'on' : ''}`}
               onClick={(e) => {
                 e.stopPropagation();
+                if (!ui.queueOpen) setEqOpen(false);
                 ui.toggleQueue();
               }}
               title="待播清单"
@@ -229,6 +296,68 @@ export const FullPlay: React.FC = () => {
               <QueueIcon size={14} />
             </button>
           </div>
+        </div>
+      </div>
+
+      <div
+        className={`eq-popover ${eqOpen ? '' : 'hidden'}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <strong style={{ fontSize: 13.5, fontWeight: 600 }}>均衡器（同步 10 段 EQ）</strong>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button
+              type="button"
+              className="fp-btn"
+              style={{ height: 24, padding: '0 8px', fontSize: 11.5 }}
+              onClick={() => applyFpEqPreset('默认')}
+            >
+              重置
+            </button>
+            <button
+              type="button"
+              className="ic-btn"
+              style={{ width: 26, height: 26, color: 'rgba(255,255,255,0.8)' }}
+              onClick={() => setEqOpen(false)}
+              aria-label="关闭均衡器"
+            >
+              <CloseIcon size={14} />
+            </button>
+          </div>
+        </div>
+        <div className="eq-presets-row">
+          {Object.keys(FP_EQ_PRESETS).map((k) => (
+            <button
+              key={k}
+              type="button"
+              className={`eq-preset-pill ${prefs.fpEqPreset === k ? 'active' : ''}`}
+              onClick={() => applyFpEqPreset(k)}
+            >
+              {k}
+            </button>
+          ))}
+        </div>
+        <div className="eq-mini-curve">{buildFpEqSvg(prefs.fpEqVals)}</div>
+        <div className="eq-sliders">
+          {FP_EQ_BANDS.map((band, idx) => {
+            const v = prefs.fpEqVals[idx] || 0;
+            return (
+              <div key={band} className="eq-col mono">
+                <span className="eq-db">{(v > 0 ? '+' : '') + v}dB</span>
+                <input
+                  type="range"
+                  className="fp-eq-slider"
+                  min={-6}
+                  max={6}
+                  step={1}
+                  value={v}
+                  aria-label={`${band} 增益`}
+                  onChange={(e) => setFpEqBand(idx, Number(e.target.value))}
+                />
+                <span>{band}</span>
+              </div>
+            );
+          })}
         </div>
       </div>
 
@@ -383,9 +512,15 @@ export const FullPlay: React.FC = () => {
             <div className="fp-time-row">
               <span id="fp-cur-time">{formatDurationMs(displayPosMs)}</span>
               <span className="fp-q-badge">
-                {seekable
-                  ? qualityDisplayLabel(player.quality || track?.qualityBadge)
-                  : '流媒体不可拖动'}
+                {player.status === 'resolving'
+                  ? '解析音源中…'
+                  : player.status === 'loading'
+                    ? '加载音频中…'
+                    : player.status === 'buffering'
+                      ? '缓冲中…'
+                      : seekable
+                        ? qualityDisplayLabel(player.quality || track?.qualityBadge)
+                        : '流媒体不可拖动'}
               </span>
               <span style={{ textAlign: 'right' }}>{formatDurationMs(durationMs)}</span>
             </div>

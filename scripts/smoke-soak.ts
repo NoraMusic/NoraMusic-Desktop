@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { CatalogSearchState, LibrarySnapshot, MusicSourceDTO, PlayerSnapshot, TrackSummary } from '../src/shared';
-import { installPluginFixtures, pluginRunnerPids, type Smoke } from './smoke-plugins';
+import type { CatalogSearchState, LibrarySnapshot, PlayerSnapshot, TrackSummary } from '../src/shared';
+import { LUOXUE_SOURCE_ID } from '../src/main/plugin/sourcePackage';
+import { installPluginFixtures, installSourceFixture, pluginRunnerPids, SOURCE_PERMISSION, type Smoke } from './smoke-plugins';
 
 interface Resources {
   leases: number;
@@ -13,16 +13,13 @@ interface Resources {
 }
 
 export async function soakDesktop(smoke: Smoke, minutes: number, resources: () => Resources): Promise<void> {
-  const { invoke, until, read, network, audio } = smoke;
+  const { invoke, until, read, audio } = smoke;
   await installPluginFixtures(smoke);
   const library = await invoke<LibrarySnapshot>('library:importLocalFolder');
   const local = library.local.tracks.find(({ title }) => title === '本地测试');
   assert(local);
   const sessions = 'com.noramusic.examples.sessions';
-  network.selectedFile = join(network.fixtures, 'nora-sample.js');
-  const source = await invoke<MusicSourceDTO>('sources:importFromFile', { fileName: 'nora-sample.js' });
-  assert.equal(source.pendingOrigins.length, 1);
-  await invoke('sources:approveOrigins', { sourceId: source.id, origins: source.pendingOrigins });
+  await installSourceFixture(smoke, LUOXUE_SOURCE_ID);
   const initial = resources();
   let cycles = 0;
   let nextReport = 0;
@@ -45,7 +42,8 @@ export async function soakDesktop(smoke: Smoke, minutes: number, resources: () =
     const remote = catalog.items.find(({ providerId }) => providerId === sessions);
     assert(remote);
 
-    await invoke('sources:activate', { sourceId: source.id });
+    await invoke('plugins:setEnabled', { pluginId: LUOXUE_SOURCE_ID, enabled: true, grantedPermissionKeys: [SOURCE_PERMISSION] });
+    await invoke('sources:activate', { sourceId: LUOXUE_SOURCE_ID });
     await play(remote);
     assert.equal(resources().leases, 1);
     assert.equal(resources().resolutions, 0);
@@ -57,6 +55,7 @@ export async function soakDesktop(smoke: Smoke, minutes: number, resources: () =
     await invoke('window:toggleDesktopLyric', { open: false });
     await invoke('window:showMain');
     await invoke('sources:deactivate');
+    await invoke('plugins:setEnabled', { pluginId: LUOXUE_SOURCE_ID, enabled: false });
     await until(async () => (await read()).player.status === 'paused' && !audio.webContents.isCurrentlyAudible());
     await until(async () => pluginRunnerPids().length <= 2);
     const after = resources();

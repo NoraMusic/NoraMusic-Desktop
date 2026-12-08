@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useEffect, useMemo } from 'react';
 import type { DiscoverSection } from '../../shared';
-import { useCapabilities, useDesktopClient, useDesktopSettings } from '../client';
+import { useDesktopClient, useDesktopSettings, usePluginsSnapshot } from '../client';
 import { useNavigation } from '../state/NavigationContext';
+import { usePreferences } from '../state/PreferencesContext';
 import { useUI } from '../state/UIContext';
 import { ChevLeftIcon, ChevRightIcon } from './Icons';
 
@@ -13,14 +14,45 @@ const DISCOVER_TABS: Array<{ id: DiscoverSection; label: string }> = [
 
 export const Topbar: React.FC = () => {
   const client = useDesktopClient();
-  const capabilities = useCapabilities();
   const settings = useDesktopSettings();
+  const pluginsSnap = usePluginsSnapshot();
   const nav = useNavigation();
+  const { prefs } = usePreferences();
   const ui = useUI();
+
+  const visibleDiscoverTabs = useMemo(() => {
+    const activeCatalogs = pluginsSnap.plugins.filter(
+      (p) => p.kind === 'catalog' && p.installed && p.desiredEnabled && p.state === 'ready'
+    );
+    const scopedCatalogs =
+      nav.discoverPlugin === 'all'
+        ? activeCatalogs
+        : activeCatalogs.filter((p) => p.id === nav.discoverPlugin);
+    if (scopedCatalogs.length === 0) return [];
+    const supported = new Set<DiscoverSection>();
+    for (const p of scopedCatalogs) {
+      const sections: DiscoverSection[] =
+        p.discoverSections && p.discoverSections.length > 0
+          ? p.discoverSections
+          : ['recommend', 'ranks', 'playlists'];
+      for (const s of sections) supported.add(s);
+    }
+    return DISCOVER_TABS.filter((t) => supported.has(t.id));
+  }, [pluginsSnap.plugins, nav.discoverPlugin]);
+
+  useEffect(() => {
+    if (
+      nav.view === 'discover' &&
+      visibleDiscoverTabs.length > 0 &&
+      !visibleDiscoverTabs.some((t) => t.id === nav.discoverTab)
+    ) {
+      nav.setDiscoverTab(visibleDiscoverTabs[0].id);
+    }
+  }, [nav, visibleDiscoverTabs]);
 
   const activeDiscoverIdx = Math.max(
     0,
-    DISCOVER_TABS.findIndex((t) => t.id === nav.discoverTab)
+    visibleDiscoverTabs.findIndex((t) => t.id === nav.discoverTab)
   );
 
   const handleClose = async () => {
@@ -64,20 +96,20 @@ export const Topbar: React.FC = () => {
       </div>
 
       <div className="tb-cluster" id="topbar-context">
-        {nav.view === 'discover' && (
+        {nav.view === 'discover' && visibleDiscoverTabs.length > 0 && (
           <div
             className="top-seg lg-surface"
             role="tablist"
             aria-label="探索分类"
             style={
               {
-                '--tab-count': 3,
+                '--tab-count': visibleDiscoverTabs.length,
                 '--tab-idx': activeDiscoverIdx,
               } as React.CSSProperties
             }
           >
             <span className="top-seg-droplet" aria-hidden="true" />
-            {DISCOVER_TABS.map((t) => (
+            {visibleDiscoverTabs.map((t) => (
               <button
                 key={t.id}
                 type="button"
@@ -119,18 +151,7 @@ export const Topbar: React.FC = () => {
           <button
             type="button"
             className="ic-btn"
-            onClick={() => {
-              if (capabilities.recognize) {
-                ui.showToast('正在启动听歌识曲');
-              } else {
-                ui.openModal({
-                  kind: 'capabilityNotice',
-                  title: '听歌识曲 · 后续迭代能力',
-                  description:
-                    '听歌识曲与麦克风音频指纹识别规划于第三轮桌面扩展接入。你可以通过左侧搜索框或已启用的曲库插件快速检索曲目。',
-                });
-              }
-            }}
+            onClick={() => ui.openModal({ kind: 'recognize' })}
             title="听歌识曲"
             aria-label="听歌识曲"
           >
@@ -152,38 +173,31 @@ export const Topbar: React.FC = () => {
           <button
             id="tb-login-btn"
             type="button"
-            className="tb-login-btn"
-            onClick={() => {
-              if (capabilities.cloudSync) {
-                nav.openSettingsTab('cloud');
-              } else {
-                ui.openModal({
-                  kind: 'capabilityNotice',
-                  title: '本地优先模式 · 云同步规划中',
-                  description:
-                    '首版采用单机本地优先存储，你的收藏、自建歌单、本地目录、插件与音源状态均安全保存在本机。账号登录与移动端云同步将按第三轮规划接入。',
-                });
-              }
-            }}
-            title="本地资料库与云同步状态"
+            className={`tb-login-btn ${prefs.loggedIn ? 'logged' : ''}`}
+            onClick={() => ui.openModal({ kind: 'login' })}
+            title="登录账号与云同步"
             aria-label="本地资料库与云同步状态"
           >
-            <span style={{ display: 'inline-flex', alignItems: 'center' }}>
-              <svg
-                width="13"
-                height="13"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <circle cx="12" cy="8" r="4" />
-                <path d="M4 20c1.6-3.6 4.4-5 8-5s6.4 1.4 8 5" />
-              </svg>
-            </span>
-            <span>{capabilities.cloudSync ? '登录' : '本地模式'}</span>
+            {prefs.loggedIn ? (
+              <span className="avatar-dot">{prefs.userName.slice(0, 1).toUpperCase()}</span>
+            ) : (
+              <span style={{ display: 'inline-flex', alignItems: 'center' }}>
+                <svg
+                  width="13"
+                  height="13"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <circle cx="12" cy="8" r="4" />
+                  <path d="M4 20c1.6-3.6 4.4-5 8-5s6.4 1.4 8 5" />
+                </svg>
+              </span>
+            )}
+            <span>{prefs.loggedIn ? prefs.userName : '登录'}</span>
           </button>
         </div>
 

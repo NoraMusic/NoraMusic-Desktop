@@ -3,7 +3,8 @@ import {
   type IpcMainEvent, type IpcMainInvokeEvent, type OpenDialogOptions, type Rectangle,
 } from 'electron';
 import { basename, extname, isAbsolute, join } from 'node:path';
-import type { BootstrapSnapshot, DesktopSettings, ShortcutBinding, TopicPayloadMap, WindowRole } from '../shared';
+import type { DesktopSettings, ShortcutBinding, WindowRole } from '../shared';
+import type { HostBootstrapSnapshot as BootstrapSnapshot, HostTopicPayloadMap as TopicPayloadMap } from './contracts/plugin';
 import { AUDIO_COMMAND, AUDIO_EVENT, isAudioEvent, type AudioCommand } from './contracts/audio';
 import { canReadTopic, IPC_FILE_SELECTED, IPC_INVOKE, IPC_TOPIC, TOPICS } from './contracts/ipc';
 import { CommandRegistry, type CommandDialog } from './commands/commandRegistry';
@@ -97,14 +98,15 @@ export class DesktopHost {
     this.plugins = new PluginService({
       root: join(dataDir, 'plugins'), storage: this.storage, version: app.getVersion(), transport,
       catalog: this.catalog, network: this.network, officialPublishers,
-      changed: (plugins) => this.runtime.updateSnapshot({ plugins }),
+      changed: (plugins) => this.runtime.updateSnapshot({ plugins, sources: this.sources.list() }),
+      sourceInvalidated: (id, ready) => this.sources.pluginInvalidated(id, ready),
     });
     this.sources = new LxService({
-      root: join(dataDir, 'sources'), storage: this.storage, library: this.library, transport, network: this.network,
+      root: join(dataDir, 'sources'), storage: this.storage, library: this.library, transport, network: this.network, plugins: this.plugins,
       changed: (sources) => this.runtime.updateSnapshot({ sources }),
-      activeChanged: (revoked) => {
-        this.playback.sourceChanged(revoked);
-        if (revoked) this.media.revokeSource(revoked);
+      activeChanged: (change) => {
+        if (change.revokedSourceId) this.media.revokeSource(change.revokedSourceId);
+        this.playback.sourceChanged(change);
       },
     });
     this.playback.setResolver(this.sources.resolve);
@@ -118,7 +120,8 @@ export class DesktopHost {
     for (const row of bounds) this.bounds.set(row.role, row.bounds);
     this.applySettings();
     await this.playback.restore();
-    await Promise.all([this.plugins.restore(), this.sources.restore()]);
+    await this.plugins.restore();
+    await this.sources.restore();
 
     const ui = session.defaultSession;
     const audio = session.fromPartition('nora-audio');

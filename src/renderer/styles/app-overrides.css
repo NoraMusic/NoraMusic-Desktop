@@ -571,3 +571,10 @@ body,
     align-items: flex-start;
   }
 }
+
+/* Custom global background: wire sidebar translucency & blur sliders */
+.window.has-global-bg .sidebar {
+  background: var(--sb-custom-bg, rgba(247, 247, 249, 0.45)) !important;
+  backdrop-filter: var(--sb-custom-blur, blur(14px)) saturate(160%) !important;
+  -webkit-backdrop-filter: var(--sb-custom-blur, blur(14px)) saturate(160%) !important;
+}

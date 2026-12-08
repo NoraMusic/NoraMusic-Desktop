@@ -1,17 +1,17 @@
 import type {
-  BootstrapSnapshot,
   DesktopError,
   DesktopSettings,
   LibrarySnapshot,
   PlayerSnapshot,
   Result,
-  TopicListener,
   TopicName,
-  TopicPayloadMap,
   WindowRole,
   WindowStateSnapshot,
 } from '../../shared';
 import { isIpcChannel, type IpcChannel, type IpcSenderContext, validateIpcRequest } from '../contracts/ipc';
+import type {
+  HostBootstrapSnapshot as BootstrapSnapshot, HostTopicListener as TopicListener, HostTopicPayloadMap as TopicPayloadMap,
+} from '../contracts/plugin';
 import { TopicBus } from './topicBus';
 import { createEmptyBootstrapSnapshot } from './defaultSnapshot';
 import { errorResult } from './hostError';

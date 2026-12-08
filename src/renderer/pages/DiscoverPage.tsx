@@ -101,16 +101,18 @@ export const DiscoverPage: React.FC = () => {
   return (
     <>
       <div className="page-header">
-        <h1 className="h1">{pageTitle}</h1>
-        <button
-          type="button"
-          className="text-link"
-          onClick={openFilterMenu}
-          aria-label="筛选发现页曲库来源"
-        >
-          <span>{activeSourceLabel}</span>
-          <ChevDownIcon size={12} />
-        </button>
+        <h1 className="h1">{activeCatalogs.length > 0 ? pageTitle : '主页'}</h1>
+        {activeCatalogs.length > 0 && (
+          <button
+            type="button"
+            className="text-link"
+            onClick={openFilterMenu}
+            aria-label="筛选发现页曲库来源"
+          >
+            <span>{activeSourceLabel}</span>
+            <ChevDownIcon size={12} />
+          </button>
+        )}
       </div>
 
       {snapshot && snapshot.partialErrors.length > 0 && (
@@ -225,79 +227,107 @@ export const DiscoverPage: React.FC = () => {
         </>
       ) : (
         <>
-          {snapshot.editorials.length > 0 && (
-            <section style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-              <div className="editorial-grid">
-                {snapshot.editorials.map((ed) => (
-                  <div
-                    key={ed.id}
-                    className="ed-card"
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => {
-                      if (ed.openDetail) nav.openPlaylist(ed.playlistId);
-                      else void handlePlayPlaylist(ed.playlistId, Boolean(ed.shuffle));
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        if (ed.openDetail) nav.openPlaylist(ed.playlistId);
-                        else void handlePlayPlaylist(ed.playlistId, Boolean(ed.shuffle));
-                      }
-                    }}
-                  >
-                    <span className="ed-kicker-pill">{ed.kicker}</span>
-                    <img src={ed.artwork.url} alt="" />
-                    <div className="ed-footer-blur" />
-                    <div className="ed-footer">
-                      <div style={{ minWidth: 0 }}>
-                        <div className="ed-card-title">{ed.title}</div>
-                        <div className="ed-caption">{ed.caption}</div>
-                      </div>
-                      <button
-                        type="button"
-                        className="ed-play"
-                        style={{ border: '1px solid rgba(255,255,255,0.36)', cursor: 'pointer' }}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handlePlayPlaylist(ed.playlistId, Boolean(ed.shuffle));
-                        }}
-                        title={`播放${ed.title}`}
-                        aria-label={`播放${ed.title}`}
-                      >
-                        <PlayIcon size={15} />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-
           {(() => {
+            const editorialKickers = ['每日精选', '编辑推荐', '热门歌单'];
+            const resolvedEditorials =
+              snapshot.editorials.length > 0
+                ? snapshot.editorials
+                : snapshot.playlists.length >= 3
+                  ? snapshot.playlists.slice(0, 3).map((pl, idx) => ({
+                      id: `ed_${pl.id}`,
+                      kicker: editorialKickers[idx] || '精选推荐',
+                      title: pl.name,
+                      caption: pl.subtitle || pl.description || pl.curator || '精选推荐歌单',
+                      playlistId: pl.id,
+                      artwork: pl.artwork,
+                      openDetail: true,
+                      shuffle: false,
+                    }))
+                  : [];
+
+            const usedEditorialIds = new Set(resolvedEditorials.map((e) => e.playlistId));
             const curated = ['pl_hires', 'pl_fav', 'pl_retro', 'pl_night']
               .map((id) => snapshot.playlists.find((p) => p.id === id))
               .filter((p): p is NonNullable<typeof p> => Boolean(p));
-            const featuredPlaylists = curated.length > 0 ? curated : snapshot.playlists.slice(0, 8);
-            if (featuredPlaylists.length === 0) return null;
+            const remaining = snapshot.playlists.filter((p) => !usedEditorialIds.has(p.id));
+            const featuredPlaylists =
+              curated.length > 0
+                ? curated
+                : remaining.length >= 4
+                  ? remaining.slice(0, 8)
+                  : snapshot.playlists.slice(0, 8);
+
             return (
-              <section style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                <div className="sec-head">
-                  <h2 className="h2">精选歌单</h2>
-                  <button
-                    type="button"
-                    className="text-link"
-                    onClick={() => nav.setDiscoverTab('playlists')}
-                  >
-                    <span>查看全部</span>
-                    <ChevRightIcon size={12} />
-                  </button>
-                </div>
-                <div className="cover-grid">
-                  {featuredPlaylists.map((pl) => (
-                    <PlaylistCard key={pl.id} playlist={pl} />
-                  ))}
-                </div>
-              </section>
+              <>
+                {resolvedEditorials.length > 0 && (
+                  <section style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                    <div className="editorial-grid">
+                      {resolvedEditorials.map((ed) => (
+                        <div
+                          key={ed.id}
+                          className="ed-card"
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => {
+                            if (ed.openDetail) nav.openPlaylist(ed.playlistId);
+                            else void handlePlayPlaylist(ed.playlistId, Boolean(ed.shuffle));
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              if (ed.openDetail) nav.openPlaylist(ed.playlistId);
+                              else void handlePlayPlaylist(ed.playlistId, Boolean(ed.shuffle));
+                            }
+                          }}
+                        >
+                          <span className="ed-kicker-pill">{ed.kicker}</span>
+                          <img src={ed.artwork.url} alt="" />
+                          <div className="ed-footer-blur" />
+                          <div className="ed-footer">
+                            <div style={{ minWidth: 0 }}>
+                              <div className="ed-card-title">{ed.title}</div>
+                              <div className="ed-caption">{ed.caption}</div>
+                            </div>
+                            <button
+                              type="button"
+                              className="ed-play"
+                              style={{ border: '1px solid rgba(255,255,255,0.36)', cursor: 'pointer' }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handlePlayPlaylist(ed.playlistId, Boolean(ed.shuffle));
+                              }}
+                              title={`播放${ed.title}`}
+                              aria-label={`播放${ed.title}`}
+                            >
+                              <PlayIcon size={15} />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {featuredPlaylists.length > 0 && (
+                  <section style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                    <div className="sec-head">
+                      <h2 className="h2">精选歌单</h2>
+                      <button
+                        type="button"
+                        className="text-link"
+                        onClick={() => nav.setDiscoverTab('playlists')}
+                      >
+                        <span>查看全部</span>
+                        <ChevRightIcon size={12} />
+                      </button>
+                    </div>
+                    <div className="cover-grid">
+                      {featuredPlaylists.map((pl) => (
+                        <PlaylistCard key={pl.id} playlist={pl} />
+                      ))}
+                    </div>
+                  </section>
+                )}
+              </>
             );
           })()}
 

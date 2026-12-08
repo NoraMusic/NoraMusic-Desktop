@@ -9,6 +9,7 @@ import {
   useWindowState,
 } from '../client';
 import { LRC_FONT_OPTIONS } from '../data/seed';
+import { usePreferences } from '../state/PreferencesContext';
 import {
   CloseIcon,
   LockIcon,
@@ -32,6 +33,7 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
   const lyrics = useLyricsTimeline();
   const settings = useDesktopSettings();
   const winState = useWindowState();
+  const { prefs } = usePreferences();
 
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -280,12 +282,12 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
             </div>
           )}
           <div
-            className={`dl-main ${settings.dlUseCustomStyle ? 'no-sweep' : ''}`}
+            className={`dl-main ${settings.dlUseCustomStyle || !prefs.lrcWordByWord ? 'no-sweep' : ''}`}
             style={mainStyle}
           >
             {mainText}
           </div>
-          {settings.lrcDoubleLine && subText && <div className="dl-sub">{subText}</div>}
+          {subText && <div className="dl-sub">{subText}</div>}
         </div>
       </div>
     </div>

@@ -4,7 +4,8 @@ import { HostError } from '../runtime/hostError';
 export const MAX_WIRE = 1024 * 1024;
 export const RUNNER_WIRE_VERSION = 1;
 
-export type GuestPhase = 'configure' | 'setup' | 'migrate' | 'search' | 'discover' | 'getPlaylist' | 'lx.init' | 'lx.musicUrl';
+export type GuestMode = 'nmp' | 'lx' | 'ceru';
+export type GuestPhase = 'configure' | 'setup' | 'migrate' | 'search' | 'discover' | 'getPlaylist' | 'lx.init' | 'lx.musicUrl' | 'ceru.resolve';
 export interface GuestTransport {
   post(message: unknown): void;
   onMessage(receive: (message: unknown) => void): void;
@@ -45,7 +46,7 @@ export class GuestRunner {
   get alive(): boolean { return !this.closed; }
   get busy(): boolean { return this.waiting > 0 || this.active !== undefined; }
 
-  start(mode: 'nmp' | 'lx', source: string, info?: object, signal?: AbortSignal, deferSetup = false): Promise<unknown> {
+  start(mode: GuestMode, source: string, info?: object, signal?: AbortSignal, deferSetup = false): Promise<unknown> {
     const phase = mode === 'lx' ? 'lx.init' : deferSetup ? 'configure' : 'setup';
     return this.execute(phase, { type: 'load', mode, phase, source, info: encode(info ?? {}) }, 5000, signal);
   }
@@ -110,7 +111,7 @@ export class GuestRunner {
       catch { this.close(new HostError('UNKNOWN', '插件返回了无效数据。')); }
     } else if (message.type === 'failed') {
       const error = active.failure ?? new HostError('UNKNOWN', '插件脚本未能完成操作。', true);
-      if (active.phase === 'lx.musicUrl') active.settle(error);
+      if (active.phase === 'lx.musicUrl' || active.phase === 'ceru.resolve') active.settle(error);
       else this.close(error);
     } else if (message.type === 'hostCancel' && typeof message.rpc === 'number') {
       active.callbacks.get(message.rpc)?.abort();

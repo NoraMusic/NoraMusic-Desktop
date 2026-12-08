@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import type { PluginKind, PluginRepoDTO } from '../../shared';
+import type { PluginRepoDTO } from '../../shared';
+import type { HostPluginKind } from '../contracts/plugin';
 import type { DesktopStorage } from '../library/storage';
 import { HostError, record, text } from '../runtime/hostError';
 import { isDigest, MAX_ARTIFACT, sha256, type PublisherKey } from './artifact';
@@ -18,7 +19,7 @@ export interface RegistryEntry {
   apiVersion: number;
   name: string;
   description: string;
-  kind: PluginKind;
+  kind: HostPluginKind;
   repoId: string;
 }
 
@@ -29,7 +30,8 @@ interface Repository {
 }
 
 export const OFFICIAL_REPO_ID = 'noramusic-official';
-export const OFFICIAL_REPO_URL = 'https://raw.githubusercontent.com/mynora-dot/NoraMusic-Plugins/main/registry.json';
+export const OFFICIAL_REPO_URL = 'https://raw.githubusercontent.com/NoraMusic/NoraMusic-Plugins/main/registry.json';
+const PREVIOUS_OFFICIAL_REPO_URL = 'https://raw.githubusercontent.com/mynora-dot/NoraMusic-Plugins/main/registry.json';
 
 export class Repositories {
   private readonly repos = new Map<string, Repository>();
@@ -45,19 +47,29 @@ export class Repositories {
 
   async restore(): Promise<void> {
     for (const repo of await this.storage.read<Repository>('pluginRepo')) {
-      if (repo.dto.id === OFFICIAL_REPO_ID) {
-        if (!this.officialKeys.size || repo.dto.url !== OFFICIAL_REPO_URL) continue;
-        this.repos.set(repo.dto.id, { ...repo, dto: { ...repo.dto, official: true } });
-      } else {
+      if (repo.dto.id !== OFFICIAL_REPO_ID) {
         this.repos.set(repo.dto.id, { ...repo, dto: { ...repo.dto, official: false } });
+        continue;
+      }
+      if (!this.officialKeys.size) continue;
+      const dto = { ...repo.dto, official: true };
+      if (dto.url === OFFICIAL_REPO_URL) {
+        this.repos.set(dto.id, { ...repo, dto });
+      } else if (dto.url === PREVIOUS_OFFICIAL_REPO_URL) {
+        // Retain verified entries and fetch the new URL without the old ETag.
+        await this.save({ dto: { ...dto, url: OFFICIAL_REPO_URL, lastSync: '尚未同步' }, entries: repo.entries });
       }
     }
-    if (this.officialKeys.size && !this.repos.has(OFFICIAL_REPO_ID)) {
+    if (!this.repos.has(OFFICIAL_REPO_ID)) {
+      const enabled = this.officialKeys.size > 0;
       const dto: PluginRepoDTO = {
         id: OFFICIAL_REPO_ID, name: 'NoraMusic 官方插件', url: OFFICIAL_REPO_URL, official: true,
-        enabled: true, lastSync: '尚未同步', lastError: null, pluginCount: 0,
+        enabled, lastSync: '尚未同步', pluginCount: 0,
+        lastError: enabled ? null : '当前版本未配置官方插件验证，暂时无法从此仓库安装。',
       };
-      await this.save({ dto, entries: [] });
+      const repo = { dto, entries: [] };
+      if (enabled) await this.save(repo);
+      else this.repos.set(dto.id, repo);
     }
   }
 
@@ -76,7 +88,7 @@ export class Repositories {
 
   shouldRefreshOfficial(): boolean {
     const repo = this.repos.get(OFFICIAL_REPO_ID);
-    if (!repo) return false;
+    if (!repo?.dto.enabled) return false;
     const last = Date.parse(repo.dto.lastSync);
     return Number.isNaN(last) || Date.now() - last >= 6 * 60 * 60_000;
   }
@@ -126,6 +138,7 @@ export class Repositories {
     for (const repo of selected) {
       this.shutdown?.throwIfAborted();
       if (!repo) throw new HostError('UNKNOWN', '商店源不存在。');
+      if (repo.dto.official && !this.officialKeys.size) continue;
       try {
         const response = await this.network.request({
           url: repo.dto.url, signal: this.deadline(8_000),
@@ -204,7 +217,7 @@ export function parseIndex(value: unknown, repoId: string): RegistryEntry[] {
       url: httpsUrl(text(entry.url, 4096)).href,
       name: typeof entry.name === 'string' ? entry.name.trim().slice(0, 120) || id : id,
       description: typeof entry.description === 'string' ? entry.description.slice(0, 1000) : '',
-      kind: entry.kind === 'lyrics' || entry.kind === 'tool' || entry.kind === 'sync' ? entry.kind : 'catalog',
+      kind: entry.kind === 'source' || entry.kind === 'lyrics' || entry.kind === 'tool' || entry.kind === 'sync' ? entry.kind : 'catalog',
     };
   });
 }

@@ -101,9 +101,9 @@ export class LibraryService {
     return this.remote.get(trackKeyToId(key));
   }
 
-  findRemoteTrack(platforms: string[]): TrackSummary | undefined {
+  findRemoteTrack(platforms: string[], requiresLxBinding = true): TrackSummary | undefined {
     for (const { track, sourceBinding } of this.remote.values()) {
-      if (sourceBinding && track.key.kind === 'remote' && platforms.includes(track.key.platform)) return track;
+      if (track.key.kind === 'remote' && platforms.includes(track.key.platform) && (!requiresLxBinding || sourceBinding)) return track;
     }
   }
 

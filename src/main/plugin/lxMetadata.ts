@@ -18,8 +18,12 @@ export function inspectLx(bytes: Buffer, fileName: string): LxArtifact | { kind:
   try { script = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
   catch { return { kind: 'unknown' }; }
   if (/\b(?:exports\s*\.\s*manifest|module\s*\.\s*exports\s*\.\s*manifest)\s*=/.test(script)) return { kind: 'ceru' };
-  if (!/\blx\s*\.\s*(?:on|send|EVENT_NAMES)\b/.test(script)) return { kind: 'unknown' };
-  const header = /^\s*\/\*\*?([\s\S]{0,8000}?)\*\//.exec(script)?.[1] ?? '';
+  const isLxScript =
+    /\blx\s*\.\s*(?:on|send|EVENT_NAMES)\b/.test(script) ||
+    (/(?:globalThis|window)\s*\.\s*lx\b|(?:\bconst|\blet|\bvar)\s*\{[^}]*\b(?:EVENT_NAMES|on|send)\b[^}]*\}\s*=\s*(?:(?:globalThis|window)\s*\.\s*)?lx\b/.test(script) &&
+      /\bEVENT_NAMES\b/.test(script));
+  if (!isLxScript) return { kind: 'unknown' };
+  const header = /^\s*\/\*[*!]?([\s\S]{0,8000}?)\*\//.exec(script)?.[1] ?? '';
   const read = (tag: string, max: number) => new RegExp(`(?:^|\\n)\\s*\\*?\\s*@${tag}\\s+([^\\r\\n]+)`, 'i')
     .exec(header)?.[1].trim().slice(0, max);
   const origins = new Set<string>();

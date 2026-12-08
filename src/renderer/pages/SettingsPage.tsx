@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import type { DesktopSettings, PluginKind, Quality } from '../../shared';
 import {
-  useCapabilities,
   useDesktopClient,
   useDesktopSettings,
   usePluginsSnapshot,
@@ -18,8 +17,17 @@ import {
   type PluginSubTab,
   type SettingsTab,
 } from '../state/NavigationContext';
+import { usePreferences } from '../state/PreferencesContext';
 import { useUI } from '../state/UIContext';
+import { AudioSettingsPanel } from './settings/AudioSettingsPanel';
 import {
+  AiSettingsPanel,
+  CloudSettingsPanel,
+  NetworkSettingsPanel,
+  StorageSettingsPanel,
+} from './settings/MoreSettingsPanels';
+import {
+  CheckIcon,
   ChevDownIcon,
   CloseIcon,
   GearIcon,
@@ -55,12 +63,12 @@ const QUALITY_OPTIONS: Array<{ value: Quality; label: string; desc: string }> = 
 
 export const SettingsPage: React.FC = () => {
   const client = useDesktopClient();
-  const capabilities = useCapabilities();
   const settings = useDesktopSettings();
   const pluginsSnap = usePluginsSnapshot();
   const sourcesSnap = useSourcesSnapshot();
   const winState = useWindowState();
   const nav = useNavigation();
+  const { prefs, patchPrefs } = usePreferences();
   const ui = useUI();
 
   const [sourceFilter, setSourceFilter] = useState<'all' | 'lx' | 'ceru'>('all');
@@ -188,7 +196,6 @@ export const SettingsPage: React.FC = () => {
         {
           id: 'storage',
           label: '下载与存储',
-          roadmap: !capabilities.downloads,
           icon: tabIcon(
             <>
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -200,7 +207,6 @@ export const SettingsPage: React.FC = () => {
         {
           id: 'network',
           label: '网络与代理',
-          roadmap: !capabilities.networkProxy,
           icon: tabIcon(
             <>
               <circle cx="12" cy="12" r="9" />
@@ -211,7 +217,6 @@ export const SettingsPage: React.FC = () => {
         {
           id: 'ai',
           label: 'AI 助手',
-          roadmap: !capabilities.aiAssistant,
           icon: tabIcon(
             <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" />
           ),
@@ -219,7 +224,6 @@ export const SettingsPage: React.FC = () => {
         {
           id: 'cloud',
           label: '云同步',
-          roadmap: !capabilities.cloudSync,
           icon: tabIcon(
             <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
           ),
@@ -236,177 +240,375 @@ export const SettingsPage: React.FC = () => {
     void client.settings.patch(patch);
   };
 
-  const renderAppearancePanel = () => (
-    <>
-      <section>
-        <div className="set-sec-head">
-          <span className="set-group-title">窗口标题栏风格</span>
-          <span style={{ fontSize: 11.5, color: 'var(--text-3)' }}>
-            保留对应平台的原生窗口控制排布
-          </span>
-        </div>
-        <div className="set-card" style={{ padding: 14 }}>
-          <div className="os-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+  const renderAppearancePanel = () => {
+    const isDark =
+      settings.themeMode === 'dark' ||
+      (settings.themeMode === 'auto' &&
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-color-scheme: dark)').matches);
+
+    const bgPresets = [
+      { src: '/assets/desktop/cover-3.jpg', name: '静谧雪山' },
+      { src: '/assets/desktop/cover-1.jpg', name: '晚霞山谷' },
+      { src: '/assets/desktop/cover-2.jpg', name: '海岸公路' },
+      { src: '/assets/desktop/cover-4.jpg', name: '现场舞台' },
+    ];
+
+    const handleBgFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const url = URL.createObjectURL(file);
+      const isVideo = file.type.startsWith('video/');
+      patchPrefs({
+        bgEnabled: true,
+        bgSrc: url,
+        bgFileName: file.name,
+        bgIsVideo: isVideo,
+      });
+      ui.showToast(`已应用自定义背景：${file.name}`);
+    };
+
+    return (
+      <>
+        <section>
+          <div className="set-sec-head">
+            <span className="set-group-title">标题栏风格</span>
+          </div>
+          <div className="tb-style-grid">
             <button
               type="button"
-              className={`btn ${settings.osStyle === 'macos' ? 'primary' : ''}`}
-              style={{ justifyContent: 'space-between', padding: '12px 14px' }}
+              className={`tb-style-card ${settings.osStyle === 'macos' ? 'active' : ''}`}
               onClick={() => patchSettings({ osStyle: 'macos' })}
             >
-              <span>macOS 红绿灯</span>
-              <span className="mono" style={{ fontSize: 11 }}>22px 圆角</span>
+              <div className="tb-mini-win">
+                <div className="tb-mini-head">
+                  <span className="tb-mini-dots">
+                    <span style={{ background: '#ff5f57' }} />
+                    <span style={{ background: '#febc2e' }} />
+                    <span style={{ background: '#28c840' }} />
+                  </span>
+                  <span>Nora</span>
+                </div>
+                <div className="tb-mini-lines">
+                  <span style={{ width: '72%' }} />
+                  <span style={{ width: '46%' }} />
+                </div>
+              </div>
+              <div>
+                <div className="set-row-title">红绿灯风格</div>
+                <div className="set-row-sub">macOS 经典三色圆点控制栏</div>
+              </div>
             </button>
+
             <button
               type="button"
-              className={`btn ${settings.osStyle === 'windows' ? 'primary' : ''}`}
-              style={{ justifyContent: 'space-between', padding: '12px 14px' }}
+              className={`tb-style-card ${settings.osStyle === 'windows' ? 'active' : ''}`}
               onClick={() => patchSettings({ osStyle: 'windows' })}
             >
-              <span>Windows 11 三键</span>
-              <span className="mono" style={{ fontSize: 11 }}>12px 圆角</span>
+              <div className="tb-mini-win">
+                <div className="tb-mini-head">
+                  <span>Nora</span>
+                  <span style={{ letterSpacing: 3 }}>— □ ×</span>
+                </div>
+                <div className="tb-mini-lines">
+                  <span style={{ width: '72%' }} />
+                  <span style={{ width: '46%' }} />
+                </div>
+              </div>
+              <div>
+                <div className="set-row-title">Windows 风格</div>
+                <div className="set-row-sub">右上角标准最小化 / 关闭按钮</div>
+              </div>
             </button>
           </div>
-        </div>
-      </section>
+        </section>
 
-      <section>
-        <div className="set-sec-head">
-          <span className="set-group-title">主题色与明暗模式</span>
-        </div>
-        <div className="set-card">
-          <div className="set-row">
-            <div>
-              <div className="set-row-title">外观模式</div>
-              <div className="set-row-sub">深浅主题与全部品牌色组合均通过 WCAG AA 对比度校验</div>
-            </div>
-            <div className="seg-control">
-              {(['light', 'dark', 'auto'] as const).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  className={`seg-tab ${settings.themeMode === m ? 'active' : ''}`}
-                  onClick={() => patchSettings({ themeMode: m })}
-                >
-                  {m === 'light' ? '浅色' : m === 'dark' ? '深色' : '跟随系统'}
-                </button>
-              ))}
-            </div>
+        <section>
+          <div className="set-sec-head">
+            <span className="set-group-title">应用主题与色彩</span>
           </div>
+          <div className="set-card">
+            <div className="dir-box" style={{ gap: 10 }}>
+              <div>
+                <div className="set-row-title">应用主题色</div>
+                <div className="set-row-sub">选择全局强调色与选中高亮</div>
+              </div>
+              <div className="accent-grid">
+                {ACCENTS.map((a, idx) => (
+                  <button
+                    key={a.name}
+                    type="button"
+                    className={`accent-swatch-card ${settings.accentIdx === idx ? 'active' : ''}`}
+                    onClick={() => patchSettings({ accentIdx: idx })}
+                  >
+                    <span className="accent-swatch-dot" style={{ background: a.vivid }} />
+                    <span>{a.name}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
 
-          <div className="set-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>
-            <div className="set-row-title">品牌强调色</div>
-            <div className="accent-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10 }}>
-              {ACCENTS.map((a, idx) => (
-                <button
-                  key={a.name}
-                  type="button"
-                  className={`btn ${settings.accentIdx === idx ? 'primary' : ''}`}
-                  style={{ justifyContent: 'center', gap: 8 }}
-                  onClick={() => patchSettings({ accentIdx: idx })}
-                >
-                  <span
-                    style={{
-                      width: 12,
-                      height: 12,
-                      borderRadius: 999,
-                      background: a.vivid,
-                      border: '1px solid rgba(255,255,255,0.45)',
-                    }}
-                  />
-                  <span>{a.name}</span>
-                </button>
-              ))}
+            <div className="set-row">
+              <div>
+                <div className="set-row-title">外观模式</div>
+                <div className="set-row-sub">
+                  {settings.themeMode === 'auto'
+                    ? `跟随系统（当前：${isDark ? '深色' : '浅色'}）`
+                    : settings.themeMode === 'dark'
+                      ? '纯黑灰低眩光界面，适合夜间聆听'
+                      : '明亮通透画廊界面'}
+                </div>
+              </div>
+              <div className="seg-control">
+                {(['light', 'dark', 'auto'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    className={`seg-tab ${settings.themeMode === m ? 'active' : ''}`}
+                    onClick={() => patchSettings({ themeMode: m })}
+                  >
+                    {m === 'light' ? '浅色' : m === 'dark' ? '深色' : '跟随系统'}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
 
-          <div className="set-row">
-            <div>
-              <div className="set-row-title">液态玻璃通透度</div>
-              <div className="set-row-sub">仅作用于侧边栏、顶栏、播放岛与浮层；开启系统减弱透明度时自动退化为纯色</div>
-            </div>
-            <div className="seg-control">
-              {(['soft', 'standard', 'clear'] as const).map((lvl) => (
-                <button
-                  key={lvl}
-                  type="button"
-                  className={`seg-tab ${settings.glassLevel === lvl ? 'active' : ''}`}
-                  onClick={() => patchSettings({ glassLevel: lvl })}
-                >
-                  {lvl === 'soft' ? '柔和' : lvl === 'standard' ? '标准' : '通透'}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      </section>
-    </>
-  );
-
-  const renderAudioPanel = () => (
-    <>
-      <section>
-        <div className="set-sec-head">
-          <span className="set-group-title">在线流媒体优先音质</span>
-          <span style={{ fontSize: 11.5, color: 'var(--text-3)' }}>
-            按偏好音质为上限，与当前 LX 音源能力取交集向下协商
-          </span>
-        </div>
-        <div className="set-card">
-          <div className="set-row">
-            <div>
-              <div className="set-row-title">偏好音质上限</div>
-              <div className="set-row-sub">本地音频文件始终按原始编码无损直出</div>
-            </div>
-            <div className="seg-control">
-              {QUALITY_OPTIONS.map((q) => (
-                <button
-                  key={q.value}
-                  type="button"
-                  className={`seg-tab ${settings.prefQuality === q.value ? 'active' : ''}`}
-                  onClick={() => {
-                    patchSettings({ prefQuality: q.value });
-                    ui.showToast(`在线偏好音质已切换为 ${q.label}`);
-                  }}
-                >
-                  {q.label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="set-row">
-            <div>
-              <div className="set-row-title">切歌平滑淡入淡出</div>
-              <div className="set-row-sub">在音频页内部执行短时音量平滑过渡</div>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={settings.crossfade}
-              className={`switch ${settings.crossfade ? 'on' : ''}`}
-              onClick={() => patchSettings({ crossfade: !settings.crossfade })}
-            />
-          </div>
-        </div>
-      </section>
-
-      <section>
-        <div className="set-sec-head">
-          <span className="set-group-title">高级音频能力（规划中）</span>
-          <span className="roadmap-pill">第三轮迭代</span>
-        </div>
-        <div className="set-card">
-          <div className="set-row">
-            <div>
-              <div className="set-row-title">专业 10 段 EQ / 独占输出 / A/B 盲听 / DLNA</div>
-              <div className="set-row-sub">
-                将在双端核心播放链路稳定后，沿同一 AudioEngine 契约分别验证系统独占与投屏能力。
+            <div className="set-row">
+              <div>
+                <div className="set-row-title">液态玻璃通透度</div>
+                <div className="set-row-sub">调整侧边栏、顶栏与悬浮播放条的玻璃质感</div>
+              </div>
+              <div className="seg-control">
+                {(['soft', 'standard', 'clear'] as const).map((lvl) => (
+                  <button
+                    key={lvl}
+                    type="button"
+                    className={`seg-tab ${settings.glassLevel === lvl ? 'active' : ''}`}
+                    onClick={() => patchSettings({ glassLevel: lvl })}
+                  >
+                    {lvl === 'soft' ? '柔和' : lvl === 'standard' ? '标准' : '通透'}
+                  </button>
+                ))}
               </div>
             </div>
           </div>
-        </div>
-      </section>
-    </>
-  );
+        </section>
+
+        <section>
+          <div className="set-sec-head">
+            <span className="set-group-title">全局背景</span>
+          </div>
+          <div className="set-card">
+            <div className="set-row">
+              <div>
+                <div className="set-row-title">启用全局背景</div>
+                <div className="set-row-sub">开启后可自定义软件全局背景（支持图片、视频、GIF）</div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={prefs.bgEnabled}
+                className={`switch ${prefs.bgEnabled ? 'on' : ''}`}
+                onClick={() => patchPrefs({ bgEnabled: !prefs.bgEnabled })}
+              />
+            </div>
+
+            <div style={prefs.bgEnabled ? undefined : { opacity: 0.48 }}>
+              <div className="dir-box" style={{ gap: 10 }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div>
+                    <div className="set-row-title">背景文件</div>
+                    <div className="set-row-sub ellipsis" style={{ maxWidth: 360 }}>
+                      当前：{prefs.bgFileName}（支持本地图片 / 视频 / GIF）
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <input
+                      id="bg-file-input"
+                      type="file"
+                      accept="image/*,video/*"
+                      style={{ display: 'none' }}
+                      onChange={handleBgFilePick}
+                    />
+                    <button
+                      type="button"
+                      className="btn primary"
+                      onClick={() => document.getElementById('bg-file-input')?.click()}
+                    >
+                      选择文件
+                    </button>
+                  </div>
+                </div>
+                <div className="bg-presets-row">
+                  <span style={{ fontSize: 11.5, color: 'var(--text-3)' }}>快速预览壁纸：</span>
+                  {bgPresets.map((p) => (
+                    <button
+                      key={p.src}
+                      type="button"
+                      className={`bg-preset-thumb ${prefs.bgSrc === p.src && prefs.bgEnabled ? 'active' : ''}`}
+                      onClick={() => {
+                        patchPrefs({
+                          bgEnabled: true,
+                          bgSrc: p.src,
+                          bgFileName: p.name,
+                          bgIsVideo: false,
+                        });
+                        ui.showToast(`已应用壁纸：${p.name}`);
+                      }}
+                      title={p.name}
+                    >
+                      <img className="img-fill" src={p.src} alt={p.name} />
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="bg-slider-row">
+                <div>
+                  <div className="set-row-title">不透明度</div>
+                  <div className="set-row-sub">
+                    调整背景图片 / 视频的不透明度（<span className="mono">{prefs.bgOpacity}%</span>）
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  className="fx-range"
+                  min={0}
+                  max={100}
+                  value={prefs.bgOpacity}
+                  aria-label="背景不透明度"
+                  onChange={(e) =>
+                    patchPrefs({ bgEnabled: true, bgOpacity: Number(e.target.value) })
+                  }
+                />
+              </div>
+
+              <div className="bg-slider-row">
+                <div>
+                  <div className="set-row-title">背景模糊度</div>
+                  <div className="set-row-sub">
+                    调整背景的模糊程度（<span className="mono">{prefs.bgBlur}px</span>）
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  className="fx-range"
+                  min={0}
+                  max={40}
+                  value={prefs.bgBlur}
+                  aria-label="背景模糊度"
+                  onChange={(e) =>
+                    patchPrefs({ bgEnabled: true, bgBlur: Number(e.target.value) })
+                  }
+                />
+              </div>
+
+              <div className="bg-slider-row">
+                <div>
+                  <div className="set-row-title">亮度</div>
+                  <div className="set-row-sub">
+                    调整背景的亮度（<span className="mono">{prefs.bgBrightness}%</span>）
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  className="fx-range"
+                  min={20}
+                  max={140}
+                  value={prefs.bgBrightness}
+                  aria-label="背景亮度"
+                  onChange={(e) =>
+                    patchPrefs({ bgEnabled: true, bgBrightness: Number(e.target.value) })
+                  }
+                />
+              </div>
+
+              <div className="bg-slider-row">
+                <div>
+                  <div className="set-row-title">导航栏模糊度</div>
+                  <div className="set-row-sub">
+                    单独调整左侧导航栏的模糊程度（<span className="mono">{prefs.bgSbBlur}px</span>）
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  className="fx-range"
+                  min={0}
+                  max={40}
+                  value={prefs.bgSbBlur}
+                  aria-label="导航栏模糊度"
+                  onChange={(e) =>
+                    patchPrefs({ bgEnabled: true, bgSbBlur: Number(e.target.value) })
+                  }
+                />
+              </div>
+
+              <div className="bg-slider-row">
+                <div>
+                  <div className="set-row-title">导航栏不透明度</div>
+                  <div className="set-row-sub">
+                    调整左侧导航栏底色的不透明度（<span className="mono">{prefs.bgSbOpacity}%</span>）
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  className="fx-range"
+                  min={0}
+                  max={100}
+                  value={prefs.bgSbOpacity}
+                  aria-label="导航栏不透明度"
+                  onChange={(e) =>
+                    patchPrefs({ bgEnabled: true, bgSbOpacity: Number(e.target.value) })
+                  }
+                />
+              </div>
+
+              <div className="set-row">
+                <div>
+                  <div className="set-row-title">导航栏背景颜色</div>
+                  <div className="set-row-sub">自定义左侧导航栏底色，清除颜色后跟随当前主题</div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <div className="color-input-pill">
+                    <input
+                      type="color"
+                      aria-label="导航栏背景颜色"
+                      value={prefs.bgSbColor || (isDark ? '#1c1c20' : '#f7f7f9')}
+                      onChange={(e) =>
+                        patchPrefs({ bgEnabled: true, bgSbColor: e.target.value })
+                      }
+                    />
+                    <span className="mono" style={{ fontSize: 12, color: 'var(--text-2)', minWidth: 64 }}>
+                      {prefs.bgSbColor || '跟随主题'}
+                    </span>
+                  </div>
+                  {prefs.bgSbColor && (
+                    <button
+                      type="button"
+                      className="set-text-btn"
+                      onClick={() => patchPrefs({ bgSbColor: '' })}
+                    >
+                      清除
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </>
+    );
+  };
+
+  const renderAudioPanel = () => <AudioSettingsPanel />;
 
   const renderLyricsPanel = () => {
     const fontStack =
@@ -414,6 +616,11 @@ export const SettingsPage: React.FC = () => {
         .map((id) => LRC_FONT_OPTIONS.find((o) => o.id === id)?.family)
         .filter(Boolean)
         .join(', ') || 'inherit';
+
+    const shadowVal = prefs.lrcShadow || settings.lrcShadow || 'rgba(0,0,0,0.45)';
+    const maskColorVal = prefs.lrcMaskColor || settings.lrcMaskColor || 'rgba(0,0,0,0.32)';
+    const curWeightLabel =
+      LRC_WEIGHTS.find((w) => w.value === settings.lrcWeight)?.label ?? `${settings.lrcWeight}`;
 
     const toggleFont = (id: string) => {
       const exists = settings.lrcFonts.includes(id);
@@ -427,22 +634,118 @@ export const SettingsPage: React.FC = () => {
       patchSettings({ lrcFonts: next });
     };
 
+    const previewSubText = settings.lrcShowTrans
+      ? 'Rain falls all night, my love overflows like rainwater'
+      : settings.lrcDoubleLine
+      ? '院子落叶跟我的思念厚厚一叠'
+      : '';
+
     return (
       <>
         <section>
           <div className="set-sec-head">
             <span className="set-group-title">桌面歌词实时预览</span>
-            <div style={{ display: 'flex', gap: 8 }}>
+            <div style={{ display: 'flex', gap: 12 }}>
               <button
                 type="button"
-                className="btn"
+                className="set-text-btn"
+                onClick={() => ui.showToast('已刷新歌词样式预览')}
+              >
+                刷新
+              </button>
+              <button
+                type="button"
+                className="set-text-btn"
                 onClick={async () => {
                   await client.settings.resetLyrics();
+                  patchPrefs({
+                    lrcShadow: 'rgba(0,0,0,0.45)',
+                    lrcMaskColor: 'rgba(0,0,0,0.32)',
+                    lrcAnim: true,
+                    lrcWordByWord: true,
+                    lrcStatusBar: false,
+                  });
                   ui.showToast('已恢复歌词默认样式');
                 }}
               >
                 恢复默认
               </button>
+            </div>
+          </div>
+
+          <div className="set-card" style={{ padding: 14 }}>
+            <div className="lrc-preview-stage" style={{ textAlign: settings.lrcAlign }}>
+              <div
+                className="lrc-preview-box"
+                style={{
+                  background: settings.lrcMaskOn ? maskColorVal : 'transparent',
+                  padding: settings.lrcMaskOn ? '10px 18px' : '4px 8px',
+                  borderRadius: 12,
+                  display: 'inline-block',
+                  maxWidth: '100%',
+                  textAlign: settings.lrcAlign,
+                }}
+              >
+                {settings.lrcAlwaysSongInfo && (
+                  <div className="lrc-preview-song">七里香 — 周杰伦</div>
+                )}
+                <div
+                  className="lrc-preview-main"
+                  style={{
+                    fontFamily: fontStack,
+                    fontSize: `${settings.lrcSize}px`,
+                    fontWeight: settings.lrcWeight,
+                    color: settings.lrcColor,
+                    textShadow: `0 2px 14px ${shadowVal}`,
+                  }}
+                >
+                  雨下整夜我的爱溢出就像雨水
+                </div>
+                {previewSubText && (
+                  <div
+                    className="lrc-preview-sub"
+                    style={{
+                      fontFamily: fontStack,
+                      textShadow: `0 1px 8px ${shadowVal}`,
+                    }}
+                  >
+                    {previewSubText}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                marginTop: 12,
+                paddingTop: 12,
+                borderTop: '1px solid var(--border-1)',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={winState.desktopLyricVisible}
+                  className={`switch ${winState.desktopLyricVisible ? 'on' : ''}`}
+                  onClick={() => void client.app.toggleDesktopLyric()}
+                />
+                <span style={{ fontSize: 13, fontWeight: 500 }}>开启桌面歌词</span>
+                {winState.desktopLyricLocked && (
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ height: 26, fontSize: 11.5 }}
+                    onClick={() => void client.app.setDesktopLyricLocked(false)}
+                  >
+                    解锁桌面歌词
+                  </button>
+                )}
+              </div>
               <button
                 type="button"
                 className="btn primary"
@@ -451,6 +754,8 @@ export const SettingsPage: React.FC = () => {
                     dlFontSize: settings.lrcSize,
                     dlAlign: settings.lrcAlign,
                     dlUseCustomStyle: true,
+                    lrcShadow: shadowVal,
+                    lrcMaskColor: maskColorVal,
                   });
                   await client.app.toggleDesktopLyric(true);
                   ui.showToast('已将自定义样式同步至桌面歌词窗口');
@@ -460,192 +765,307 @@ export const SettingsPage: React.FC = () => {
               </button>
             </div>
           </div>
+        </section>
 
-          <div
-            className="set-card"
-            style={{
-              padding: 20,
-              background: 'linear-gradient(135deg, #1b1d27 0%, #2a2433 100%)',
-              textAlign: settings.lrcAlign,
-            }}
-          >
-            {settings.lrcAlwaysSongInfo && (
-              <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.68)', marginBottom: 6 }}>
-                七里香 — 周杰伦
-              </div>
-            )}
-            <div
-              style={{
-                display: 'inline-block',
-                padding: settings.lrcMaskOn ? '6px 14px' : 0,
-                borderRadius: 10,
-                background: settings.lrcMaskOn ? settings.lrcMaskColor : 'transparent',
-                fontFamily: fontStack,
-                fontSize: `${settings.lrcSize}px`,
-                fontWeight: settings.lrcWeight,
-                color: settings.lrcColor,
-                textShadow: `0 2px 14px ${settings.lrcShadow}`,
-              }}
-            >
-              雨下整夜我的爱溢出就像雨水
+        <section>
+          <div className="set-sec-head">
+            <span className="set-group-title">歌词字体设置（支持多选回退顺序）</span>
+            <span className="set-sec-hint">已选 {settings.lrcFonts.length} 项</span>
+          </div>
+          <div className="set-card" style={{ padding: 14 }}>
+            <div className="font-tag-box" style={{ marginBottom: 12 }}>
+              {settings.lrcFonts.map((id, idx) => {
+                const opt = LRC_FONT_OPTIONS.find((o) => o.id === id);
+                return (
+                  <span key={id} className="font-tag">
+                    <span className="mono" style={{ opacity: 0.6, marginRight: 4 }}>
+                      {idx + 1}.
+                    </span>
+                    {opt?.label ?? id}
+                    {settings.lrcFonts.length > 1 && (
+                      <button
+                        type="button"
+                        aria-label={`移除字体 ${opt?.label ?? id}`}
+                        onClick={() => toggleFont(id)}
+                      >
+                        ×
+                      </button>
+                    )}
+                  </span>
+                );
+              })}
             </div>
-            {settings.lrcShowTrans && (
-              <div style={{ fontSize: 13.5, color: 'rgba(245,245,247,0.72)', marginTop: 6 }}>
-                Rain falls all night, my love overflows like rainwater
-              </div>
-            )}
+
+            <div className="font-chip-grid">
+              {LRC_FONT_OPTIONS.map((opt) => {
+                const selected = settings.lrcFonts.includes(opt.id);
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`font-opt-chip ${selected ? 'selected' : ''}`}
+                    style={{ fontFamily: opt.family }}
+                    onClick={() => toggleFont(opt.id)}
+                  >
+                    <span>{opt.label}</span>
+                    {selected && <CheckIcon size={12} />}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </section>
 
         <section>
           <div className="set-sec-head">
-            <span className="set-group-title">桌面歌词窗口与样式</span>
+            <span className="set-group-title">排版、颜色与遮罩</span>
           </div>
           <div className="set-card">
             <div className="set-row">
               <div>
-                <div className="set-row-title">显示独立桌面歌词</div>
-                <div className="set-row-sub">
-                  锁定后启用鼠标穿透，可随时从此处、托盘或快捷键解锁
-                </div>
+                <div className="set-row-title">歌词字号</div>
+                <div className="set-row-sub">范围 16px – 44px，实时作用于预览与桌面歌词</div>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                {winState.desktopLyricLocked && (
-                  <button
-                    type="button"
-                    className="btn primary"
-                    onClick={() => void client.app.setDesktopLyricLocked(false)}
-                  >
-                    解锁桌面歌词
-                  </button>
-                )}
+              <div className="stepper">
                 <button
                   type="button"
-                  role="switch"
-                  aria-checked={winState.desktopLyricVisible}
-                  className={`switch ${winState.desktopLyricVisible ? 'on' : ''}`}
-                  onClick={() => void client.app.toggleDesktopLyric()}
-                />
+                  aria-label="减小字号"
+                  onClick={() => patchSettings({ lrcSize: Math.max(16, settings.lrcSize - 2) })}
+                >
+                  −
+                </button>
+                <span className="mono">{settings.lrcSize}px</span>
+                <button
+                  type="button"
+                  aria-label="增大字号"
+                  onClick={() => patchSettings({ lrcSize: Math.min(44, settings.lrcSize + 2) })}
+                >
+                  +
+                </button>
               </div>
             </div>
 
             <div className="set-row">
-              <div className="set-row-title">字体栈（多选回退）</div>
-              <div className="chips">
-                {LRC_FONT_OPTIONS.map((opt) => (
+              <div>
+                <div className="set-row-title">字体粗细</div>
+                <div className="set-row-sub">配合所选字体族调整字重层次</div>
+              </div>
+              <button
+                type="button"
+                className="glass-select-btn"
+                onClick={(e) => {
+                  ui.openSelectMenu(
+                    e.currentTarget,
+                    LRC_WEIGHTS.map((w) => ({ value: w.value, label: w.label })),
+                    settings.lrcWeight,
+                    (val) => patchSettings({ lrcWeight: val })
+                  );
+                }}
+              >
+                <span>{curWeightLabel}</span>
+                <ChevDownIcon size={12} />
+              </button>
+            </div>
+
+            <div className="set-row">
+              <div>
+                <div className="set-row-title">对齐方式</div>
+                <div className="set-row-sub">控制桌面歌词浮窗内主副歌词的水平对齐</div>
+              </div>
+              <div className="seg-control">
+                {(['left', 'center', 'right'] as const).map((al) => (
                   <button
-                    key={opt.id}
+                    key={al}
                     type="button"
-                    className={`chip ${settings.lrcFonts.includes(opt.id) ? 'active' : ''}`}
-                    onClick={() => toggleFont(opt.id)}
+                    className={`seg-tab ${settings.lrcAlign === al ? 'active' : ''}`}
+                    onClick={() => patchSettings({ lrcAlign: al })}
                   >
-                    {opt.label}
+                    {al === 'left' ? '居左' : al === 'center' ? '居中' : '居右'}
                   </button>
                 ))}
               </div>
             </div>
 
             <div className="set-row">
-              <div className="set-row-title">字号与字重</div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() =>
-                    patchSettings({ lrcSize: Math.max(16, settings.lrcSize - 2) })
-                  }
-                >
-                  A-
-                </button>
-                <span className="mono" style={{ minWidth: 42, textAlign: 'center' }}>
-                  {settings.lrcSize}px
-                </span>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() =>
-                    patchSettings({ lrcSize: Math.min(44, settings.lrcSize + 2) })
-                  }
-                >
-                  A+
-                </button>
-                <select
-                  className="input"
-                  style={{ width: 130 }}
-                  aria-label="歌词字重"
-                  value={settings.lrcWeight}
-                  onChange={(e) => patchSettings({ lrcWeight: e.target.value })}
-                >
-                  {LRC_WEIGHTS.map((w) => (
-                    <option key={w.value} value={w.value}>
-                      {w.label}
-                    </option>
-                  ))}
-                </select>
+              <div>
+                <div className="set-row-title">歌词颜色</div>
+                <div className="set-row-sub">主歌词高亮填充色，支持十六进制色值</div>
               </div>
-            </div>
-
-            <div className="set-row">
-              <div className="set-row-title">对齐方式与颜色</div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <div className="seg-control">
-                  {(['left', 'center', 'right'] as const).map((al) => (
-                    <button
-                      key={al}
-                      type="button"
-                      className={`seg-tab ${settings.lrcAlign === al ? 'active' : ''}`}
-                      onClick={() => patchSettings({ lrcAlign: al })}
-                    >
-                      {al === 'left' ? '居左' : al === 'center' ? '居中' : '居右'}
-                    </button>
-                  ))}
-                </div>
+              <div className="color-input-pill">
                 <input
                   type="color"
                   aria-label="歌词文字颜色"
+                  value={settings.lrcColor.startsWith('#') ? settings.lrcColor : '#ffffff'}
+                  onChange={(e) => patchSettings({ lrcColor: e.target.value })}
+                />
+                <input
+                  id="lrc-color-hex"
+                  className="mono"
                   value={settings.lrcColor}
                   onChange={(e) => patchSettings({ lrcColor: e.target.value })}
-                  style={{ width: 32, height: 28, border: 0, background: 'transparent', cursor: 'pointer' }}
+                  style={{ width: 82 }}
                 />
               </div>
             </div>
 
             <div className="set-row">
-              <div className="set-row-title">显示译文 / 双行歌词 / 常驻歌名</div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12 }}>
-                  <input
-                    type="checkbox"
-                    checked={settings.lrcShowTrans}
-                    onChange={(e) => patchSettings({ lrcShowTrans: e.target.checked })}
-                  />
-                  翻译
-                </label>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12 }}>
-                  <input
-                    type="checkbox"
-                    checked={settings.lrcDoubleLine}
-                    onChange={(e) => patchSettings({ lrcDoubleLine: e.target.checked })}
-                  />
-                  双行
-                </label>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12 }}>
-                  <input
-                    type="checkbox"
-                    checked={settings.lrcAlwaysSongInfo}
-                    onChange={(e) => patchSettings({ lrcAlwaysSongInfo: e.target.checked })}
-                  />
-                  常驻歌名
-                </label>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12 }}>
-                  <input
-                    type="checkbox"
-                    checked={settings.lrcMaskOn}
-                    onChange={(e) => patchSettings({ lrcMaskOn: e.target.checked })}
-                  />
-                  底框遮罩
-                </label>
+              <div>
+                <div className="set-row-title">阴影颜色</div>
+                <div className="set-row-sub">增强浅色壁纸上的歌词边缘可读性（支持 RGBA / HEX）</div>
               </div>
+              <div className="color-input-pill">
+                <input
+                  type="color"
+                  aria-label="阴影色板"
+                  value={shadowVal.startsWith('#') ? shadowVal : '#000000'}
+                  onChange={(e) => {
+                    patchPrefs({ lrcShadow: e.target.value });
+                    patchSettings({ lrcShadow: e.target.value });
+                  }}
+                />
+                <input
+                  className="mono"
+                  value={shadowVal}
+                  onChange={(e) => {
+                    patchPrefs({ lrcShadow: e.target.value });
+                    patchSettings({ lrcShadow: e.target.value });
+                  }}
+                  style={{ width: 136 }}
+                />
+              </div>
+            </div>
+
+            <div className="set-row">
+              <div>
+                <div className="set-row-title">文字背景遮罩</div>
+                <div className="set-row-sub">在歌词后方叠加半透明底框，提升复杂背景辨识度</div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                {settings.lrcMaskOn && (
+                  <div className="color-input-pill">
+                    <input
+                      type="color"
+                      aria-label="遮罩色板"
+                      value={maskColorVal.startsWith('#') ? maskColorVal : '#000000'}
+                      onChange={(e) => {
+                        patchPrefs({ lrcMaskColor: e.target.value });
+                        patchSettings({ lrcMaskColor: e.target.value });
+                      }}
+                    />
+                    <input
+                      className="mono"
+                      value={maskColorVal}
+                      onChange={(e) => {
+                        patchPrefs({ lrcMaskColor: e.target.value });
+                        patchSettings({ lrcMaskColor: e.target.value });
+                      }}
+                      style={{ width: 132 }}
+                    />
+                  </div>
+                )}
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.lrcMaskOn}
+                  className={`switch ${settings.lrcMaskOn ? 'on' : ''}`}
+                  onClick={() => patchSettings({ lrcMaskOn: !settings.lrcMaskOn })}
+                />
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section>
+          <div className="set-sec-head">
+            <span className="set-group-title">显示与状态栏歌词</span>
+          </div>
+          <div className="set-card">
+            <div className="set-row">
+              <div>
+                <div className="set-row-title">过渡动画</div>
+                <div className="set-row-sub">切句时启用平滑上滑与渐隐过渡</div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={prefs.lrcAnim}
+                className={`switch ${prefs.lrcAnim ? 'on' : ''}`}
+                onClick={() => patchPrefs({ lrcAnim: !prefs.lrcAnim })}
+              />
+            </div>
+
+            <div className="set-row">
+              <div>
+                <div className="set-row-title">逐字歌词</div>
+                <div className="set-row-sub">有逐字时间轴时启用卡拉 OK 扫光高亮</div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={prefs.lrcWordByWord}
+                className={`switch ${prefs.lrcWordByWord ? 'on' : ''}`}
+                onClick={() => patchPrefs({ lrcWordByWord: !prefs.lrcWordByWord })}
+              />
+            </div>
+
+            <div className="set-row">
+              <div>
+                <div className="set-row-title">显示翻译</div>
+                <div className="set-row-sub">存在中文译文或音译时自动显示在第二行</div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.lrcShowTrans}
+                className={`switch ${settings.lrcShowTrans ? 'on' : ''}`}
+                onClick={() => patchSettings({ lrcShowTrans: !settings.lrcShowTrans })}
+              />
+            </div>
+
+            <div className="set-row">
+              <div>
+                <div className="set-row-title">双行显示</div>
+                <div className="set-row-sub">无译文时在副行预览下一句歌词</div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.lrcDoubleLine}
+                className={`switch ${settings.lrcDoubleLine ? 'on' : ''}`}
+                onClick={() => patchSettings({ lrcDoubleLine: !settings.lrcDoubleLine })}
+              />
+            </div>
+
+            <div className="set-row">
+              <div>
+                <div className="set-row-title">总是显示歌曲信息</div>
+                <div className="set-row-sub">在桌面歌词顶部常驻当前曲名与歌手</div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.lrcAlwaysSongInfo}
+                className={`switch ${settings.lrcAlwaysSongInfo ? 'on' : ''}`}
+                onClick={() => patchSettings({ lrcAlwaysSongInfo: !settings.lrcAlwaysSongInfo })}
+              />
+            </div>
+
+            <div className="set-row">
+              <div>
+                <div className="set-row-title">状态栏歌词</div>
+                <div className="set-row-sub">在系统菜单栏 / 任务栏托盘区域同步滚动单行歌词</div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={prefs.lrcStatusBar}
+                className={`switch ${prefs.lrcStatusBar ? 'on' : ''}`}
+                onClick={() => {
+                  const next = !prefs.lrcStatusBar;
+                  patchPrefs({ lrcStatusBar: next });
+                  ui.showToast(next ? '已开启状态栏歌词' : '已关闭状态栏歌词');
+                }}
+              />
             </div>
           </div>
         </section>
@@ -654,12 +1074,41 @@ export const SettingsPage: React.FC = () => {
   };
 
   const renderSourcesPanel = () => {
+    const hasInstalledPlugins = pluginsSnap.plugins.some((p) => p.installed);
     const activeSrc = sourcesSnap.sources.find((s) => s.active);
     const lxCount = sourcesSnap.sources.filter((s) => s.protocol === 'lx').length;
     const ceruCount = sourcesSnap.sources.filter((s) => s.protocol === 'ceru').length;
     const filtered = sourcesSnap.sources.filter(
       (s) => sourceFilter === 'all' || s.protocol === sourceFilter
     );
+
+    if (!hasInstalledPlugins && sourcesSnap.sources.length === 0) {
+      return (
+        <section>
+          <div className="set-sec-head">
+            <span className="set-group-title">音乐源管理</span>
+            <span style={{ fontSize: 11.5, color: 'var(--text-3)' }}>
+              安装插件后启用在线音源管理；本地资料库随时可用
+            </span>
+          </div>
+          <div className="plug-empty">
+            <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-1)' }}>
+              尚未安装任何插件
+            </div>
+            <div>
+              请先前往「插件中心」安装并启用相关插件，安装后即可在此处管理在线播放音源。
+            </div>
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() => nav.openSettingsTab('plugins')}
+            >
+              前往插件中心
+            </button>
+          </div>
+        </section>
+      );
+    }
 
     const handleActivateSource = async (sourceId: string) => {
       const res = await client.sources.activate({ sourceId });
@@ -742,14 +1191,16 @@ export const SettingsPage: React.FC = () => {
                 >
                   停用
                 </button>
-                <button
-                  type="button"
-                  className="btn primary"
-                  onClick={() => ui.openModal({ kind: 'importSource', initialMode: 'url' })}
-                >
-                  <PlusIcon size={13} />
-                  <span>导入音源</span>
-                </button>
+                {hasInstalledPlugins && (
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={() => ui.openModal({ kind: 'importSource', initialMode: 'url' })}
+                  >
+                    <PlusIcon size={13} />
+                    <span>导入音源</span>
+                  </button>
+                )}
               </div>
             </div>
           ) : (
@@ -758,23 +1209,37 @@ export const SettingsPage: React.FC = () => {
                 尚未激活在线播放音源
               </div>
               <div>
-                导入并激活一个 LX 2.0.0 `.js` 音源后即可播放搜索与发现页的线上曲目；本地资料库随时可用。
+                {hasInstalledPlugins
+                  ? '导入并激活一个 LX 2.0.0 `.js` 音源后即可播放搜索与发现页的线上曲目；本地资料库随时可用。'
+                  : '请先在「插件中心」安装相关插件，或启用已有音源；本地资料库随时可用。'}
               </div>
               <div style={{ display: 'flex', gap: 8 }}>
-                <button
-                  type="button"
-                  className="btn primary"
-                  onClick={() => ui.openModal({ kind: 'importSource', initialMode: 'url' })}
-                >
-                  导入音源
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => ui.openModal({ kind: 'importSource', initialMode: 'file' })}
-                >
-                  导入本地 .js
-                </button>
+                {hasInstalledPlugins ? (
+                  <>
+                    <button
+                      type="button"
+                      className="btn primary"
+                      onClick={() => ui.openModal({ kind: 'importSource', initialMode: 'url' })}
+                    >
+                      导入音源
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => ui.openModal({ kind: 'importSource', initialMode: 'file' })}
+                    >
+                      导入本地 .js
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={() => nav.openSettingsTab('plugins')}
+                  >
+                    前往插件中心
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -805,13 +1270,15 @@ export const SettingsPage: React.FC = () => {
                 澜音协议（规划） <span className="cnt">{ceruCount}</span>
               </button>
             </div>
-            <button
-              type="button"
-              className="set-text-btn"
-              onClick={() => ui.openModal({ kind: 'importSource', initialMode: 'file' })}
-            >
-              导入本地 .js 脚本
-            </button>
+            {hasInstalledPlugins && (
+              <button
+                type="button"
+                className="set-text-btn"
+                onClick={() => ui.openModal({ kind: 'importSource', initialMode: 'file' })}
+              >
+                导入本地 .js 脚本
+              </button>
+            )}
           </div>
 
           <div className="set-card">
@@ -956,6 +1423,8 @@ export const SettingsPage: React.FC = () => {
       const res = await client.plugins.preflightImport({ fileName });
       if (res.ok) {
         ui.openModal({ kind: 'pluginImportPreflight', preflight: res.data });
+      } else if (res.error.code !== 'CANCELLED') {
+        ui.showToast(res.error.message);
       }
     };
 
@@ -1111,6 +1580,11 @@ export const SettingsPage: React.FC = () => {
                         <div className="set-row-sub mono ellipsis" style={{ marginTop: 3 }}>
                           {r.url}
                         </div>
+                        {r.lastError && (
+                          <div style={{ fontSize: 11.5, color: 'var(--accent-text)', marginTop: 4 }}>
+                            同步失败：{r.lastError}（当前展示上次有效缓存）
+                          </div>
+                        )}
                       </div>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
@@ -1158,17 +1632,19 @@ export const SettingsPage: React.FC = () => {
                 <button
                   type="button"
                   className="btn"
-                  onClick={() => void triggerLocalPreflight('local-demo-catalog.nmp')}
+                  onClick={() => void triggerLocalPreflight('local-plugin.nmp')}
                 >
-                  模拟 .nmp 安装
+                  {client.isElectron ? '选择本地 .nmp / .js 文件' : '模拟 .nmp 安装'}
                 </button>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => void triggerLocalPreflight('bad-signature.nmp')}
-                >
-                  模拟坏包拦截
-                </button>
+                {!client.isElectron && (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => void triggerLocalPreflight('bad-signature.nmp')}
+                  >
+                    模拟坏包拦截
+                  </button>
+                )}
               </div>
             </div>
           </>
@@ -1378,15 +1854,23 @@ export const SettingsPage: React.FC = () => {
                           ))}
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                          <span style={{ fontSize: 11, color: 'var(--text-3)' }}>
-                            {p.installed
-                              ? p.desiredEnabled
-                                ? '运行中'
-                                : '已停用'
-                              : p.official
-                                ? '官方源'
-                                : '社区源'}
-                          </span>
+                          {p.state === 'faulted' || p.state === 'invalid' ? (
+                            <span className="local-missing-badge" style={{ marginLeft: 0 }}>
+                              {p.state === 'invalid' ? '包无效' : '运行故障'}
+                            </span>
+                          ) : (
+                            <span style={{ fontSize: 11, color: 'var(--text-3)' }}>
+                              {p.installed
+                                ? p.state === 'starting'
+                                  ? '启动中…'
+                                  : p.desiredEnabled
+                                    ? '运行中'
+                                    : '已停用'
+                                : p.official
+                                  ? '官方源'
+                                  : '社区源'}
+                            </span>
+                          )}
                           <button
                             type="button"
                             className="src-ic-btn"
@@ -1413,6 +1897,34 @@ export const SettingsPage: React.FC = () => {
     );
   };
 
+  const renderKeyCaps = (keys: string) => {
+    const parts = keys
+      .split('+')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return (
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+        {parts.map((part, i) => (
+          <React.Fragment key={`${part}_${i}`}>
+            {i > 0 && <span style={{ opacity: 0.45 }}>+</span>}
+            <kbd
+              style={{
+                padding: '1px 6px',
+                borderRadius: 5,
+                background: 'var(--fill-2)',
+                border: '1px solid var(--border-1)',
+                fontSize: 11.5,
+                fontFamily: 'var(--font-mono)',
+              }}
+            >
+              {part}
+            </kbd>
+          </React.Fragment>
+        ))}
+      </span>
+    );
+  };
+
   const renderKeysPanel = () => (
     <>
       <section>
@@ -1429,7 +1941,7 @@ export const SettingsPage: React.FC = () => {
             一键恢复默认
           </button>
         </div>
-        <div className="set-card">
+        <div className="set-card" style={{ marginBottom: 12 }}>
           <div className="set-row">
             <div>
               <div className="set-row-title">启用全局快捷键</div>
@@ -1442,32 +1954,53 @@ export const SettingsPage: React.FC = () => {
               role="switch"
               aria-checked={settings.globalKeysEnabled}
               className={`switch ${settings.globalKeysEnabled ? 'on' : ''}`}
-              onClick={() => patchSettings({ globalKeysEnabled: !settings.globalKeysEnabled })}
+              onClick={() => {
+                const next = !settings.globalKeysEnabled;
+                if (!next && ui.recordingShortcutId) {
+                  ui.setRecordingShortcutId(null);
+                }
+                patchSettings({ globalKeysEnabled: next });
+                ui.showToast(next ? '已启用全局快捷键' : '已暂停全局快捷键');
+              }}
             />
           </div>
+        </div>
 
+        <div className={`set-card kbd-card ${settings.globalKeysEnabled ? '' : 'disabled'}`}>
           {settings.globalShortcuts.map((sc) => {
             const isRec = ui.recordingShortcutId === sc.id;
             return (
-              <div key={sc.id} className="set-row">
-                <div>
-                  <div className="set-row-title">{sc.name}</div>
-                  <div className="set-row-sub">{sc.desc}</div>
+              <div key={sc.id} className="kbd-row">
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span className="set-row-title">{sc.name}</span>
+                    {sc.conflict && (
+                      <span className="local-missing-badge" style={{ marginLeft: 0 }}>
+                        系统冲突
+                      </span>
+                    )}
+                  </div>
+                  <div className="set-row-sub">
+                    {sc.conflict ? '该组合键已被系统或其他应用占用，请点击右侧重新录制' : sc.desc}
+                  </div>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <div className="kbd-right">
                   <button
                     type="button"
-                    className={`btn mono ${isRec ? 'primary' : ''}`}
-                    style={{ minWidth: 120, justifyContent: 'center', fontSize: 12 }}
+                    disabled={!settings.globalKeysEnabled}
+                    className={`kbd-recorder ${isRec ? 'recording' : ''} ${!sc.keys && !isRec ? 'empty' : ''}`}
                     onClick={() => ui.setRecordingShortcutId(isRec ? null : sc.id)}
                   >
-                    {isRec ? '请按下组合键… (Esc 取消)' : sc.keys || '未设置'}
+                    {isRec
+                      ? '请按下组合键… (Esc 取消)'
+                      : sc.keys
+                      ? renderKeyCaps(sc.keys)
+                      : '点击录制'}
                   </button>
-                  {sc.keys && (
+                  {sc.keys ? (
                     <button
                       type="button"
-                      className="ic-btn"
-                      style={{ width: 24, height: 24 }}
+                      className="kbd-clear-ic"
                       aria-label={`清除 ${sc.name} 快捷键`}
                       onClick={() => {
                         const next = settings.globalShortcuts.map((x) =>
@@ -1478,6 +2011,8 @@ export const SettingsPage: React.FC = () => {
                     >
                       <CloseIcon size={12} />
                     </button>
+                  ) : (
+                    <span style={{ width: 26, display: 'inline-block' }} />
                   )}
                 </div>
               </div>
@@ -1489,15 +2024,16 @@ export const SettingsPage: React.FC = () => {
       <section>
         <div className="set-sec-head">
           <span className="set-group-title">应用内键盘导航与局内快捷键</span>
+          <span className="set-sec-hint">仅在主窗口聚焦且不在输入框时生效</span>
         </div>
         <div className="set-card">
           {LOCAL_SHORTCUTS.map((sc) => (
-            <div key={sc.name} className="set-row">
+            <div key={sc.name} className="kbd-row">
               <div>
                 <div className="set-row-title">{sc.name}</div>
                 <div className="set-row-sub">{sc.desc}</div>
               </div>
-              <span className="mini-tag mono">{sc.key}</span>
+              <span className="kbd-static mono">{sc.key}</span>
             </div>
           ))}
         </div>
@@ -1509,22 +2045,38 @@ export const SettingsPage: React.FC = () => {
     <>
       <section>
         <div className="set-sec-head">
-          <span className="set-group-title">窗口关闭行为与系统集成</span>
+          <span className="set-group-title">窗口行为</span>
         </div>
         <div className="set-card">
           <div className="set-row">
             <div>
               <div className="set-row-title">关闭主窗口时最小化到托盘</div>
-              <div className="set-row-sub">开启后点击关闭按钮将隐藏至托盘继续播放；关闭则保存状态并退出</div>
+              <div className="set-row-sub">
+                {settings.minimizeToTray
+                  ? '当前：点击关闭按钮将隐藏到系统托盘继续后台播放'
+                  : '当前：点击关闭按钮将保存播放进度并直接退出应用'}
+              </div>
             </div>
             <button
               type="button"
               role="switch"
               aria-checked={settings.minimizeToTray}
               className={`switch ${settings.minimizeToTray ? 'on' : ''}`}
-              onClick={() => patchSettings({ minimizeToTray: !settings.minimizeToTray })}
+              onClick={() => {
+                const next = !settings.minimizeToTray;
+                patchSettings({ minimizeToTray: next });
+                ui.showToast(next ? '关闭主窗口时将最小化到托盘' : '关闭主窗口时将直接退出');
+              }}
             />
           </div>
+        </div>
+      </section>
+
+      <section>
+        <div className="set-sec-head">
+          <span className="set-group-title">性能与系统集成</span>
+        </div>
+        <div className="set-card">
           <div className="set-row">
             <div>
               <div className="set-row-title">页面与列表预加载</div>
@@ -1535,7 +2087,11 @@ export const SettingsPage: React.FC = () => {
               role="switch"
               aria-checked={settings.pagePreload}
               className={`switch ${settings.pagePreload ? 'on' : ''}`}
-              onClick={() => patchSettings({ pagePreload: !settings.pagePreload })}
+              onClick={() => {
+                const next = !settings.pagePreload;
+                patchSettings({ pagePreload: next });
+                ui.showToast(next ? '已开启页面与列表预加载' : '已关闭页面与列表预加载');
+              }}
             />
           </div>
           <div className="set-row">
@@ -1548,7 +2104,11 @@ export const SettingsPage: React.FC = () => {
               role="switch"
               aria-checked={settings.hdMediaCover}
               className={`switch ${settings.hdMediaCover ? 'on' : ''}`}
-              onClick={() => patchSettings({ hdMediaCover: !settings.hdMediaCover })}
+              onClick={() => {
+                const next = !settings.hdMediaCover;
+                patchSettings({ hdMediaCover: next });
+                ui.showToast(next ? '已启用系统媒体控件高清封面' : '已关闭系统媒体控件高清封面');
+              }}
             />
           </div>
           <div className="set-row">
@@ -1562,7 +2122,22 @@ export const SettingsPage: React.FC = () => {
               onClick={async () => {
                 const res = await client.diagnostics.exportSummary();
                 if (res.ok) {
-                  ui.showToast(`已生成脱敏诊断文件：${res.data.fileName}`);
+                  try {
+                    const blob = new Blob([res.data.content], { type: 'application/json;charset=utf-8' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = res.data.fileName;
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    URL.revokeObjectURL(url);
+                  } catch {
+                    // fallback toast only
+                  }
+                  ui.showToast(`已导出脱敏诊断报告：${res.data.fileName}`);
+                } else {
+                  ui.showToast(res.error.message);
                 }
               }}
             >
@@ -1606,29 +2181,13 @@ export const SettingsPage: React.FC = () => {
       case 'system':
         return renderSystemPanel();
       case 'storage':
-        return renderRoadmapPanel(
-          '下载与存储管理',
-          '第二轮 · 本地功能',
-          '下载队列、缓存容量控制、命名模板与音频标签写入将在第二轮复用媒体代理统一实现。'
-        );
+        return <StorageSettingsPanel />;
       case 'network':
-        return renderRoadmapPanel(
-          '网络与代理配置',
-          '第三轮 · 联网与桌面扩展',
-          '自定义 HTTP / SOCKS5 代理与系统证书信任将由主进程 NetworkBroker 统一管控。'
-        );
+        return <NetworkSettingsPanel />;
       case 'ai':
-        return renderRoadmapPanel(
-          'AI 音乐助手',
-          '第三轮 · 联网与桌面扩展',
-          '流式 LLM 服务商配置、密钥安全存储与悬浮球交互规划于第三轮接入。'
-        );
+        return <AiSettingsPanel />;
       case 'cloud':
-        return renderRoadmapPanel(
-          '云同步与账号',
-          '第三轮 · 联网与桌面扩展',
-          '将复用现有 NoraMusic Go 后端与移动端同步协议，优先同步收藏、自建歌单与最近播放。'
-        );
+        return <CloudSettingsPanel />;
     }
   };
 

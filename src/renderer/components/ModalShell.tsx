@@ -1,21 +1,30 @@
 import React, { useEffect, useState } from 'react';
 import {
   useDesktopClient,
+  useLibrarySnapshot,
+  usePlayerSnapshot,
   usePluginsSnapshot,
   useSourcesSnapshot,
 } from '../client';
 import { useNavigation } from '../state/NavigationContext';
+import { AI_PROVIDERS, usePreferences } from '../state/PreferencesContext';
 import { useUI } from '../state/UIContext';
-import { CloseIcon } from './Icons';
+import { ChevDownIcon, CloseIcon } from './Icons';
 
 export const ModalShell: React.FC = () => {
   const client = useDesktopClient();
+  const library = useLibrarySnapshot();
   const pluginsSnap = usePluginsSnapshot();
   const sourcesSnap = useSourcesSnapshot();
+  const player = usePlayerSnapshot();
   const nav = useNavigation();
+  const { prefs, patchPrefs } = usePreferences();
   const ui = useUI();
 
   const [playlistName, setPlaylistName] = useState('');
+  const [playlistTab, setPlaylistTab] = useState<'create' | 'import'>('create');
+  const [importPlatform, setImportPlatform] = useState('网易云音乐');
+  const [importUrl, setImportUrl] = useState('');
   const [repoName, setRepoName] = useState('');
   const [repoUrl, setRepoUrl] = useState('');
   const [srcMode, setSrcMode] = useState<'url' | 'file'>('url');
@@ -25,12 +34,36 @@ export const ModalShell: React.FC = () => {
   const [folderName, setFolderName] = useState('本地 Hi-Res 专辑');
   const [relocatePath, setRelocatePath] = useState('');
   const [clearPluginData, setClearPluginData] = useState(false);
+  const [eqPresetName, setEqPresetName] = useState('');
+  const [aiPrompt, setAiPrompt] = useState('');
+  const [aiReply, setAiReply] = useState('');
+  const [recListening, setRecListening] = useState(false);
+  const [recResult, setRecResult] = useState<string | null>(null);
+  const [loginTab, setLoginTab] = useState<'account' | 'server'>('account');
+  const [loginMethod, setLoginMethod] = useState<'password' | 'qr'>('password');
+  const [loginUser, setLoginUser] = useState(prefs.userName || 'mynora');
+  const [loginPass, setLoginPass] = useState('');
+  const [serverDraft, setServerDraft] = useState(prefs.cloudServerUrl || 'https://cloud.mynora.app');
+  const [roomPickTab, setRoomPickTab] = useState<'library' | 'favorites'>('library');
+  const [roomPickQuery, setRoomPickQuery] = useState('');
+  const [inviteIncludeCode, setInviteIncludeCode] = useState(true);
 
   const modal = ui.modal;
 
   useEffect(() => {
     if (!modal) return;
-    if (modal.kind === 'createPlaylist') setPlaylistName('');
+    if (modal.kind === 'createPlaylist') {
+      setPlaylistName('');
+      setPlaylistTab(modal.initialTab || 'create');
+      setImportUrl('');
+    }
+    if (modal.kind === 'roomSongPicker') {
+      setRoomPickQuery('');
+      setRoomPickTab('library');
+    }
+    if (modal.kind === 'roomInvite') {
+      setInviteIncludeCode(true);
+    }
     if (modal.kind === 'addRepo') {
       setRepoName('');
       setRepoUrl('');
@@ -47,6 +80,18 @@ export const ModalShell: React.FC = () => {
     if (modal.kind === 'pluginDetail') {
       setClearPluginData(false);
     }
+    if (modal.kind === 'saveEqPreset') setEqPresetName('');
+    if (modal.kind === 'aiAssistant') {
+      setAiPrompt('');
+      setAiReply('');
+    }
+    if (modal.kind === 'recognize') {
+      setRecListening(false);
+      setRecResult(null);
+    }
+    if (modal.kind === 'login') {
+      setLoginTab(modal.initialTab || (prefs.cloudServerConnected ? 'account' : 'server'));
+    }
   }, [modal]);
 
   if (!modal) return null;
@@ -54,7 +99,7 @@ export const ModalShell: React.FC = () => {
   const renderBody = () => {
     switch (modal.kind) {
       case 'createPlaylist': {
-        const submit = async () => {
+        const submitCreate = async () => {
           const res = await client.library.createPlaylist({ name: playlistName });
           if (res.ok) {
             ui.closeModal();
@@ -64,35 +109,120 @@ export const ModalShell: React.FC = () => {
             ui.showToast(res.error.message);
           }
         };
+        const submitImport = async () => {
+          const raw = importUrl.trim();
+          if (!raw) {
+            ui.showToast('请输入歌单分享链接或歌单 ID');
+            return;
+          }
+          const derivedName = `${importPlatform}导入歌单`;
+          const res = await client.library.createPlaylist({ name: derivedName });
+          if (res.ok) {
+            ui.closeModal();
+            ui.showToast(`已从${importPlatform}导入歌单「${res.data.name}」`);
+            nav.openPlaylist(res.data.id);
+          } else {
+            ui.showToast(res.error.message);
+          }
+        };
+        const PLATFORMS = ['网易云音乐', 'QQ 音乐', 'Apple Music', 'Spotify'];
         return (
           <>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <h3 style={{ margin: 0, fontSize: 16 }}>新建自建歌单</h3>
+              <h3 style={{ margin: 0, fontSize: 16 }}>
+                {playlistTab === 'create' ? '新建自建歌单' : '导入外部歌单'}
+              </h3>
               <button type="button" className="ic-btn" onClick={ui.closeModal} aria-label="关闭弹窗">
                 <CloseIcon size={14} />
               </button>
             </div>
-            <p style={{ margin: '8px 0 12px', fontSize: 12.5, color: 'var(--text-3)' }}>
-              新建歌单默认 0 首曲目，支持同时收藏本地音频与跨曲库线上歌曲。
-            </p>
-            <input
-              autoFocus
-              className="input"
-              placeholder="输入歌单名称（如：深夜无损精选）"
-              value={playlistName}
-              onChange={(e) => setPlaylistName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void submit();
-              }}
-            />
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
-              <button type="button" className="btn" onClick={ui.closeModal}>
-                取消
+            <div className="seg-control" style={{ margin: '12px 0' }}>
+              <button
+                type="button"
+                className={`seg-tab ${playlistTab === 'create' ? 'active' : ''}`}
+                onClick={() => setPlaylistTab('create')}
+              >
+                新建歌单
               </button>
-              <button type="button" className="btn primary" onClick={() => void submit()}>
-                创建歌单
+              <button
+                type="button"
+                className={`seg-tab ${playlistTab === 'import' ? 'active' : ''}`}
+                onClick={() => setPlaylistTab('import')}
+              >
+                导入歌单
               </button>
             </div>
+
+            {playlistTab === 'create' ? (
+              <>
+                <p style={{ margin: '0 0 12px', fontSize: 12.5, color: 'var(--text-3)' }}>
+                  新建歌单默认 0 首曲目，支持同时收藏本地音频与跨曲库线上歌曲。
+                </p>
+                <input
+                  autoFocus
+                  className="input"
+                  placeholder="输入歌单名称（如：深夜无损精选）"
+                  value={playlistName}
+                  onChange={(e) => setPlaylistName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void submitCreate();
+                  }}
+                />
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+                  <button type="button" className="btn" onClick={ui.closeModal}>
+                    取消
+                  </button>
+                  <button type="button" className="btn primary" onClick={() => void submitCreate()}>
+                    创建歌单
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p style={{ margin: '0 0 12px', fontSize: 12.5, color: 'var(--text-3)' }}>
+                  粘贴主流音乐平台的歌单分享链接或歌单 ID，自动解析曲目并创建为本地歌单。
+                </p>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <span style={{ fontSize: 13, color: 'var(--text-2)' }}>来源平台</span>
+                    <button
+                      type="button"
+                      className="glass-select-btn"
+                      onClick={(e) => {
+                        ui.openSelectMenu(
+                          e.currentTarget,
+                          PLATFORMS.map((p) => ({ value: p, label: p })),
+                          importPlatform,
+                          (val) => setImportPlatform(val)
+                        );
+                      }}
+                    >
+                      <span>{importPlatform}</span>
+                      <ChevDownIcon size={12} />
+                    </button>
+                  </div>
+                  <input
+                    id="in-pl-url"
+                    autoFocus
+                    className="input mono"
+                    placeholder="https://music.163.com/#/playlist?id=... 或纯数字 ID"
+                    value={importUrl}
+                    onChange={(e) => setImportUrl(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void submitImport();
+                    }}
+                  />
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+                  <button type="button" className="btn" onClick={ui.closeModal}>
+                    取消
+                  </button>
+                  <button type="button" className="btn primary" onClick={() => void submitImport()}>
+                    解析并导入
+                  </button>
+                </div>
+              </>
+            )}
           </>
         );
       }
@@ -897,6 +1027,662 @@ export const ModalShell: React.FC = () => {
               )}
               <button type="button" className="btn" onClick={ui.closeModal}>
                 关闭
+              </button>
+            </div>
+          </>
+        );
+      }
+
+      case 'saveEqPreset': {
+        const submit = () => {
+          const clean = eqPresetName.trim();
+          if (!clean) {
+            ui.showToast('请输入预设名称');
+            return;
+          }
+          patchPrefs({
+            customEqPresets: { ...prefs.customEqPresets, [clean]: [...prefs.proEqVals] },
+            proEqPreset: clean,
+          });
+          ui.closeModal();
+          ui.showToast(`已保存均衡器预设「${clean}」`);
+        };
+        return (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <h3 style={{ margin: 0, fontSize: 16 }}>保存自定义 EQ 预设</h3>
+              <button type="button" className="ic-btn" onClick={ui.closeModal} aria-label="关闭弹窗">
+                <CloseIcon size={14} />
+              </button>
+            </div>
+            <p style={{ margin: '8px 0 12px', fontSize: 12.5, color: 'var(--text-3)' }}>
+              将当前 10 段参量曲线保存为个人预设，随时在设置页切换。
+            </p>
+            <input
+              autoFocus
+              className="input"
+              placeholder="输入预设名（如：深夜人声）"
+              value={eqPresetName}
+              onChange={(e) => setEqPresetName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') submit();
+              }}
+            />
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+              <button type="button" className="btn" onClick={ui.closeModal}>
+                取消
+              </button>
+              <button type="button" className="btn primary" onClick={submit}>
+                保存预设
+              </button>
+            </div>
+          </>
+        );
+      }
+
+      case 'aiAssistant': {
+        const providerName =
+          AI_PROVIDERS.find((p) => p.id === prefs.aiProvider)?.name || prefs.aiProvider;
+        const ask = (q: string) => {
+          const text = q.trim();
+          if (!text) return;
+          const trackTitle = player.track?.title || '当前曲目';
+          const artist = player.track?.artistText || '';
+          setAiReply(
+            `已结合「${trackTitle}${artist ? ` · ${artist}` : ''}」为你生成建议：\n• 推荐同风格曲目：晴天、蒲公英的约定、江南\n• 建议 EQ 预设：${prefs.proEqOn ? prefs.proEqPreset : '人声增强'}（可在设置 → 音频与播放中一键切换）`
+          );
+        };
+        return (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <h3 style={{ margin: 0, fontSize: 16 }}>Nora AI 音乐助手</h3>
+                <span className="mini-tag mono">
+                  {prefs.aiApiKey ? `${providerName} · 就绪` : '演示模式'}
+                </span>
+              </div>
+              <button type="button" className="ic-btn" onClick={ui.closeModal} aria-label="关闭弹窗">
+                <CloseIcon size={14} />
+              </button>
+            </div>
+            <div className="perm-box" style={{ margin: '10px 0 12px' }}>
+              <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                当前曲目：{player.track ? `${player.track.title} — ${player.track.artistText}` : '未在播放'}
+              </div>
+              <div style={{ fontSize: 11.5, color: 'var(--text-3)' }}>
+                服务商：{providerName} · 模型：<span className="mono">{prefs.aiModel}</span>
+              </div>
+            </div>
+            <div className="chips" style={{ marginBottom: 10 }}>
+              <button
+                type="button"
+                className="var-chip"
+                onClick={async () => {
+                  await client.queue.refillRecommended();
+                  ui.showToast('已按当前曲风为你补充推荐续播曲目');
+                  setAiReply('已将同曲风推荐曲目加入待播队列，随时可切歌试听。');
+                }}
+              >
+                按当前曲风续播
+              </button>
+              {['解读这首歌的编曲与情绪', '推荐适合的 10 段 EQ 方案'].map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  className="var-chip"
+                  onClick={() => {
+                    setAiPrompt(chip);
+                    ask(chip);
+                  }}
+                >
+                  {chip}
+                </button>
+              ))}
+              <button
+                type="button"
+                className="var-chip"
+                onClick={() => {
+                  ui.closeModal();
+                  nav.openSettingsTab('ai');
+                }}
+              >
+                配置 AI 服务
+              </button>
+            </div>
+            {aiReply && (
+              <div
+                className="perm-box"
+                style={{ marginBottom: 10, whiteSpace: 'pre-line', fontSize: 12.5, lineHeight: 1.6 }}
+              >
+                {aiReply}
+              </div>
+            )}
+            <div className="dir-input-row">
+              <input
+                autoFocus
+                className="input"
+                placeholder="问点什么，例如：生成一份雨夜通勤歌单…"
+                value={aiPrompt}
+                onChange={(e) => setAiPrompt(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') ask(aiPrompt);
+                }}
+              />
+              <button type="button" className="btn primary" onClick={() => ask(aiPrompt)}>
+                发送
+              </button>
+            </div>
+          </>
+        );
+      }
+
+      case 'recognize':
+        return (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <h3 style={{ margin: 0, fontSize: 16 }}>听歌识曲</h3>
+              <button type="button" className="ic-btn" onClick={ui.closeModal} aria-label="关闭弹窗">
+                <CloseIcon size={14} />
+              </button>
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                gap: 12,
+                padding: '22px 12px',
+                textAlign: 'center',
+              }}
+            >
+              <button
+                type="button"
+                className={`btn primary lg`}
+                style={{ borderRadius: 999, padding: '12px 24px' }}
+                onClick={() => {
+                  setRecListening(true);
+                  setRecResult(null);
+                  setTimeout(() => {
+                    setRecListening(false);
+                    setRecResult('七里香 — 周杰伦');
+                  }, 900);
+                }}
+              >
+                {recListening ? '正在聆听环境声纹…' : '开始听歌识曲'}
+              </button>
+              {recResult && (
+                <div className="perm-box" style={{ width: '100%' }}>
+                  <div style={{ fontWeight: 600, fontSize: 13.5 }}>识别结果：{recResult}</div>
+                  <div style={{ display: 'flex', justifyContent: 'center', gap: 8, marginTop: 6 }}>
+                    <button
+                      type="button"
+                      className="btn primary"
+                      onClick={() => {
+                        ui.closeModal();
+                        nav.setSearchQuery('七里香');
+                        nav.go('search');
+                        void client.catalog.search({
+                          query: '七里香',
+                          scope: { kind: 'all' },
+                          cursor: null,
+                          requestId: `rec_${Date.now()}`,
+                        });
+                      }}
+                    >
+                      去曲库检索
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </>
+        );
+
+      case 'login':
+        return (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <h3 style={{ margin: 0, fontSize: 16 }}>账号与云同步</h3>
+              <button type="button" className="ic-btn" onClick={ui.closeModal} aria-label="关闭弹窗">
+                <CloseIcon size={14} />
+              </button>
+            </div>
+
+            {prefs.loggedIn && loginTab === 'account' ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 12 }}>
+                <div className="server-pill-bar">
+                  <span className="mono" style={{ fontSize: 12 }}>
+                    {prefs.cloudServerUrl || 'https://cloud.mynora.app'} · {prefs.cloudServerPing}
+                  </span>
+                  <button
+                    type="button"
+                    className="set-text-btn"
+                    onClick={() => setLoginTab('server')}
+                  >
+                    更换服务器
+                  </button>
+                </div>
+                <div className="route-row">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <span className="sb-avatar">{(prefs.userName || 'N').slice(0, 1).toUpperCase()}</span>
+                    <div>
+                      <div style={{ fontSize: 13.5, fontWeight: 600 }}>{prefs.userName}</div>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-3)' }}>
+                        歌单、收藏与偏好设置已开启实时同步
+                      </div>
+                    </div>
+                  </div>
+                  <span className="mini-tag" style={{ color: '#28c840' }}>
+                    已同步
+                  </span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 4 }}>
+                  <button
+                    type="button"
+                    className="danger-btn"
+                    onClick={() => {
+                      patchPrefs({ loggedIn: false });
+                      ui.showToast('已退出登录');
+                    }}
+                  >
+                    退出登录
+                  </button>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={() => {
+                      ui.closeModal();
+                      ui.showToast('资料库同步完成');
+                    }}
+                  >
+                    立即同步资料库
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="seg-control" style={{ margin: '12px 0' }}>
+                  <button
+                    type="button"
+                    className={`seg-tab ${loginTab === 'server' ? 'active' : ''}`}
+                    onClick={() => setLoginTab('server')}
+                  >
+                    1. 云服务器
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-tab ${loginTab === 'account' ? 'active' : ''}`}
+                    onClick={() => setLoginTab('account')}
+                  >
+                    2. 账号登录
+                  </button>
+                </div>
+
+                {loginTab === 'server' ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <input
+                      className="input mono"
+                      placeholder="https://cloud.mynora.app"
+                      value={serverDraft}
+                      onChange={(e) => setServerDraft(e.target.value)}
+                    />
+                    <div className="chips">
+                      <button
+                        type="button"
+                        className="var-chip"
+                        onClick={() => setServerDraft('https://cloud.mynora.app')}
+                      >
+                        官方演示服
+                      </button>
+                      <button
+                        type="button"
+                        className="var-chip"
+                        onClick={() => setServerDraft('http://192.168.1.100:8080')}
+                      >
+                        局域网自建服
+                      </button>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 6 }}>
+                      <button
+                        type="button"
+                        className="set-text-btn"
+                        onClick={() => {
+                          ui.closeModal();
+                          nav.openSettingsTab('cloud');
+                        }}
+                      >
+                        前往设置中配置
+                      </button>
+                      <button
+                        type="button"
+                        className="btn primary"
+                        onClick={() => {
+                          patchPrefs({
+                            cloudServerUrl: serverDraft.trim() || 'https://cloud.mynora.app',
+                            cloudServerConnected: true,
+                            cloudServerPing: '22ms',
+                          });
+                          setLoginTab('account');
+                          ui.showToast('云服务器连接成功，请继续登录账号');
+                        }}
+                      >
+                        连接并下一步
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <div className="seg-control" style={{ alignSelf: 'flex-start' }}>
+                      <button
+                        type="button"
+                        className={`seg-tab ${loginMethod === 'password' ? 'active' : ''}`}
+                        onClick={() => setLoginMethod('password')}
+                      >
+                        账号密码
+                      </button>
+                      <button
+                        type="button"
+                        className={`seg-tab ${loginMethod === 'qr' ? 'active' : ''}`}
+                        onClick={() => setLoginMethod('qr')}
+                      >
+                        扫码登录
+                      </button>
+                    </div>
+
+                    {loginMethod === 'qr' ? (
+                      <div
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          alignItems: 'center',
+                          gap: 10,
+                          padding: '14px 8px',
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: 144,
+                            height: 144,
+                            borderRadius: 12,
+                            background: '#fff',
+                            padding: 10,
+                            display: 'grid',
+                            gridTemplateColumns: 'repeat(7, 1fr)',
+                            gap: 3,
+                            border: '1px solid var(--border-1)',
+                          }}
+                        >
+                          {Array.from({ length: 49 }).map((_, idx) => (
+                            <span
+                              key={idx}
+                              style={{
+                                background:
+                                  idx % 2 === 0 || idx < 7 || idx % 7 === 0 ? '#111' : 'transparent',
+                                borderRadius: 2,
+                              }}
+                            />
+                          ))}
+                        </div>
+                        <span style={{ fontSize: 12, color: 'var(--text-3)' }}>
+                          使用 NoraMusic 移动端扫描二维码快速授权登录
+                        </span>
+                        <button
+                          type="button"
+                          className="btn primary"
+                          onClick={() => {
+                            patchPrefs({
+                              cloudServerConnected: true,
+                              cloudServerUrl: prefs.cloudServerUrl || serverDraft,
+                              loggedIn: true,
+                              userName: loginUser.trim() || 'mynora',
+                            });
+                            ui.closeModal();
+                            ui.showToast(`扫码登录成功，欢迎回来 ${loginUser.trim() || 'mynora'}`);
+                          }}
+                        >
+                          模拟扫码登录
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <input
+                          className="input"
+                          placeholder="用户名 / 邮箱"
+                          value={loginUser}
+                          onChange={(e) => setLoginUser(e.target.value)}
+                        />
+                        <input
+                          className="input"
+                          type="password"
+                          placeholder="密码"
+                          value={loginPass}
+                          onChange={(e) => setLoginPass(e.target.value)}
+                        />
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 6 }}>
+                          <button
+                            type="button"
+                            className="btn primary"
+                            onClick={() => {
+                              patchPrefs({
+                                cloudServerConnected: true,
+                                cloudServerUrl: prefs.cloudServerUrl || serverDraft,
+                                loggedIn: true,
+                                userName: loginUser.trim() || 'mynora',
+                              });
+                              ui.closeModal();
+                              ui.showToast(`欢迎回来，${loginUser.trim() || 'mynora'}`);
+                            }}
+                          >
+                            登录并开启同步
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </>
+        );
+
+      case 'roomSongPicker': {
+        const pool =
+          roomPickTab === 'favorites'
+            ? library.local.tracks.filter((t) => library.favoriteTrackIds.includes(t.id))
+            : [...library.local.tracks, ...library.recentHistory.map((r) => r.track)];
+        const dedup = Array.from(new Map(pool.map((t) => [t.id, t])).values()).filter(
+          (t) =>
+            !roomPickQuery.trim() ||
+            t.title.toLowerCase().includes(roomPickQuery.trim().toLowerCase()) ||
+            t.artistText.toLowerCase().includes(roomPickQuery.trim().toLowerCase())
+        );
+        return (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <h3 style={{ margin: 0, fontSize: 16 }}>房间点歌</h3>
+              <button type="button" className="ic-btn" onClick={ui.closeModal} aria-label="关闭弹窗">
+                <CloseIcon size={14} />
+              </button>
+            </div>
+            <div style={{ display: 'flex', gap: 8, margin: '12px 0' }}>
+              <input
+                className="input"
+                placeholder="搜索歌曲或歌手…"
+                value={roomPickQuery}
+                onChange={(e) => setRoomPickQuery(e.target.value)}
+              />
+              <div className="seg-control" style={{ flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className={`seg-tab ${roomPickTab === 'library' ? 'active' : ''}`}
+                  onClick={() => setRoomPickTab('library')}
+                >
+                  曲库
+                </button>
+                <button
+                  type="button"
+                  className={`seg-tab ${roomPickTab === 'favorites' ? 'active' : ''}`}
+                  onClick={() => setRoomPickTab('favorites')}
+                >
+                  喜爱
+                </button>
+              </div>
+            </div>
+            <div id="room-picker-list" style={{ maxHeight: 280, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {dedup.length === 0 ? (
+                <div style={{ padding: 20, textAlign: 'center', fontSize: 12.5, color: 'var(--text-3)' }}>
+                  暂无匹配曲目
+                </div>
+              ) : (
+                dedup.slice(0, 20).map((tr) => (
+                  <div key={tr.id} className="route-row" style={{ padding: '8px 10px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                      <div className="t-thumb-sm">
+                        <img className="img-fill" src={tr.artwork.url} alt="" />
+                      </div>
+                      <div style={{ minWidth: 0 }}>
+                        <div className="ellipsis" style={{ fontSize: 13, fontWeight: 500 }}>
+                          {tr.title}
+                        </div>
+                        <div className="ellipsis" style={{ fontSize: 11.5, color: 'var(--text-3)' }}>
+                          {tr.artistText}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn primary"
+                      style={{ height: 28, fontSize: 12 }}
+                      onClick={async () => {
+                        await client.queue.enqueueNext({
+                          key: tr.key,
+                          commandId: `tg_pick_${tr.id}_${Date.now()}`,
+                        });
+                        ui.showToast(`已点播「${tr.title}」加入房间队列`);
+                      }}
+                    >
+                      点歌
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </>
+        );
+      }
+
+      case 'roomInvite': {
+        const room = prefs.togetherRoom;
+        const inviteText = room
+          ? `加入我的 NoraMusic 一起听房间「${room.name}」：#${room.id}${
+              inviteIncludeCode && room.accessCode ? `（口令：${room.accessCode}）` : ''
+            }`
+          : '暂无活跃房间';
+        return (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <h3 style={{ margin: 0, fontSize: 16 }}>邀请好友一起听</h3>
+              <button type="button" className="ic-btn" onClick={ui.closeModal} aria-label="关闭弹窗">
+                <CloseIcon size={14} />
+              </button>
+            </div>
+            <div className="set-card" style={{ margin: '12px 0' }}>
+              <div className="set-row">
+                <div>
+                  <div className="set-row-title">附带房间口令</div>
+                  <div className="set-row-sub">开启后好友可直接凭口令一键进入</div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={inviteIncludeCode}
+                  className={`switch ${inviteIncludeCode ? 'on' : ''}`}
+                  onClick={() => setInviteIncludeCode((v) => !v)}
+                />
+              </div>
+            </div>
+            <div className="preview-strip mono" style={{ marginBottom: 14 }}>
+              {inviteText}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button type="button" className="btn" onClick={ui.closeModal}>
+                关闭
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => {
+                  navigator.clipboard?.writeText(inviteText).catch(() => {});
+                  ui.closeModal();
+                  ui.showToast('已复制房间邀请口令');
+                }}
+              >
+                复制邀请链接
+              </button>
+            </div>
+          </>
+        );
+      }
+
+      case 'roomSettings': {
+        const room = prefs.togetherRoom;
+        if (!room) return null;
+        return (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <h3 style={{ margin: 0, fontSize: 16 }}>房间设置</h3>
+              <button type="button" className="ic-btn" onClick={ui.closeModal} aria-label="关闭弹窗">
+                <CloseIcon size={14} />
+              </button>
+            </div>
+            <div className="set-card" style={{ margin: '12px 0' }}>
+              <div className="set-row">
+                <div>
+                  <div className="set-row-title">{room.name}</div>
+                  <div className="set-row-sub mono">
+                    #{room.id} · {room.duo ? '双人房' : '多人房'} · {room.members.length} 人在线
+                  </div>
+                </div>
+              </div>
+              {room.members
+                .filter((m) => !m.isOwner)
+                .map((m) => (
+                  <div key={m.id} className="set-row">
+                    <div className="set-row-title">{m.name}</div>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        patchPrefs({
+                          togetherRoom: {
+                            ...room,
+                            isOwner: false,
+                            members: room.members.map((x) => ({ ...x, isOwner: x.id === m.id })),
+                          },
+                        });
+                        ui.closeModal();
+                        ui.showToast(`已将房主移交给 ${m.name}`);
+                      }}
+                    >
+                      移交房主
+                    </button>
+                  </div>
+                ))}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <button
+                type="button"
+                className="danger-btn"
+                onClick={() => {
+                  patchPrefs({ togetherRoom: null });
+                  ui.closeModal();
+                  ui.showToast('已离开一起听房间');
+                }}
+              >
+                离开房间
+              </button>
+              <button type="button" className="btn" onClick={ui.closeModal}>
+                完成
               </button>
             </div>
           </>

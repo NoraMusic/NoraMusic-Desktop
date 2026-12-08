@@ -1,10 +1,10 @@
 import type {
   AppCapabilities,
-  BootstrapSnapshot,
   DesktopSettings,
   ShortcutBinding,
   WindowRole,
 } from '../../shared';
+import type { HostBootstrapSnapshot } from '../contracts/plugin';
 
 export const DEFAULT_CAPABILITIES: AppCapabilities = {
   downloads: false,
@@ -16,7 +16,7 @@ export const DEFAULT_CAPABILITIES: AppCapabilities = {
   dlna: false,
   customBg: false,
   networkProxy: false,
-  ceruSourceProtocol: false,
+  ceruSourceProtocol: true,
 };
 
 export const DEFAULT_SHORTCUTS: ShortcutBinding[] = [
@@ -65,7 +65,7 @@ export const DEFAULT_SETTINGS: DesktopSettings = {
   hdMediaCover: true,
 };
 
-export function createEmptyBootstrapSnapshot(role: WindowRole = 'main'): BootstrapSnapshot {
+export function createEmptyBootstrapSnapshot(role: WindowRole = 'main'): HostBootstrapSnapshot {
   return {
     role,
     capabilities: { ...DEFAULT_CAPABILITIES },
@@ -117,7 +117,7 @@ export function createEmptyBootstrapSnapshot(role: WindowRole = 'main'): Bootstr
       sourceEpoch: 0,
       protocolMatrix: {
         lxV2: 'supported',
-        ceruV3: 'planned',
+        ceruV3: 'resolveOnly',
       },
     },
     settings: {

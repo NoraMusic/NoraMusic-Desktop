@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { randomInt } from 'node:crypto';
-import type { PlaybackPositionEvent, PlayerSnapshot, PlayMode, Quality, QueueItem, QueueSnapshot, TrackKey, TrackSummary } from '../../shared';
+import type {
+  PlaybackPositionEvent, PlayerSnapshot, PlaylistDetail, PlayMode, Quality, QueueItem, QueueSnapshot, TrackKey, TrackSummary,
+} from '../../shared';
 import type { AudioCommand, AudioEvent } from '../contracts/audio';
 import type { LibraryService } from '../library/libraryService';
 import type { DesktopStorage } from '../library/storage';
@@ -13,6 +15,12 @@ export type ResolveRemote = (
   signal: AbortSignal,
   refresh?: boolean,
 ) => Promise<{ media: RemoteMedia; quality: Quality }>;
+
+export interface SourceChange {
+  selectionChanged: boolean;
+  revokedSourceId?: string;
+  unavailable?: boolean;
+}
 
 interface SavedPlayback {
   current: QueueItem | null;
@@ -43,6 +51,7 @@ export class PlaybackCoordinator {
   private generation = 0;
   private positionSeq = 0;
   private pending?: AbortController;
+  private pendingPlaylist?: AbortController;
   private mediaUrl?: string;
   private sourceId?: string;
   private wantsPlay = false;
@@ -87,6 +96,7 @@ export class PlaybackCoordinator {
 
   playTrack(key: TrackKey, keepQueue: boolean): Promise<PlayerSnapshot> {
     const track = this.requireTrack(key);
+    this.cancelPlaylist();
     const index = keepQueue ? -1 : this.upcoming.findIndex((item) => item.track.id === track.id);
     const item = index === -1 ? this.item(track) : this.upcoming.splice(index, 1)[0];
     this.pushBack();
@@ -96,6 +106,7 @@ export class PlaybackCoordinator {
   playList(keys: TrackKey[], start: number, shuffle: boolean): Promise<PlayerSnapshot> {
     if (!keys.length || start >= keys.length) throw new HostError('UNKNOWN', '没有可播放的曲目。');
     const items = keys.map((key) => this.item(this.requireTrack(key)));
+    this.cancelPlaylist();
     const run = (shuffle ? shuffled(items) : items.slice(start)).slice(0, 2000);
     this.pushBack();
     const first = run.shift()!;
@@ -104,23 +115,37 @@ export class PlaybackCoordinator {
     return this.select(first);
   }
 
+  async playPlaylist(load: (signal: AbortSignal) => Promise<PlaylistDetail>, shuffle: boolean): Promise<PlayerSnapshot> {
+    this.cancelPlaylist();
+    const request = new AbortController();
+    this.pendingPlaylist = request;
+    let detail: PlaylistDetail;
+    try {
+      detail = await load(request.signal);
+      request.signal.throwIfAborted();
+    } finally {
+      if (this.pendingPlaylist === request) this.pendingPlaylist = undefined;
+    }
+    return this.playList(detail.tracks.slice(0, 2000).map(({ key }) => key), 0, shuffle);
+  }
+
   next(): Promise<PlayerSnapshot> {
-    const next = this.upcoming.shift();
-    if (!next) return Promise.resolve(this.player);
-    this.pushBack();
-    return this.select(next);
+    this.cancelPlaylist();
+    return this.advance();
   }
 
   previous(): Promise<PlayerSnapshot> {
+    this.cancelPlaylist();
     const previous = this.back.pop();
     if (!previous) {
-      return Promise.resolve(this.player.playId && this.player.seekable ? this.seek(this.player.playId, 0) : this.player);
+      return Promise.resolve(this.player.playId && this.canSeek() ? this.seek(this.player.playId, 0) : this.player);
     }
     if (this.current) this.upcoming.unshift(this.current);
     return this.select(previous);
   }
 
   pause(): PlayerSnapshot {
+    this.cancelPlaylist();
     this.wantsPlay = false;
     if (this.mediaUrl) this.send({ type: 'pause', generation: this.generation });
     if (['playing', 'buffering', 'loading', 'resolving'].includes(this.player.status)) this.patch({ status: 'paused' });
@@ -129,12 +154,16 @@ export class PlaybackCoordinator {
   }
 
   async resume(): Promise<PlayerSnapshot> {
+    this.cancelPlaylist();
     if (!this.current) return this.next();
     this.wantsPlay = true;
     if (this.pending) return this.player;
     if (!this.mediaUrl || this.player.status === 'error') return this.retryCurrent();
     if (this.loaded) {
-      if (this.player.status === 'ended') this.seek(this.player.playId!, 0);
+      if (this.player.status === 'ended') {
+        if (!this.canSeek()) return this.retryCurrent();
+        this.seek(this.player.playId!, 0);
+      }
       this.send({ type: 'play', generation: this.generation });
     }
     return this.player;
@@ -146,7 +175,7 @@ export class PlaybackCoordinator {
 
   seek(playId: string, positionMs: number): PlayerSnapshot {
     if (playId !== this.player.playId) throw new HostError('STALE_REVISION', '当前歌曲已切换。', true);
-    if (!this.mediaUrl || !this.player.seekable) throw new HostError('MEDIA_UNSEEKABLE', '当前音频不支持拖动进度。', true);
+    if (!this.canSeek()) throw new HostError('MEDIA_UNSEEKABLE', '当前音频不支持拖动进度。', true);
     const target = Math.min(positionMs, this.player.durationMs ?? positionMs);
     this.send({ type: 'seek', generation: this.generation, positionMs: target });
     return this.player;
@@ -175,6 +204,7 @@ export class PlaybackCoordinator {
   }
 
   async retryCurrent(): Promise<PlayerSnapshot> {
+    this.cancelPlaylist();
     if (!this.current || !this.player.playId) return this.player;
     this.wantsPlay = true;
     this.retryUsed = false;
@@ -215,7 +245,7 @@ export class PlaybackCoordinator {
     if (event.type === 'ready') { this.sendVolume(); return; }
     if (event.type === 'action') {
       const pos = event.positionMs;
-      if (event.action === 'seek' && this.player.playId && this.player.seekable && Number.isSafeInteger(pos) && pos! >= 0) {
+      if (event.action === 'seek' && this.player.playId && this.canSeek() && Number.isSafeInteger(pos) && pos! >= 0) {
         this.seek(this.player.playId, pos!);
       } else if (event.action === 'pause') this.pause();
       else if (event.action === 'play') void this.resume().catch(() => {});
@@ -227,7 +257,8 @@ export class PlaybackCoordinator {
     if (!Number.isSafeInteger(event.positionMs) || event.positionMs < 0
       || (event.durationMs !== null && (!Number.isSafeInteger(event.durationMs) || event.durationMs < 0))
       || typeof event.seekable !== 'boolean') return;
-    const { positionMs, durationMs, seekable, playId } = event;
+    const { positionMs, durationMs, playId } = event;
+    const seekable = event.seekable && this.options.media.supportsSeeking(this.mediaUrl);
     const position = { positionMs, durationMs, seekable };
     const seekabilityChanged = seekable !== this.player.seekable;
     this.player = { ...this.player, ...position, unseekableReason: seekable ? undefined : '此音频当前不支持拖动进度' };
@@ -262,7 +293,7 @@ export class PlaybackCoordinator {
       case 'ended':
         if (this.player.mode === 'repeatOne' && this.current && this.wantsPlay) {
           void this.select(this.current).catch(() => {});
-        } else if (this.upcoming.length && this.wantsPlay) void this.next().catch(() => {});
+        } else if (this.upcoming.length && this.wantsPlay) void this.advance().catch(() => {});
         else {
           this.wantsPlay = false;
           this.patch({ status: 'ended' });
@@ -278,22 +309,22 @@ export class PlaybackCoordinator {
     }
   }
 
-  sourceChanged(revokedSourceId?: string): void {
-    if (revokedSourceId && this.sourceId === revokedSourceId) {
-      this.release();
-      this.wantsPlay = false;
-      this.patch({ status: 'paused', seekable: false });
-      this.persistSoon();
-    } else if (this.pending && this.current?.track.key.kind === 'remote') {
-      if (this.wantsPlay) void this.loadCurrent(this.player.positionMs).catch(() => {});
-      else {
-        this.release();
-        this.patch({ status: 'paused', seekable: false });
-      }
+  sourceChanged({ selectionChanged, revokedSourceId, unavailable }: SourceChange): void {
+    const revoked = revokedSourceId !== undefined && this.sourceId === revokedSourceId;
+    const pending = selectionChanged && this.pending && this.current?.track.key.kind === 'remote';
+    if (!revoked && !pending) return;
+    if (this.wantsPlay && selectionChanged && !unavailable) {
+      void this.loadCurrent(this.player.positionMs).catch(() => {});
+      return;
     }
+    this.release();
+    this.wantsPlay = false;
+    this.patch({ status: 'paused', seekable: false });
+    this.persistSoon();
   }
 
   interrupt(): void {
+    this.cancelPlaylist();
     if (!this.pending && !this.mediaUrl) return;
     this.release();
     this.wantsPlay = false;
@@ -302,8 +333,26 @@ export class PlaybackCoordinator {
   }
 
   async close(): Promise<void> {
+    this.cancelPlaylist();
     this.release();
     await this.save();
+  }
+
+  private advance(): Promise<PlayerSnapshot> {
+    const next = this.upcoming.shift();
+    if (!next) return Promise.resolve(this.player);
+    this.pushBack();
+    return this.select(next);
+  }
+
+  private cancelPlaylist(): void {
+    const pending = this.pendingPlaylist;
+    this.pendingPlaylist = undefined;
+    pending?.abort();
+  }
+
+  private canSeek(): boolean {
+    return !!this.mediaUrl && this.player.seekable && this.options.media.supportsSeeking(this.mediaUrl);
   }
 
   private async select(item: QueueItem): Promise<PlayerSnapshot> {

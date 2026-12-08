@@ -342,18 +342,7 @@ export const Sidebar: React.FC = () => {
             type="button"
             className={`sb-item ${isNavActive('together') ? 'active' : ''}`}
             id="nav-together"
-            onClick={() => {
-              if (capabilities.together) {
-                nav.go('together');
-              } else {
-                ui.openModal({
-                  kind: 'capabilityNotice',
-                  title: '一起听 · 后续联网阶段开放',
-                  description:
-                    '「一起听」实时房间同步与云端账号将复用 NoraMusic Go 服务，规划于第三轮联网扩展阶段接入。首版聚焦本地优先播放、曲库插件与 LX 音源闭环。',
-                });
-              }
-            }}
+            onClick={() => nav.go('together')}
             title="一起听"
           >
             <span className="sb-left">

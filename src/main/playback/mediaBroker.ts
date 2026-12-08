@@ -18,6 +18,7 @@ interface MediaLease {
   descriptor: MediaDescriptor;
   abort: AbortController;
   error?: HostError;
+  rangeUnsupported?: boolean;
 }
 
 export class MediaBroker {
@@ -49,6 +50,12 @@ export class MediaBroker {
     return token ? this.leases.get(token)?.error : undefined;
   }
 
+  supportsSeeking(url: string): boolean {
+    const token = mediaToken(url);
+    const lease = token ? this.leases.get(token) : undefined;
+    return !!lease && !lease.rangeUnsupported;
+  }
+
   async handle(request: Request): Promise<Response> {
     const token = mediaToken(request.url);
     const lease = token && this.leases.get(token);
@@ -74,6 +81,12 @@ export class MediaBroker {
       if (![200, 206, 416].includes(remote.status)) {
         await remote.body?.cancel().catch(() => {});
         throw new HostError('SOURCE_RESOLVE_FAILED', '上游音频暂时不可用。', true, 'chooseSource');
+      }
+      if (request.method === 'GET') {
+        if (remote.status === 206) lease.rangeUnsupported = false;
+        else if (remote.status === 200 && (rawRange || remote.headers.get('accept-ranges')?.trim().toLowerCase() === 'none')) {
+          lease.rangeUnsupported = true;
+        }
       }
       const headers = new Headers({ 'Cache-Control': 'no-store' });
       for (const key of ['accept-ranges', 'content-length', 'content-range', 'content-type']) {

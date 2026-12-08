@@ -90,7 +90,7 @@ export const PlayerDock: React.FC = () => {
     ui.showToast(!isFav ? `已添加到「喜爱的歌曲」` : `已取消喜爱`);
   };
 
-  const handleErrorAction = () => {
+  const handleErrorAction = async () => {
     const err = player.error;
     if (!err) return;
     if (err.action === 'chooseSource') {
@@ -98,16 +98,31 @@ export const PlayerDock: React.FC = () => {
     } else if (err.action === 'openPlugins') {
       nav.openSettingsTab('plugins', 'installed');
     } else if (err.action === 'pickLocalFile' && track && track.key.kind === 'local') {
-      ui.openModal({
-        kind: 'relocateLocalFile',
-        fileId: track.key.fileId,
-        trackTitle: track.title,
-        oldPath: track.localDisplayPath,
-      });
+      if (client.isElectron) {
+        const res = await client.library.relocateLocalFile({ fileId: track.key.fileId });
+        if (res.ok) ui.showToast(`已重新定位「${track.title}」`);
+        else if (res.error.code !== 'CANCELLED') ui.showToast(res.error.message);
+      } else {
+        ui.openModal({
+          kind: 'relocateLocalFile',
+          fileId: track.key.fileId,
+          trackTitle: track.title,
+          oldPath: track.localDisplayPath,
+        });
+      }
     } else {
       void client.player.retryCurrent();
     }
   };
+
+  const pendingStatusLabel =
+    player.status === 'resolving'
+      ? '解析音源中…'
+      : player.status === 'loading'
+        ? '加载音频中…'
+        : player.status === 'buffering'
+          ? '缓冲中…'
+          : null;
 
   const effectiveVol = player.muted ? 0 : player.volume;
 
@@ -244,7 +259,12 @@ export const PlayerDock: React.FC = () => {
                       {qualityDisplayLabel(player.quality || track.qualityBadge)}
                     </span>
                   )}
-                  {track && !position.seekable && (
+                  {pendingStatusLabel && (
+                    <span className="unseekable-tag" role="status">
+                      {pendingStatusLabel}
+                    </span>
+                  )}
+                  {track && !position.seekable && !pendingStatusLabel && (
                     <span
                       className="unseekable-tag"
                       title={player.unseekableReason || '当前流不支持拖动进度'}

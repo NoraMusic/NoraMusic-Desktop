@@ -1,4 +1,5 @@
-import type { DiscoverSection, PluginKind } from '../../shared';
+import type { DiscoverSection, Quality } from '../../shared';
+import type { HostPluginKind } from '../contracts/plugin';
 
 export interface NmpPermissionDeclaration {
   key: string;
@@ -15,6 +16,14 @@ export interface NmpProviderDeclaration {
   discoverSections?: DiscoverSection[];
 }
 
+export interface NmpSourceDeclaration {
+  protocol: 'lx' | 'ceru-v3';
+  platforms: Record<string, Quality[]>;
+  mediaPermission: string;
+  requestPermission?: string;
+  providerId?: string;
+}
+
 export interface NmpManifest {
   formatVersion: number;
   apiVersion: number;
@@ -24,11 +33,12 @@ export interface NmpManifest {
   description?: string;
   version: string;
   minAppVersion: string;
-  kind: PluginKind;
+  kind: HostPluginKind;
   entry: string;
   storageSchemaVersion: number;
   providers?: NmpProviderDeclaration[];
   permissions?: NmpPermissionDeclaration[];
+  source?: NmpSourceDeclaration;
 }
 
 export interface ManifestValidation {
@@ -49,8 +59,10 @@ const idPattern = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/;
 const versionPattern = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})(?:-(?:0|[1-9]\d*|[0-9]*[A-Za-z-][\w-]*)(?:\.(?:0|[1-9]\d*|[0-9]*[A-Za-z-][\w-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const safeRelativePath = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9._/-]+$/;
 const supportedMethods = new Set(['search', 'discover', 'getPlaylist']);
-const supportedKinds = new Set<PluginKind>(['catalog', 'lyrics', 'tool', 'sync']);
+const supportedKinds = new Set<HostPluginKind>(['catalog', 'lyrics', 'tool', 'sync', 'source']);
 const supportedPermissionNames = new Set(['net.https']);
+const sourceQualities = new Set<Quality>(['flac24bit', 'flac', '320k', '128k']);
+const lxPlatforms = new Set(['kw', 'kg', 'tx', 'wy', 'mg', 'qs']);
 
 export function validateNmpManifest(input: unknown): ManifestValidationResult {
   const errors: ManifestValidationError[] = [];
@@ -64,7 +76,7 @@ export function validateNmpManifest(input: unknown): ManifestValidationResult {
   const name = string(input.name);
   const version = string(input.version);
   const minAppVersion = string(input.minAppVersion);
-  const kind = string(input.kind) as PluginKind;
+  const kind = string(input.kind) as HostPluginKind;
   const entry = string(input.entry);
 
   if (formatVersion !== 1) errors.push({ path: 'formatVersion', message: 'must be 1' });
@@ -90,9 +102,13 @@ export function validateNmpManifest(input: unknown): ManifestValidationResult {
 
   const providers = parseProviders(input.providers, errors);
   const permissions = parsePermissions(input.permissions, errors);
+  const source = kind === 'source' ? parseSource(input.source, permissions, errors) : undefined;
   if (kind === 'catalog' && providers.length === 0) {
     errors.push({ path: 'providers', message: 'catalog plugins need at least one provider' });
   }
+  if (kind === 'source' && input.providers !== undefined) errors.push({ path: 'providers', message: 'source packages do not register catalogs' });
+  if (kind !== 'source' && input.source !== undefined) errors.push({ path: 'source', message: 'only source packages declare a resolver' });
+  if (kind === 'source' && storageSchemaVersion !== 0) errors.push({ path: 'storageSchemaVersion', message: 'these source protocols do not use package KV' });
   if (new Set(providers.map(({ key }) => key)).size !== providers.length) errors.push({ path: 'providers', message: 'duplicate provider key' });
   if (new Set(permissions.map(({ key }) => key)).size !== permissions.length) errors.push({ path: 'permissions', message: 'duplicate permission key' });
 
@@ -111,6 +127,7 @@ export function validateNmpManifest(input: unknown): ManifestValidationResult {
     storageSchemaVersion: storageSchemaVersion!,
     ...(providers.length ? { providers } : {}),
     ...(permissions.length ? { permissions } : {}),
+    ...(source && { source }),
   };
   return {
     ok: true,
@@ -118,6 +135,45 @@ export function validateNmpManifest(input: unknown): ManifestValidationResult {
       manifest,
       permissionFingerprint: fingerprintPermissions(permissions),
     },
+  };
+}
+
+function parseSource(
+  raw: unknown, permissions: NmpPermissionDeclaration[], errors: ManifestValidationError[],
+): NmpSourceDeclaration | undefined {
+  if (!isRecord(raw) || (raw.protocol !== 'lx' && raw.protocol !== 'ceru-v3') || !isRecord(raw.platforms)) {
+    errors.push({ path: 'source', message: 'expected lx or ceru-v3 resolver and a platform map' });
+    return;
+  }
+  const { protocol, mediaPermission, requestPermission, providerId } = raw;
+  const permissionsByKey = new Map(permissions.map((item) => [item.key, item]));
+  if (typeof mediaPermission !== 'string' || permissionsByKey.get(mediaPermission)?.required !== true) {
+    errors.push({ path: 'source.mediaPermission', message: 'must reference a required HTTPS permission' });
+  }
+  if (requestPermission !== undefined && (protocol !== 'lx' || typeof requestPermission !== 'string' || !permissionsByKey.has(requestPermission))) {
+    errors.push({ path: 'source.requestPermission', message: 'must reference a declared LX request permission' });
+  }
+  if (protocol === 'ceru-v3'
+    ? typeof providerId !== 'string' || providerId.length > 128 || !idPattern.test(providerId)
+    : providerId !== undefined) {
+    errors.push({ path: 'source.providerId', message: 'only ceru-v3 requires a provider ID' });
+  }
+  const entries = Object.entries(raw.platforms);
+  const platforms: Record<string, Quality[]> = Object.create(null);
+  if (entries.length < 1 || entries.length > 32) {
+    errors.push({ path: 'source.platforms', message: 'must declare between 1 and 32 platforms' });
+  }
+  for (const [platform, qualities] of entries) {
+    if (platform.length > 128 || !idPattern.test(platform) || (protocol === 'lx' && !lxPlatforms.has(platform))
+      || !Array.isArray(qualities) || !qualities.length || qualities.length > sourceQualities.size
+      || new Set(qualities).size !== qualities.length || qualities.some((quality) => !sourceQualities.has(quality))) {
+      errors.push({ path: `source.platforms.${platform}`, message: 'invalid platform or quality list' });
+    } else platforms[platform] = qualities;
+  }
+  return {
+    protocol, platforms, mediaPermission: string(mediaPermission),
+    ...(typeof requestPermission === 'string' && { requestPermission }),
+    ...(typeof providerId === 'string' && { providerId }),
   };
 }
 

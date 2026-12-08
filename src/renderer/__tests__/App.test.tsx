@@ -165,4 +165,36 @@ describe('NoraMusic Desktop Frontend (F01 / F02 / F03)', () => {
     render(<App client={client} role="lyric" />);
     expect(await screen.findByRole('region', { name: '桌面歌词' })).toBeInTheDocument();
   });
+
+  it('supports two-level Settings navigation with collapsible roadmap group and conflict indicator (F03)', async () => {
+    client = new MemoryDesktopClient({ persist: false });
+    const readRes = await client.settings.read();
+    if (readRes.ok) {
+      const withConflict = readRes.data.globalShortcuts.map((s, idx) =>
+        idx === 0 ? { ...s, conflict: true } : s
+      );
+      await client.settings.patch({ globalShortcuts: withConflict });
+    }
+    render(<App client={client} />);
+
+    await screen.findByRole('heading', { name: '为你精选' });
+    fireEvent.click(screen.getByRole('button', { name: /设置/ }));
+
+    // Primary groups visible, roadmap items collapsed by default
+    expect(await screen.findByText('外观与播放')).toBeInTheDocument();
+    expect(screen.getByText('曲库与扩展')).toBeInTheDocument();
+    expect(screen.getByText('效率与系统')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /网络与代理/ })).not.toBeInTheDocument();
+
+    // Expanding 更多扩展 reveals roadmap items
+    const moreToggle = screen.getByRole('button', { name: /更多扩展/ });
+    expect(moreToggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(moreToggle);
+    expect(moreToggle).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('button', { name: /网络与代理/ })).toBeInTheDocument();
+
+    // Navigating to 快捷键 shows 系统冲突 badge
+    fireEvent.click(screen.getByRole('button', { name: /快捷键/ }));
+    expect(await screen.findByText('系统冲突')).toBeInTheDocument();
+  });
 });
