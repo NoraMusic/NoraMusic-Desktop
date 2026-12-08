@@ -19,6 +19,7 @@ import { LibraryService } from './library/libraryService';
 import { SqliteStorage } from './library/storage';
 import { MediaBroker } from './playback/mediaBroker';
 import { PlaybackCoordinator } from './playback/playbackCoordinator';
+import { PlaybackLyrics } from './playback/playbackLyrics';
 import { createEmptyBootstrapSnapshot } from './runtime/defaultSnapshot';
 import { DesktopRuntime } from './runtime/desktopRuntime';
 import { SettingsService } from './settings/settingsService';
@@ -46,6 +47,7 @@ export class DesktopHost {
   private readonly sources: LxService;
   private readonly media = new MediaBroker();
   private readonly playback: PlaybackCoordinator;
+  private readonly lyrics: PlaybackLyrics;
   private readonly windows: WindowManager;
   private readonly roleWindows = new Map<WindowRole, BrowserWindow>();
   private readonly bounds = new Map<WindowRole, Rectangle>();
@@ -74,6 +76,7 @@ export class DesktopHost {
     this.library = new LibraryService(this.storage, join(dataDir, 'artwork'), (library) => this.runtime.updateSnapshot({ library }));
     this.artwork = new RemoteArtwork(this.network, join(dataDir, 'catalog-artwork-cache'));
     this.catalog = new CatalogService(this.library, (state) => this.runtime.publish('catalog.searchChanged', state), this.artwork);
+    this.lyrics = new PlaybackLyrics(this.library, this.catalog, (lyrics) => this.runtime.updateSnapshot({ lyrics }));
     this.windows = new WindowManager({
       createWindow: (role) => this.createWindow(role),
       onStateChanged: (state) => { this.runtime.updateWindow(state); this.updateTrayMenu(); },
@@ -88,7 +91,7 @@ export class DesktopHost {
       preferred: () => this.settings.snapshot().prefQuality,
       changed: (player, queue, trackChanged) => {
         const patch: Partial<BootstrapSnapshot> = { player, ...(queue && { queue }) };
-        if (trackChanged) patch.lyrics = this.library.lyrics(player.track?.key, player.playId, this.settings.snapshot().lyricOffsetMs);
+        if (trackChanged) patch.lyrics = this.lyrics.select(player.track, player.playId, this.settings.snapshot().lyricOffsetMs);
         this.runtime.updateSnapshot(patch);
         if (trackChanged) this.broadcast('library.changed', this.runtime.libraryForRole('mini'), 'mini');
       },
@@ -98,7 +101,10 @@ export class DesktopHost {
     this.plugins = new PluginService({
       root: join(dataDir, 'plugins'), storage: this.storage, version: app.getVersion(), transport,
       catalog: this.catalog, network: this.network, officialPublishers,
-      changed: (plugins) => this.runtime.updateSnapshot({ plugins, sources: this.sources.pluginsChanged() }),
+      changed: (plugins) => {
+        this.runtime.updateSnapshot({ plugins, sources: this.sources.pluginsChanged() });
+        this.lyrics.refresh();
+      },
       sourceInvalidated: (id, ready) => this.sources.pluginInvalidated(id, ready),
     });
     this.sources = new LxService({
@@ -174,6 +180,7 @@ export class DesktopHost {
     powerMonitor.removeListener('resume', this.onPowerChange);
     this.commands?.dispose();
     this.library.cancelScan();
+    this.lyrics.close();
     this.tray?.destroy();
     globalShortcut.unregisterAll();
     const windowEntries = [...this.roleWindows].flatMap(([role, win]) => win.isDestroyed() || win.isMaximized()
@@ -393,8 +400,7 @@ export class DesktopHost {
     if (settings.minimizeToTray) this.ensureTray();
     else if (this.tray) { this.tray.destroy(); this.tray = undefined; }
     settings.globalShortcuts = this.applyShortcuts(settings);
-    const { track, playId } = this.playback.snapshot();
-    this.runtime.updateSnapshot({ settings, lyrics: this.library.lyrics(track?.key, playId, settings.lyricOffsetMs) });
+    this.runtime.updateSnapshot({ settings, lyrics: this.lyrics.setOffset(settings.lyricOffsetMs) });
   }
 
   private applyShortcuts(settings: DesktopSettings): ShortcutBinding[] {

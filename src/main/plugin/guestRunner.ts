@@ -1,9 +1,11 @@
 import { constants, createCipheriv, createHash, publicEncrypt, randomBytes } from 'node:crypto';
+import { inflateSync } from 'node:zlib';
 import { getQuickJS, type QuickJSContext, type QuickJSHandle } from 'quickjs-emscripten';
 import { GUEST_BOOTSTRAP } from './guestBootstrap';
 import { MAX_WIRE, RUNNER_WIRE_VERSION, type GuestMode } from './runnerClient';
 
 const MiB = 1024 * 1024;
+const BINARY_LIMIT = 512 * 1024;
 
 type Post = (value: unknown) => void;
 interface Active {
@@ -63,7 +65,11 @@ export function startGuestRunner(post: Post): (message: unknown) => void {
       if (raw.length > 128 * 1024) throw Error('Crypto input exceeds size limit');
       return vm!.newString(cryptoOperation(operation, raw));
     });
-    api = native(vm.unwrapResult(vm.evalCode(GUEST_BOOTSTRAP, 'nora-bootstrap.js')), [postCall, cancel, crypto]);
+    const binary = vm.newFunction('binary', (method, value) => {
+      if (!active || guestMode !== 'nmp') throw Error('Binary utilities are unavailable');
+      return binaryOperation(vm!, vm!.getString(method), value);
+    });
+    api = native(vm.unwrapResult(vm.evalCode(GUEST_BOOTSTRAP, 'nora-bootstrap.js')), [postCall, cancel, crypto, binary]);
     call('configure', [vm.newString(String(message.source)), vm.newString(guestMode), vm.newString(String(message.info ?? '{}'))]).dispose();
   }
   async function run(message: Record<string, unknown>, phase: string, load = false) {
@@ -120,6 +126,32 @@ export function startGuestRunner(post: Post): (message: unknown) => void {
       void run(message, String(message.phase));
     }
   };
+}
+
+function binaryOperation(vm: QuickJSContext, method: string, value: QuickJSHandle): QuickJSHandle {
+  if (method === 'base64') {
+    const input = vm.getString(value);
+    if (input.length > Math.ceil(BINARY_LIMIT / 3) * 4) throw Error('Base64 input exceeds size limit');
+    const encoded = input.replace(/\s/g, '');
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(encoded) || encoded.length % 4 === 1) throw Error('Invalid Base64');
+    const bytes = Buffer.from(encoded, 'base64');
+    if (bytes.length > BINARY_LIMIT) throw Error('Binary input exceeds size limit');
+    return vm.newArrayBuffer(Uint8Array.from(bytes).buffer);
+  }
+  const input = vm.getArrayBuffer(value);
+  try {
+    const { buffer, byteOffset, byteLength } = input.value;
+    if (byteLength > BINARY_LIMIT) throw Error('Binary input exceeds size limit');
+    const bytes = Buffer.from(buffer, byteOffset, byteLength);
+    if (method === 'utf8') return vm.newString(bytes.toString('utf8'));
+    if (method === 'zlib') {
+      const decoded = inflateSync(bytes, { maxOutputLength: BINARY_LIMIT });
+      return vm.newArrayBuffer(Uint8Array.from(decoded).buffer);
+    }
+    throw Error('Unsupported binary operation');
+  } finally {
+    input.dispose();
+  }
 }
 
 function cryptoOperation(method: string, raw: string): string {

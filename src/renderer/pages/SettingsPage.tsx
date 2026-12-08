@@ -1518,9 +1518,15 @@ export const SettingsPage: React.FC = () => {
                 <button
                   type="button"
                   className="set-text-btn"
+                  disabled={!pluginsSnap.repos.some((repo) => repo.enabled)}
                   onClick={async () => {
-                    await client.plugins.syncRepo({});
-                    ui.showToast('全部商店源索引已刷新');
+                    const result = await client.plugins.syncRepo({});
+                    if (!result.ok) {
+                      ui.showToast(result.error.message);
+                      return;
+                    }
+                    const failures = result.data.repos.filter((repo) => repo.enabled && repo.lastError).length;
+                    ui.showToast(failures ? `${failures} 个商店源同步失败，请查看列表中的原因` : '全部可用商店源已同步');
                   }}
                 >
                   全部同步
@@ -1560,7 +1566,7 @@ export const SettingsPage: React.FC = () => {
                         </div>
                         {r.lastError && (
                           <div style={{ fontSize: 11.5, color: 'var(--accent-text)', marginTop: 4 }}>
-                            同步失败：{r.lastError}（当前展示上次有效缓存）
+                            {r.lastError}
                           </div>
                         )}
                       </div>
@@ -1569,9 +1575,15 @@ export const SettingsPage: React.FC = () => {
                       <button
                         type="button"
                         className="btn"
+                        disabled={!r.enabled}
                         onClick={async () => {
-                          await client.plugins.syncRepo({ repoId: r.id });
-                          ui.showToast(`已同步「${r.name}」`);
+                          const result = await client.plugins.syncRepo({ repoId: r.id });
+                          if (!result.ok) {
+                            ui.showToast(result.error.message);
+                            return;
+                          }
+                          const repo = result.data.repos.find(({ id }) => id === r.id);
+                          ui.showToast(repo?.lastError ?? `已同步「${r.name}」`);
                         }}
                       >
                         同步

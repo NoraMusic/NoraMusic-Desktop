@@ -16,7 +16,7 @@ export interface NmpProviderDeclaration {
   discoverSections?: DiscoverSection[];
 }
 
-export type CatalogMethod = 'search' | 'home' | 'discover' | 'getPlaylist';
+export type CatalogMethod = 'search' | 'home' | 'discover' | 'getPlaylist' | 'getLyrics';
 
 export const LUOXUE_SOURCE_ID = 'com.noramusic.source.luoxue';
 
@@ -65,7 +65,7 @@ export type ManifestValidationResult =
 const idPattern = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/;
 const versionPattern = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})(?:-(?:0|[1-9]\d*|[0-9]*[A-Za-z-][\w-]*)(?:\.(?:0|[1-9]\d*|[0-9]*[A-Za-z-][\w-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const safeRelativePath = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9._/-]+$/;
-const supportedMethods = new Set<string>(['search', 'home', 'discover', 'getPlaylist']);
+const supportedMethods = new Set<string>(['search', 'home', 'discover', 'getPlaylist', 'getLyrics']);
 const supportedKinds = new Set<HostPluginKind>(['catalog', 'lyrics', 'tool', 'sync', 'source']);
 const supportedPermissionNames = new Set(['net.https']);
 const sourceQualities = new Set<Quality>(['flac24bit', 'flac', '320k', '128k']);

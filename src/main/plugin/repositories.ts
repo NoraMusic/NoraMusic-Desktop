@@ -27,10 +27,14 @@ interface Repository {
   dto: PluginRepoDTO;
   entries: RegistryEntry[];
   etag?: string;
+  // The ETag only applies to the endpoint that supplied the cached index.
+  indexUrl?: string;
 }
 
 export const OFFICIAL_REPO_ID = 'noramusic-official';
-export const OFFICIAL_REPO_URL = 'https://raw.githubusercontent.com/NoraMusic/NoraMusic-Plugins/main/registry.json';
+const OFFICIAL_RAW_BASE = 'https://raw.githubusercontent.com/NoraMusic/NoraMusic-Plugins/';
+const OFFICIAL_CONTENTS_BASE = 'https://api.github.com/repos/NoraMusic/NoraMusic-Plugins/contents/';
+export const OFFICIAL_REPO_URL = `${OFFICIAL_RAW_BASE}main/registry.json`;
 const PREVIOUS_OFFICIAL_REPO_URL = 'https://raw.githubusercontent.com/mynora-dot/NoraMusic-Plugins/main/registry.json';
 
 export class Repositories {
@@ -57,7 +61,11 @@ export class Repositories {
         this.repos.set(dto.id, { ...repo, dto });
       } else if (dto.url === PREVIOUS_OFFICIAL_REPO_URL) {
         // Retain verified entries and fetch the new URL without the old ETag.
-        await this.save({ dto: { ...dto, url: OFFICIAL_REPO_URL, lastSync: '尚未同步' }, entries: repo.entries });
+        await this.save({
+          dto: { ...dto, url: OFFICIAL_REPO_URL, lastSync: '尚未同步' },
+          entries: repo.entries,
+          indexUrl: hasCachedIndex(repo) ? dto.url : undefined,
+        });
       }
     }
     if (!this.repos.has(OFFICIAL_REPO_ID)) {
@@ -139,49 +147,78 @@ export class Repositories {
       this.shutdown?.throwIfAborted();
       if (!repo) throw new HostError('UNKNOWN', '商店源不存在。');
       if (repo.dto.official && !this.officialKeys.size) continue;
+      let next: Repository;
       try {
-        const response = await this.network.request({
-          url: repo.dto.url, signal: this.deadline(8_000),
-          authorize: (origin) => {
-            if (repo.dto.official && origin !== new URL(OFFICIAL_REPO_URL).origin) {
-              throw new HostError('PLUGIN_SIGNATURE_INVALID', '官方索引不能重定向到其他域。');
-            }
-          },
-          headers: repo.etag ? { 'if-none-match': repo.etag } : {},
-        });
-        if (response.status === 304) {
-          if (!repo.etag) throw new Error('Missing cached index');
-          await this.save({ ...repo, dto: { ...repo.dto, lastSync: new Date().toISOString(), lastError: null } });
-          continue;
+        const cached = repo.etag && hasCachedIndex(repo) ? { url: repo.indexUrl ?? repo.dto.url, etag: repo.etag } : undefined;
+        const file = await this.readStoreFile(repo.dto.url, repo.dto.official, 'index', cached);
+        const dto = { ...repo.dto, lastSync: new Date().toISOString(), lastError: null };
+        if (file.body === null) {
+          next = { ...repo, dto };
+        } else {
+          const entries = readIndex(file.body, dto.id)
+            .filter((item) => !dto.official || this.isOfficial(item.repoId, item.keyId, item.publisherId));
+          dto.pluginCount = new Set(entries.map(({ id }) => id)).size;
+          next = { dto, entries, etag: file.etag, indexUrl: file.url };
         }
-        if (!response.ok) { await response.body?.cancel(); throw new Error('Bad index response'); }
-        const body = await boundedBody(response, 512 * 1024);
-        const entries = parseIndex(JSON.parse(body.toString('utf8')), repo.dto.id)
-          .filter((item) => !repo.dto.official || this.isOfficial(item.repoId, item.keyId, item.publisherId));
-        await this.save({
-          dto: { ...repo.dto, lastSync: new Date().toISOString(), lastError: null, pluginCount: new Set(entries.map(({ id }) => id)).size },
-          entries, etag: response.headers.get('etag')?.slice(0, 256) ?? undefined,
-        });
-      } catch {
+      } catch (error) {
         this.shutdown?.throwIfAborted();
-        await this.save({ ...repo, dto: { ...repo.dto, lastError: '索引刷新失败，已保留上次有效结果。' } });
+        const cache = hasCachedIndex(repo) ? '已保留上次有效结果。' : '暂无可用缓存。';
+        next = { ...repo, dto: { ...repo.dto, lastError: `${indexFailure(error)}${cache}` } };
       }
+      await this.save(next);
     }
   }
 
   async download(entry: RegistryEntry): Promise<Buffer> {
-    const publisher = (entry.repoId === OFFICIAL_REPO_ID ? this.officialKeys : this.keys).get(entry.keyId);
+    const official = entry.repoId === OFFICIAL_REPO_ID;
+    const publisher = (official ? this.officialKeys : this.keys).get(entry.keyId);
     if (publisher?.publisherId !== entry.publisherId) throw new HostError('PLUGIN_SIGNATURE_INVALID', '请先核对并配置发布者公钥。');
-    const response = await this.network.request({ url: entry.url, signal: this.deadline(20_000), authorize: () => {} });
-    if (!response.ok) {
-      await response.body?.cancel();
-      throw new HostError('PLUGIN_UPDATE_FAILED', '无法下载插件包。', true);
-    }
-    const bytes = await boundedBody(response, MAX_ARTIFACT);
-    if (bytes.length !== entry.sizeBytes || sha256(bytes) !== entry.sha256) {
+    const { body } = await this.readStoreFile(entry.url, official, 'package');
+    if (!body || body.length !== entry.sizeBytes || sha256(body) !== entry.sha256) {
       throw new HostError('PLUGIN_SIGNATURE_INVALID', '下载包的大小或 SHA-256 与商店记录不符。');
     }
-    return bytes;
+    return body;
+  }
+
+  private async readStoreFile(
+    url: string, official: boolean, kind: 'index' | 'package', cached?: { url: string; etag: string },
+  ): Promise<{ url: string; body: Buffer | null; etag?: string }> {
+    const index = kind === 'index';
+    const contents = official ? officialContentsUrl(url) : undefined;
+    const lastIndexUrl = this.repos.get(OFFICIAL_REPO_ID)?.indexUrl;
+    const preferContents = contents && lastIndexUrl?.startsWith(OFFICIAL_CONTENTS_BASE);
+    const primary = preferContents ? contents : url;
+    const fallback = preferContents ? url : contents;
+
+    const read = async (target: string) => {
+      const fromContents = target === contents;
+      const headers: Record<string, string> = fromContents
+        ? { accept: 'application/vnd.github.raw+json', 'user-agent': 'NoraMusic-Desktop' } : {};
+      const etag = cached?.url === target ? cached.etag : undefined;
+      if (etag) headers['if-none-match'] = etag;
+      const origin = new URL(target).origin;
+      const response = await this.network.request({
+        url: target, headers, signal: this.deadline(index ? 8_000 : 20_000),
+        authorize: (targetOrigin) => {
+          if ((fromContents || (index && official)) && targetOrigin !== origin) {
+            throw new HostError('PLUGIN_SIGNATURE_INVALID', '官方商店文件不能重定向到其他域。');
+          }
+        },
+      });
+      if (response.status === 304 && etag) return { url: target, body: null, etag };
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => {});
+        throw new HostError('PLUGIN_UPDATE_FAILED', `${index ? '无法读取商店索引' : '无法下载插件包'}（HTTP ${response.status}）。`, true);
+      }
+      const body = await boundedBody(response, index ? 512 * 1024 : MAX_ARTIFACT);
+      return { url: target, body, etag: response.headers.get('etag')?.slice(0, 256) };
+    };
+
+    try { return await read(primary); } catch (error) {
+      this.shutdown?.throwIfAborted();
+      if (!fallback) throw error;
+      return read(fallback);
+    }
   }
 
   private async save(value: Repository): Promise<void> {
@@ -192,6 +229,35 @@ export class Repositories {
   private deadline(ms: number): AbortSignal {
     const timeout = AbortSignal.timeout(ms);
     return this.shutdown ? AbortSignal.any([timeout, this.shutdown]) : timeout;
+  }
+}
+
+function officialContentsUrl(url: string): string | undefined {
+  if (!url.startsWith(OFFICIAL_RAW_BASE)) return undefined;
+  const match = /^([\w.-]+)\/((?:[\w.-]+\/)*[\w.-]+)$/.exec(url.slice(OFFICIAL_RAW_BASE.length));
+  if (match) return `${OFFICIAL_CONTENTS_BASE}${match[2]}?ref=${encodeURIComponent(match[1])}`;
+}
+
+function hasCachedIndex(repo: Repository): boolean {
+  return !!repo.indexUrl || Number.isFinite(Date.parse(repo.dto.lastSync)) || repo.entries.length > 0;
+}
+
+function indexFailure(error: unknown): string {
+  if (error instanceof HostError) return error.message;
+  if (error instanceof Error) {
+    if (error.name === 'TimeoutError' || error.name === 'AbortError') return '连接商店源超时。';
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === 'ECONNRESET') return '商店源连接被重置。';
+    if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return '无法解析商店源的域名。';
+  }
+  return '无法连接到商店源。';
+}
+
+function readIndex(body: Buffer, repoId: string): RegistryEntry[] {
+  try {
+    return parseIndex(JSON.parse(body.toString('utf8')), repoId);
+  } catch {
+    throw new HostError('UNKNOWN', '商店索引的格式或条目无效。');
   }
 }
 

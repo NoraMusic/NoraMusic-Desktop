@@ -26,7 +26,9 @@ interface HistoryRecord { playId: string; trackId: string; playedAtMs: number }
 export interface RemoteTrack {
   track: TrackSummary;
   lyricText?: string;
+  lyricHints?: Record<string, Record<string, string>>;
   sourceBinding?: Record<string, unknown>;
+  sourceBindingProviderId?: string;
 }
 
 export class LibraryService {
@@ -124,7 +126,11 @@ export class LibraryService {
         return {
           track: { ...item.track, qualities, providerIds: [...new Set([...providers, ...previousProviders])] },
           lyricText: item.lyricText ?? previous.lyricText,
+          lyricHints: item.lyricHints ? { ...previous.lyricHints, ...item.lyricHints } : previous.lyricHints,
           sourceBinding: item.sourceBinding ?? previous.sourceBinding,
+          sourceBindingProviderId: item.sourceBinding
+            ? item.sourceBindingProviderId ?? item.track.providerId
+            : previous.sourceBindingProviderId ?? previous.track.providerId,
         };
       });
       await this.storage.write(next.map((item) => ({ namespace: 'remote', id: item.track.id, value: item })));

@@ -3,7 +3,7 @@
  * functions are held by the trusted runner, and never installed on globalThis.
  */
 export const GUEST_BOOTSTRAP = String.raw`
-(function (post, cancel, crypto) {
+(function (post, cancel, crypto, binaryCall) {
   'use strict';
   const parse = JSON.parse.bind(JSON);
   const json = JSON.stringify.bind(JSON);
@@ -44,7 +44,7 @@ export const GUEST_BOOTSTRAP = String.raw`
         if (typeof key !== 'string' || !provider || typeof provider !== 'object' || providers.has(key) || providers.size >= 16)
           throw Error('Invalid provider registration');
         const methods = Object.create(null);
-        for (const method of ['search', 'home', 'discover', 'getPlaylist']) {
+        for (const method of ['search', 'home', 'discover', 'getPlaylist', 'getLyrics']) {
           if (typeof provider[method] === 'function') methods[method] = provider[method].bind(provider);
         }
         providers.set(key, methods);
@@ -52,6 +52,11 @@ export const GUEST_BOOTSTRAP = String.raw`
     }),
     net: Object.freeze({ request: (permissionKey, input) => rpc('net.request', { permissionKey, input }) }),
     crypto: Object.freeze({ md5 }),
+    binary: Object.freeze({
+      fromBase64: value => new Uint8Array(binaryCall('base64', String(value))),
+      toUtf8: value => binaryCall('utf8', bytesBuffer(value)),
+      inflateZlib: value => new Uint8Array(binaryCall('zlib', bytesBuffer(value)))
+    }),
     kv: Object.freeze({
       get: async key => (await rpc('kv.get', { key })).value,
       set: (key, value) => rpc('kv.set', { key, value }),
@@ -59,6 +64,11 @@ export const GUEST_BOOTSTRAP = String.raw`
     }),
     log: logger
   });
+
+  function bytesBuffer(value) {
+    if (!(value instanceof Uint8Array) || value.byteLength > 512 * 1024) throw Error('Invalid binary input');
+    return value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength);
+  }
 
   const buffer = Object.freeze({
     from(value, encoding = 'utf8') {

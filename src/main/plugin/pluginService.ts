@@ -658,19 +658,28 @@ export class PluginService {
     const stops = (manifest.providers ?? []).map((metadata) => {
       const call = async (method: CatalogMethod, input: object, signal: AbortSignal) => {
         let runner: GuestRunner | undefined;
+        const lyrics = method === 'getLyrics';
         try {
+          signal.throwIfAborted();
           if (live.state !== 'ready') throw new DOMException('Cancelled', 'AbortError');
-          runner = await this.ensureRunner(live);
+          if (lyrics) {
+            // Cancelling a guest call closes its runner. Keep playlist and search calls on their own runner.
+            runner = this.newRunner(live);
+            await this.handshake(live, runner, signal);
+          } else {
+            runner = await this.ensureRunner(live);
+          }
           return await runner.invoke(method, { providerKey: metadata.key, input }, 4500, signal);
         } catch (error) {
-          if (!signal.aborted && (!runner || !runner.alive) && live.state === 'ready') {
+          if (!lyrics && !signal.aborted && (!runner || !runner.alive) && live.state === 'ready') {
             live.lastError = errorResult(error);
             this.changed();
           }
           throw error;
         } finally {
+          if (lyrics) runner?.close();
           if (runner && !runner.alive) this.runners.delete(runner);
-          this.scheduleIdle(live);
+          if (!lyrics) this.scheduleIdle(live);
         }
       };
       const provider: CatalogProvider = {
@@ -684,6 +693,7 @@ export class PluginService {
         home: ({ signal, ...input }) => call('home', input, signal),
         discover: ({ signal, ...input }) => call('discover', input, signal),
         getPlaylist: ({ signal, ...input }) => call('getPlaylist', input, signal),
+        getLyrics: ({ signal, ...input }) => call('getLyrics', input, signal),
       };
       return this.options.catalog.register(provider);
     });
@@ -740,7 +750,7 @@ export class PluginService {
         const lx = method === 'lx.request';
         const source = live.artifact.manifest.source;
         const requestPermission = source?.mode === 'import' ? undefined : source?.requestPermission;
-        if (lx ? !requestPermission || phase !== 'lx.musicUrl' : !['search', 'home', 'discover', 'getPlaylist', 'ceru.resolve'].includes(phase)) {
+        if (lx ? !requestPermission || phase !== 'lx.musicUrl' : !['search', 'home', 'discover', 'getPlaylist', 'getLyrics', 'ceru.resolve'].includes(phase)) {
           throw requiredPermission(live.artifact.manifest.id);
         }
         if (networkRequests >= 2) throw new HostError('UNKNOWN', '插件的并发网络请求达到上限。', true);
@@ -960,6 +970,8 @@ export async function guestHttp(
   const url = httpsUrl(text(input.url, 4096));
   const method = typeof input.method === 'string' ? input.method.toUpperCase() : 'GET';
   if (method !== 'GET' && method !== 'POST') throw new HostError('UNKNOWN', '仅支持 GET 和 POST。');
+  const encoding = input.responseEncoding ?? 'utf8';
+  if (encoding !== 'utf8' && encoding !== 'base64') throw new HostError('UNKNOWN', '不支持的响应编码。');
   const headers = requestHeaders(input.headers, headerPolicy);
   let body = typeof input.body === 'string' ? input.body : undefined;
   if (input.body && typeof input.body === 'object') {
@@ -969,7 +981,7 @@ export async function guestHttp(
   if (body && Buffer.byteLength(body) > 128 * 1024) throw new HostError('UNKNOWN', '请求正文过大。');
   const response = await network.request({ method, url: url.href, headers, headerPolicy, body, authorize, signal });
   const bytes = await boundedBody(response, 512 * 1024);
-  return { status: response.status, headers: Object.fromEntries(response.headers), body: bytes.toString('utf8') };
+  return { status: response.status, headers: Object.fromEntries(response.headers), body: bytes.toString(encoding) };
 }
 
 export async function timer(value: unknown, signal: AbortSignal): Promise<void> {

@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { trackKeyToId } from '../../shared';
 import type {
   CatalogScope, CatalogSearchState, DesktopError, DiscoverPlaylistCategory, DiscoverSection, DiscoverSnapshot, HomePageDTO,
-  HomeRoute, PlaylistDetail, PlaylistSummary, ProviderSearchStatus, TrackSummary,
+  HomeRoute, LyricLine, PlaylistDetail, PlaylistSummary, ProviderSearchStatus, TrackSummary,
 } from '../../shared';
-import { HostError, errorResult, record, text } from '../runtime/hostError';
+import { HostError, errorResult, integer, record, text } from '../runtime/hostError';
 import { NO_ARTWORK, type LibraryService, type RemoteTrack } from '../library/libraryService';
 import { QUALITIES, readSourceBinding } from '../plugin/lxMetadata';
 import { homePageId, projectHome } from './homePage';
@@ -14,6 +14,13 @@ import type { RemoteArtwork } from './remoteArtwork';
 type PageInput = { cursor: string | null; limit: number; signal: AbortSignal };
 type DiscoverInput = PageInput & { section: DiscoverSection; categoryId?: string; includeCategories?: boolean };
 type Registration = CatalogProviderRegistration & { generation: number };
+type LyricsInput = Pick<TrackSummary, 'title' | 'artists' | 'album' | 'durationMs'> & {
+  platform: string;
+  trackId: string;
+  lyricHints?: Record<string, string>;
+  sourceBindings?: { lx: Record<string, unknown> };
+  signal: AbortSignal;
+};
 export interface CatalogProvider {
   registration: Registration;
   allowsArtworkOrigin?(origin: string): boolean;
@@ -21,6 +28,7 @@ export interface CatalogProvider {
   home?(input: PageInput & { pageId: string; selection?: string }): Promise<unknown>;
   discover(input: DiscoverInput): Promise<unknown>;
   getPlaylist(input: PageInput & { playlistId: string }): Promise<unknown>;
+  getLyrics?(input: LyricsInput): Promise<unknown>;
 }
 interface Provider {
   api: CatalogProvider;
@@ -50,12 +58,18 @@ const PAGE_SIZE = 30;
 const MAX_RESULTS = 2000;
 const CATEGORY_TTL = 10 * 60_000;
 const PAGE_TTL = 2 * 60_000;
+const LYRIC_TTL = 30 * 60_000;
+const LYRIC_CACHE_LIMIT = 64;
+const LYRIC_BYTE_LIMIT = 256 * 1024;
+const LYRIC_TIME_LIMIT = 24 * 3600_000;
 const DISCOVER_SECTIONS: DiscoverSection[] = ['recommend', 'ranks', 'playlists'];
 
 export class CatalogService {
   private readonly providers = new Map<string, Provider>();
+  private readonly lyricsCache = new Map<string, { provider: Provider; lines: LyricLine[]; expiresAt: number }>();
   private readonly limit = new WorkLimit(3);
   private generation = 0;
+  private lyricsGeneration = 0;
   private current?: { id: string; controller: AbortController };
   private session?: SearchSession;
 
@@ -64,6 +78,8 @@ export class CatalogService {
     private readonly changed: (state: CatalogSearchState) => void = () => {},
     private readonly remoteArtwork?: RemoteArtwork,
   ) {}
+
+  get lyricsRevision(): number { return this.lyricsGeneration; }
 
   register(api: CatalogProvider): () => void {
     const key = providerKey(api.registration);
@@ -82,12 +98,65 @@ export class CatalogService {
     };
     this.providers.set(key, entry);
     this.generation++;
+    const providesLyrics = api.registration.methods.includes('getLyrics') && api.getLyrics;
+    if (providesLyrics) this.lyricsGeneration++;
     return () => {
       if (this.providers.get(key) !== entry) return;
       this.providers.delete(key);
       this.generation++;
+      if (providesLyrics) {
+        this.lyricsGeneration++;
+        for (const [cacheKey, cached] of this.lyricsCache) {
+          if (cached.provider === entry) this.lyricsCache.delete(cacheKey);
+        }
+      }
       controller.abort();
     };
+  }
+
+  async getLyrics(track: TrackSummary, cancellation: AbortSignal): Promise<LyricLine[]> {
+    if (track.key.kind !== 'remote') return [];
+    const { platform, trackId } = track.key;
+    const { title, artists, album, durationMs } = track;
+    const saved = this.library.remoteTrack(track.key);
+    const primary = track.providerId ?? saved?.track.providerId;
+    const owners = new Set([primary, saved?.track.providerId, ...(track.providerIds ?? []), ...(saved?.track.providerIds ?? [])]);
+    owners.delete(undefined);
+    const providers = [...this.providers.values()]
+      .filter(({ api: { registration: reg, getLyrics } }) => getLyrics && reg.methods.includes('getLyrics')
+        && reg.platforms.includes(platform) && (!owners.size || owners.has(reg.pluginId)))
+      .sort((a, b) => Number(b.api.registration.pluginId === primary) - Number(a.api.registration.pluginId === primary));
+    const budget = AbortSignal.any([cancellation, AbortSignal.timeout(12_000)]);
+    for (const provider of providers) {
+      budget.throwIfAborted();
+      if (provider.signal.aborted) continue;
+      const reg = provider.api.registration;
+      const owner = providerKey(reg);
+      const key = JSON.stringify([owner, track.id]);
+      const cached = this.lyricsCache.get(key);
+      this.lyricsCache.delete(key);
+      if (cached && cached.expiresAt > Date.now()) {
+        this.lyricsCache.set(key, cached);
+        return cached.lines;
+      }
+      const signal = AbortSignal.any([budget, provider.signal]);
+      const lyricHints = saved?.lyricHints?.[owner];
+      const sourceBindings = saved?.sourceBinding && reg.pluginId === (saved.sourceBindingProviderId ?? saved.track.providerId)
+        ? { lx: saved.sourceBinding } : undefined;
+      try {
+        const result = await provider.api.getLyrics!({ platform, trackId, title, artists, album, durationMs,
+          lyricHints, sourceBindings, signal });
+        signal.throwIfAborted();
+        const lines = readLyricLines(result);
+        if (!lines.length) continue;
+        this.lyricsCache.set(key, { provider, lines, expiresAt: Date.now() + LYRIC_TTL });
+        if (this.lyricsCache.size > LYRIC_CACHE_LIMIT) this.lyricsCache.delete(this.lyricsCache.keys().next().value!);
+        return lines;
+      } catch {
+        budget.throwIfAborted();
+      }
+    }
+    return [];
   }
 
   async search(query: string, scope: CatalogScope, cursor: string | null, id: string, retryPluginId?: string): Promise<CatalogSearchState> {
@@ -480,7 +549,13 @@ function track(raw: unknown, provider: Provider): RemoteTrack {
     qualities: Array.isArray(row.qualities) ? QUALITIES.filter((quality) => (row.qualities as unknown[]).includes(quality)) : undefined,
   };
   const bindings = row.sourceBindings && typeof row.sourceBindings === 'object' ? row.sourceBindings as Record<string, unknown> : undefined;
-  return { track: item, lyricText: optional(row.lyricText, 256 * 1024), sourceBinding: readSourceBinding(platform, bindings?.lx ?? bindings) };
+  const hints = readLyricHints(row.lyricHints);
+  const sourceBinding = readSourceBinding(platform, bindings?.lx ?? bindings);
+  return {
+    track: item, lyricText: optional(row.lyricText, 256 * 1024),
+    ...(hints && { lyricHints: { [providerKey(reg)]: hints } }),
+    ...(sourceBinding && { sourceBinding, sourceBindingProviderId: reg.pluginId }),
+  };
 }
 
 function playlistSummary(row: Record<string, unknown>, provider: Provider): PlaylistSummary {
@@ -512,8 +587,31 @@ function mergeTracks(first: RemoteTrack, second: RemoteTrack): RemoteTrack {
       ...(second.track.genres?.length ? { genres: [...new Set([...(first.track.genres ?? []), ...second.track.genres])] } : {}),
     },
     lyricText: first.lyricText ?? second.lyricText,
+    lyricHints: second.lyricHints ? { ...first.lyricHints, ...second.lyricHints } : first.lyricHints,
     sourceBinding: first.sourceBinding ?? second.sourceBinding,
+    sourceBindingProviderId: first.sourceBinding ? first.sourceBindingProviderId : second.sourceBindingProviderId,
   };
+}
+function readLyricHints(value: unknown): Record<string, string> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+  const entries = Object.entries(value).slice(0, 12).filter(([key, hint]) =>
+    /^[a-zA-Z][\w.-]{0,63}$/.test(key) && typeof hint === 'string' && hint.length <= 2048 && !hint.includes('\0'));
+  return entries.length ? Object.fromEntries(entries) : undefined;
+}
+function readLyricLines(value: unknown): LyricLine[] {
+  if (value === null) return [];
+  if (!Array.isArray(value) || value.length > 2000) throw new HostError('UNKNOWN', '曲库返回了无效的歌词。');
+  let bytes = 0;
+  return value.map((line) => {
+    const row = record(line);
+    const startMs = integer(row.startMs, 0, LYRIC_TIME_LIMIT);
+    const endMs = row.endMs === undefined ? undefined : integer(row.endMs, startMs, LYRIC_TIME_LIMIT);
+    const content = text(row.text, 4096);
+    const translation = row.translation === undefined ? undefined : text(row.translation, 4096);
+    bytes += Buffer.byteLength(content) + Buffer.byteLength(translation ?? '');
+    if (bytes > LYRIC_BYTE_LIMIT) throw new HostError('UNKNOWN', '曲库返回的歌词过长。');
+    return { startMs, endMs, text: content, translation };
+  }).sort((a, b) => a.startMs - b.startMs);
 }
 function readCategories(value: unknown): DiscoverPlaylistCategory[] {
   if (!Array.isArray(value)) return [];

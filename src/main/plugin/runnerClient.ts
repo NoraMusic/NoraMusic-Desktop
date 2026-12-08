@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { HostError } from '../runtime/hostError';
+import type { CatalogMethod } from './manifest';
 
 export const MAX_WIRE = 1024 * 1024;
 export const RUNNER_WIRE_VERSION = 1;
 
 export type GuestMode = 'nmp' | 'lx' | 'ceru';
-export type GuestPhase = 'configure' | 'setup' | 'migrate' | 'search' | 'home' | 'discover' | 'getPlaylist' | 'lx.init' | 'lx.musicUrl' | 'ceru.resolve';
+export type GuestPhase = CatalogMethod | 'configure' | 'setup' | 'migrate' | 'lx.init' | 'lx.musicUrl' | 'ceru.resolve';
 export interface GuestTransport {
   post(message: unknown): void;
   onMessage(receive: (message: unknown) => void): void;

@@ -605,7 +605,7 @@ export const FullPlay: React.FC = () => {
         </div>
 
         <div ref={lyricsBoxRef} className="fp-lyrics" aria-label="同步歌词">
-          {player.error ? (
+          {player.error && (
             <div className="fp-lyric-empty" role="alert">
               <strong>播放受阻</strong>
               <div>{player.error.message}</div>
@@ -642,7 +642,8 @@ export const FullPlay: React.FC = () => {
                 )}
               </div>
             </div>
-          ) : lyrics.lines.length === 0 ? (
+          )}
+          {!player.error && lyrics.lines.length === 0 && (
             <div className="fp-lyric-empty">
               <strong>暂无时间轴歌词</strong>
               <div>当前曲目为纯音乐或尚未匹配到同目录 LRC / 内嵌标签 / 曲库歌词。</div>
@@ -650,7 +651,8 @@ export const FullPlay: React.FC = () => {
                 歌词来源优先级：手动关联 → 同名 LRC → 内嵌标签 → 曲库提供
               </span>
             </div>
-          ) : (
+          )}
+          {lyrics.lines.length > 0 && (
             <>
               <div className="fp-lyric-offset-bar">
                 <span className="mono">
