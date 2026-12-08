@@ -5,6 +5,8 @@ import type {
   DesktopSettings,
   DiscoverSection,
   DiscoverSnapshot,
+  HomePageDTO,
+  HomeRoute,
   LibrarySnapshot,
   LyricTimeline,
   MusicSourceDTO,
@@ -98,8 +100,9 @@ export interface DesktopClient {
       retryPluginId?: string;
     }): Promise<Result<CatalogSearchState>>;
     cancelSearch(input: { requestId: string }): Promise<Result<void>>;
-    getDiscover(input: { section: DiscoverSection; scope: CatalogScope }): Promise<Result<DiscoverSnapshot>>;
-    getPlaylist(input: { playlistId: string }): Promise<Result<PlaylistDetail>>;
+    getHome(input: HomeRoute & { cursor?: string | null }): Promise<Result<HomePageDTO>>;
+    getDiscover(input: { section: DiscoverSection; scope: CatalogScope; categoryId?: string }): Promise<Result<DiscoverSnapshot>>;
+    getPlaylist(input: { playlistId: string; cursor?: string | null }): Promise<Result<PlaylistDetail>>;
     getLyricsTimeline(input: { playId: string | null }): Promise<Result<LyricTimeline>>;
     setLyricOffset(input: { offsetMs: number }): Promise<Result<LyricTimeline>>;
   };

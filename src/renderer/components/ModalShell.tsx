@@ -31,6 +31,8 @@ export const ModalShell: React.FC = () => {
   const [srcUrl, setSrcUrl] = useState('');
   const [srcName, setSrcName] = useState('');
   const [srcFileName, setSrcFileName] = useState('lx-custom-source-v2.js');
+  const [srcBusy, setSrcBusy] = useState(false);
+  const [srcError, setSrcError] = useState('');
   const [folderName, setFolderName] = useState('本地 Hi-Res 专辑');
   const [relocatePath, setRelocatePath] = useState('');
   const [clearPluginData, setClearPluginData] = useState(false);
@@ -73,6 +75,7 @@ export const ModalShell: React.FC = () => {
       setSrcUrl('');
       setSrcName('');
       setSrcFileName('lx-custom-source-v2.js');
+      setSrcError('');
     }
     if (modal.kind === 'relocateLocalFile') {
       setRelocatePath(modal.oldPath ? `新目录/${modal.oldPath}` : '新目录/已恢复音频.flac');
@@ -486,7 +489,7 @@ export const ModalShell: React.FC = () => {
                       if (res.ok) {
                         ui.closeModal();
                         nav.openSettingsTab('plugins', 'installed');
-                        ui.showToast(`已安装「${pre.plugin!.name}」（默认停用，请手动启用并确认权限）`);
+                        ui.showToast(`已安装「${pre.plugin!.name}」，请在插件中心启用`);
                       } else {
                         ui.showToast(res.error.message);
                       }
@@ -501,7 +504,7 @@ export const ModalShell: React.FC = () => {
                 <div className="perm-box">
                   <div style={{ fontSize: 13, fontWeight: 600 }}>{pre.sourceDraft.name}</div>
                   <div style={{ fontSize: 12, color: 'var(--text-3)' }}>
-                    协议：LX 2.0.0 musicUrl · 支持平台：{pre.sourceDraft.platforms.join(' / ')}
+                    洛雪自定义音源 · 选用后检查支持的平台和音质
                   </div>
                   <div className="mono" style={{ fontSize: 11, color: 'var(--text-3)' }}>
                     摘要：{pre.sourceDraft.scriptDigest}
@@ -519,13 +522,13 @@ export const ModalShell: React.FC = () => {
                       if (res.ok) {
                         ui.closeModal();
                         nav.openSettingsTab('sources');
-                        ui.showToast(`已导入 LX 音源「${res.data.name}」，请确认域后激活`);
+                        ui.showToast(`已导入「${res.data.name}」，可在列表中选用`);
                       } else {
                         ui.showToast(res.error.message);
                       }
                     }}
                   >
-                    分流导入至音乐源
+                    导入洛雪音源
                   </button>
                 </div>
               </>
@@ -822,81 +825,91 @@ export const ModalShell: React.FC = () => {
 
       case 'importSource': {
         const submit = async () => {
-          if (srcMode === 'url') {
-            const res = await client.sources.importFromUrl({ url: srcUrl, name: srcName });
+          setSrcBusy(true);
+          setSrcError('');
+          try {
+            const res = srcMode === 'url'
+              ? await client.sources.importFromUrl({ url: srcUrl.trim(), name: srcName.trim() || undefined })
+              : await client.sources.importFromFile({ fileName: srcFileName });
             if (res.ok) {
               ui.closeModal();
-              ui.showToast(`已导入 LX 音源「${res.data.name}」，请确认域后激活`);
-            } else {
-              ui.showToast(res.error.message);
+              ui.showToast(res.data.pendingOrigins.length
+                ? `已导入「${res.data.name}」，有待确认的接口域名`
+                : `已导入「${res.data.name}」，可在列表中选用`);
+            } else if (res.error.code !== 'CANCELLED') {
+              setSrcError(res.error.message);
             }
-          } else {
-            const res = await client.sources.importFromFile({ fileName: srcFileName });
-            if (res.ok) {
-              ui.closeModal();
-              ui.showToast(`已导入本地 LX 音源「${res.data.name}」`);
-            } else {
-              ui.showToast(res.error.message);
-            }
+          } finally {
+            setSrcBusy(false);
           }
         };
+        const selectMode = (mode: 'url' | 'file') => {
+          setSrcMode(mode);
+          setSrcError('');
+        };
         return (
-          <>
+          <form onSubmit={(event) => {
+            event.preventDefault();
+            if (!srcBusy) void submit();
+          }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <h3 style={{ margin: 0, fontSize: 16 }}>导入 LX 播放音源（v2.0.0）</h3>
-              <button type="button" className="ic-btn" onClick={ui.closeModal} aria-label="关闭弹窗">
+              <h3 style={{ margin: 0, fontSize: 16 }}>导入洛雪音源</h3>
+              <button type="button" className="ic-btn" disabled={srcBusy} onClick={ui.closeModal} aria-label="关闭弹窗">
                 <CloseIcon size={14} />
               </button>
             </div>
-            <div className="seg-control" style={{ margin: '12px 0' }}>
-              <button
-                type="button"
-                className={`seg-tab ${srcMode === 'url' ? 'active' : ''}`}
-                onClick={() => setSrcMode('url')}
-              >
-                HTTPS URL 导入
-              </button>
+            <div className="seg-control" role="group" aria-label="导入方式" style={{ margin: '12px 0' }}>
               <button
                 type="button"
                 className={`seg-tab ${srcMode === 'file' ? 'active' : ''}`}
-                onClick={() => setSrcMode('file')}
+                aria-pressed={srcMode === 'file'}
+                disabled={srcBusy}
+                onClick={() => selectMode('file')}
               >
-                本地 .js 脚本
+                本地 .js 文件
+              </button>
+              <button
+                type="button"
+                className={`seg-tab ${srcMode === 'url' ? 'active' : ''}`}
+                aria-pressed={srcMode === 'url'}
+                disabled={srcBusy}
+                onClick={() => selectMode('url')}
+              >
+                HTTPS 链接
               </button>
             </div>
 
             {srcMode === 'url' ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <input
-                  autoFocus
-                  className="input"
-                  placeholder="音源备注名（可选）"
-                  value={srcName}
-                  onChange={(e) => setSrcName(e.target.value)}
-                />
-                <input
-                  className="input mono"
-                  placeholder="https://example.com/lx-source.js"
-                  value={srcUrl}
-                  onChange={(e) => setSrcUrl(e.target.value)}
-                />
-                <div className="chips">
-                  <button
-                    type="button"
-                    className="var-chip"
-                    onClick={() => {
-                      setSrcName('LX 社区聚合样本');
-                      setSrcUrl('https://raw.githubusercontent.com/mynora/sources/main/lx-sample-v2.js');
-                    }}
-                  >
-                    填入 LX 示例链接
-                  </button>
-                </div>
+              <div className="src-import-fields">
+                <label>
+                  洛雪脚本链接
+                  <input
+                    autoFocus
+                    type="url"
+                    required
+                    disabled={srcBusy}
+                    className="input mono"
+                    placeholder="https://"
+                    maxLength={2048}
+                    value={srcUrl}
+                    onChange={(e) => setSrcUrl(e.target.value)}
+                  />
+                </label>
+                <label>
+                  音源名称（可选）
+                  <input
+                    className="input"
+                    disabled={srcBusy}
+                    maxLength={120}
+                    value={srcName}
+                    onChange={(e) => setSrcName(e.target.value)}
+                  />
+                </label>
               </div>
             ) : client.isElectron ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <span style={{ fontSize: 12.5, color: 'var(--text-2)' }}>
-                  点击下方按钮将调用系统文件选择器导入本地 LX `.js` 脚本，或直接将 `.js` 文件拖入主窗口任意位置。
+                  选择洛雪自定义音源的 .js 文件，也可以把文件拖进主窗口。
                 </span>
               </div>
             ) : (
@@ -904,25 +917,28 @@ export const ModalShell: React.FC = () => {
                 <input
                   autoFocus
                   className="input mono"
+                  aria-label="脚本文件名"
+                  disabled={srcBusy}
                   placeholder="脚本文件名（如 lx-source.js）"
                   value={srcFileName}
                   onChange={(e) => setSrcFileName(e.target.value)}
                 />
                 <span style={{ fontSize: 12, color: 'var(--text-3)' }}>
-                  也可直接将 `.js` 脚本拖放至主窗口任意位置完成识别和导入。
+                  也可以把 .js 文件拖进主窗口。
                 </span>
               </div>
             )}
+            {srcError && <p className="src-import-error" role="alert">{srcError}</p>}
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
-              <button type="button" className="btn" onClick={ui.closeModal}>
+              <button type="button" className="btn" disabled={srcBusy} onClick={ui.closeModal}>
                 取消
               </button>
-              <button type="button" className="btn primary" onClick={() => void submit()}>
-                {srcMode === 'file' && client.isElectron ? '选择本地 .js 文件' : '导入到已保存列表'}
+              <button type="submit" className="btn primary" disabled={srcBusy}>
+                {srcBusy ? '导入中…' : srcMode === 'file' && client.isElectron ? '选择本地 .js 文件' : '导入音源'}
               </button>
             </div>
-          </>
+          </form>
         );
       }
 
@@ -932,14 +948,13 @@ export const ModalShell: React.FC = () => {
         return (
           <>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <h3 style={{ margin: 0, fontSize: 16 }}>确认音源网络访问域</h3>
+              <h3 style={{ margin: 0, fontSize: 16 }}>确认音源接口域名</h3>
               <button type="button" className="ic-btn" onClick={ui.closeModal} aria-label="关闭弹窗">
                 <CloseIcon size={14} />
               </button>
             </div>
             <p style={{ margin: '8px 0 12px', fontSize: 12.5, color: 'var(--text-2)' }}>
-              LX 音源「{src.name}」请求访问以下 HTTPS 域名以解析歌曲播放地址，授权绑定脚本摘要（
-              <span className="mono">{src.scriptDigest}</span>）。
+              洛雪音源「{src.name}」请求访问以下接口域名。授权适用于当前脚本。
             </p>
             <div className="perm-box">
               {src.pendingOrigins.map((origin) => (
@@ -956,15 +971,22 @@ export const ModalShell: React.FC = () => {
                 type="button"
                 className="btn primary"
                 onClick={async () => {
-                  await client.sources.approveOrigins({
+                  const approval = await client.sources.approveOrigins({
                     sourceId: src.id,
                     origins: src.pendingOrigins,
                   });
+                  if (!approval.ok) {
+                    ui.showToast(approval.error.message);
+                    return;
+                  }
                   if (modal.activateAfter) {
                     const actRes = await client.sources.activate({ sourceId: src.id });
-                    if (actRes.ok) {
-                      ui.showToast(`已授权并激活音源「${src.name}」`);
+                    if (!actRes.ok) {
+                      ui.showToast(actRes.error.message);
+                      if (actRes.error.action !== 'grantPermission') ui.closeModal();
+                      return;
                     }
+                    ui.showToast(`已授权并选用「${src.name}」`);
                   } else {
                     ui.showToast(`已确认「${src.name}」网络域授权`);
                   }

@@ -42,6 +42,7 @@ import {
 const PLUGIN_CATS: Array<{ id: 'all' | PluginKind; label: string }> = [
   { id: 'all', label: '全部' },
   { id: 'catalog', label: '曲库' },
+  { id: 'source', label: '音乐源' },
   { id: 'lyrics', label: '歌词' },
   { id: 'tool', label: '工具' },
   { id: 'sync', label: '同步' },
@@ -71,7 +72,6 @@ export const SettingsPage: React.FC = () => {
   const { prefs, patchPrefs } = usePreferences();
   const ui = useUI();
 
-  const [sourceFilter, setSourceFilter] = useState<'all' | 'lx' | 'ceru'>('all');
   const [testingAllSources, setTestingAllSources] = useState(false);
   const [pluginCategory, setPluginCategory] = useState<'all' | PluginKind>('all');
   const [pluginQuery, setPluginQuery] = useState('');
@@ -1074,15 +1074,44 @@ export const SettingsPage: React.FC = () => {
   };
 
   const renderSourcesPanel = () => {
-    const hasInstalledPlugins = pluginsSnap.plugins.some((p) => p.installed);
-    const activeSrc = sourcesSnap.sources.find((s) => s.active);
-    const lxCount = sourcesSnap.sources.filter((s) => s.protocol === 'lx').length;
-    const ceruCount = sourcesSnap.sources.filter((s) => s.protocol === 'ceru').length;
-    const filtered = sourcesSnap.sources.filter(
-      (s) => sourceFilter === 'all' || s.protocol === sourceFilter
-    );
+    const { lxImporter, sources } = sourcesSnap;
+    const activeSrc = sources.find((s) => s.active);
+    const canImport = lxImporter?.state === 'ready';
+    const importOnly = lxImporter?.importOnly === true;
 
-    if (!hasInstalledPlugins && sourcesSnap.sources.length === 0) {
+    if (importOnly && !canImport) {
+      return (
+        <section aria-label="洛雪音源">
+          <div className="set-sec-head">
+            <span className="set-group-title">洛雪音源</span>
+          </div>
+          <div className="plug-empty">
+            <strong className="set-row-title">
+              {lxImporter.state === 'installedDisabled' ? '洛雪音源插件未启用' : '洛雪音源插件暂不可用'}
+            </strong>
+            <div>启用插件后，可以导入自己的洛雪自定义音源。</div>
+            {lxImporter.state === 'installedDisabled' ? (
+              <button
+                type="button"
+                className="btn primary"
+                onClick={async () => {
+                  const result = await client.plugins.setEnabled({ pluginId: lxImporter.pluginId, enabled: true });
+                  if (!result.ok) ui.showToast(result.error.message);
+                }}
+              >
+                启用洛雪音源插件
+              </button>
+            ) : (
+              <button type="button" className="btn" onClick={() => nav.openSettingsTab('plugins')}>
+                前往插件中心
+              </button>
+            )}
+          </div>
+        </section>
+      );
+    }
+
+    if (!canImport && sources.length === 0) {
       return (
         <section>
           <div className="set-sec-head">
@@ -1093,10 +1122,10 @@ export const SettingsPage: React.FC = () => {
           </div>
           <div className="plug-empty">
             <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-1)' }}>
-              尚未安装任何插件
+              尚未安装音乐源插件
             </div>
             <div>
-              请先前往「插件中心」安装并启用相关插件，安装后即可在此处管理在线播放音源。
+              前往插件中心安装音乐源插件，即可在此处管理在线播放音源。
             </div>
             <button
               type="button"
@@ -1114,22 +1143,33 @@ export const SettingsPage: React.FC = () => {
       const res = await client.sources.activate({ sourceId });
       if (res.ok) {
         const s = res.data.sources.find((x) => x.id === sourceId);
-        ui.showToast(`已切换当前 LX 音源：${s?.name || ''}`);
-      } else if (res.error.code === 'PLUGIN_PERMISSION_REQUIRED') {
+        ui.showToast(`已选用「${s?.name ?? ''}」`);
+      } else if (res.error.action === 'grantPermission') {
         ui.openModal({ kind: 'sourcePermission', sourceId, activateAfter: true });
+      } else if (res.error.action === 'openPlugins') {
+        nav.openSettingsTab('plugins', 'installed');
+        ui.showToast(res.error.message);
       } else {
         ui.showToast(res.error.message);
       }
     };
 
+    const importButton = (
+      <button
+        type="button"
+        className="btn primary"
+        onClick={() => ui.openModal({ kind: 'importSource', initialMode: 'file' })}
+      >
+        <PlusIcon size={13} />
+        {importOnly ? '导入洛雪音源' : '导入 LX 脚本'}
+      </button>
+    );
+
     return (
       <>
         <section>
           <div className="set-sec-head">
-            <span className="set-group-title">当前主播放音源（单激活）</span>
-            <span style={{ fontSize: 11.5, color: 'var(--text-3)' }}>
-              任意时刻最多激活 1 个 LX 2.0.0 音源；本地音乐不依赖在线音源
-            </span>
+            <span className="set-group-title">{importOnly ? '洛雪音源' : '当前在线播放音源'}</span>
           </div>
 
           {activeSrc ? (
@@ -1167,134 +1207,72 @@ export const SettingsPage: React.FC = () => {
                 </div>
               </div>
               <div className="src-hero-acts">
-                <button
+                {sources.length > 1 && <button
                   type="button"
                   className="btn"
                   disabled={testingAllSources}
                   onClick={async () => {
                     setTestingAllSources(true);
-                    await client.sources.testAllSources();
-                    setTestingAllSources(false);
-                    ui.showToast('全部支持音源握手与样本测试已完成');
+                    try {
+                      const result = await client.sources.testAllSources();
+                      ui.showToast(result.ok ? '音源测试已完成' : result.error.message);
+                    } finally {
+                      setTestingAllSources(false);
+                    }
                   }}
                 >
                   <PingIcon size={13} />
                   <span>{testingAllSources ? '测试中…' : '全部测试'}</span>
-                </button>
+                </button>}
                 <button
                   type="button"
                   className="btn"
                   onClick={async () => {
-                    await client.sources.deactivate();
-                    ui.showToast('已停用当前在线音源（本地播放仍可用）');
+                    const result = await client.sources.deactivate();
+                    ui.showToast(result.ok ? '已停用当前音源' : result.error.message);
                   }}
                 >
                   停用
                 </button>
-                {hasInstalledPlugins && (
-                  <button
-                    type="button"
-                    className="btn primary"
-                    onClick={() => ui.openModal({ kind: 'importSource', initialMode: 'url' })}
-                  >
-                    <PlusIcon size={13} />
-                    <span>导入音源</span>
-                  </button>
-                )}
+                {canImport && importButton}
               </div>
             </div>
           ) : (
             <div className="plug-empty">
               <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-1)' }}>
-                尚未激活在线播放音源
+                {importOnly && !sources.length ? '尚未导入洛雪音源' : '尚未选用在线播放音源'}
               </div>
               <div>
-                {hasInstalledPlugins
-                  ? '导入并激活一个 LX 2.0.0 `.js` 音源后即可播放搜索与发现页的线上曲目；本地资料库随时可用。'
-                  : '请先在「插件中心」安装相关插件，或启用已有音源；本地资料库随时可用。'}
+                {importOnly && !sources.length
+                  ? '导入本地 .js 文件或粘贴 HTTPS 脚本链接。'
+                  : '请从下方列表选用音源。'}
               </div>
-              <div style={{ display: 'flex', gap: 8 }}>
-                {hasInstalledPlugins ? (
-                  <>
-                    <button
-                      type="button"
-                      className="btn primary"
-                      onClick={() => ui.openModal({ kind: 'importSource', initialMode: 'url' })}
-                    >
-                      导入音源
-                    </button>
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => ui.openModal({ kind: 'importSource', initialMode: 'file' })}
-                    >
-                      导入本地 .js
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    className="btn primary"
-                    onClick={() => nav.openSettingsTab('plugins')}
-                  >
-                    前往插件中心
-                  </button>
-                )}
-              </div>
+              {canImport && importButton}
             </div>
           )}
         </section>
 
-        <section>
-          <div className="src-filter-bar">
-            <div className="src-pills">
-              <button
-                type="button"
-                className={`src-pill ${sourceFilter === 'all' ? 'active' : ''}`}
-                onClick={() => setSourceFilter('all')}
-              >
-                全部音源 <span className="cnt">{sourcesSnap.sources.length}</span>
-              </button>
-              <button
-                type="button"
-                className={`src-pill ${sourceFilter === 'lx' ? 'active' : ''}`}
-                onClick={() => setSourceFilter('lx')}
-              >
-                LX 2.0.0（首版支持） <span className="cnt">{lxCount}</span>
-              </button>
-              <button
-                type="button"
-                className={`src-pill ${sourceFilter === 'ceru' ? 'active' : ''}`}
-                onClick={() => setSourceFilter('ceru')}
-              >
-                澜音协议（规划） <span className="cnt">{ceruCount}</span>
-              </button>
-            </div>
-            {hasInstalledPlugins && (
-              <button
-                type="button"
-                className="set-text-btn"
-                onClick={() => ui.openModal({ kind: 'importSource', initialMode: 'file' })}
-              >
-                导入本地 .js 脚本
-              </button>
-            )}
+        {sources.length > 0 && <section>
+          <div className="set-sec-head">
+            <span className="set-group-title">{importOnly ? '已导入的洛雪音源' : '可管理的音源'}</span>
           </div>
 
           <div className="set-card">
-            {filtered.map((s) => (
-              <div
-                key={s.id}
-                className={`src-row ${s.active ? 'active' : ''}`}
-                onClick={() => void handleActivateSource(s.id)}
-              >
-                <div className="src-row-l">
-                  <span className={`radio-dot ${s.active ? 'on' : ''}`} />
-                  <span className={`src-eng-badge ${s.protocol === 'lx' ? 'lx' : 'ceru'}`}>
+            {sources.map((s) => (
+              <div key={s.id} className={`src-row ${s.active ? 'active' : ''}`}>
+                <button
+                  type="button"
+                  className="src-row-l src-row-select"
+                  aria-label={`选用音源：${s.name}`}
+                  aria-pressed={s.active}
+                  onClick={() => { if (!s.active) void handleActivateSource(s.id); }}
+                >
+                  <span className={`radio-dot ${s.active ? 'on' : ''}`} aria-hidden="true" />
+                  <span className={`src-eng-badge ${s.protocol === 'lx' ? 'lx' : 'ceru'}`} aria-hidden="true">
                     {s.protocol === 'lx' ? 'LX' : '澜音'}
                   </span>
-                  <div className="src-row-info">
-                    <div className="src-row-head">
+                  <span className="src-row-info">
+                    <span className="src-row-head">
                       <span className="set-row-title">{s.name}</span>
                       {s.active && <span className="src-active-tag">使用中</span>}
                       {!s.supportedInV1 && <span className="roadmap-pill">后续规划</span>}
@@ -1304,9 +1282,9 @@ export const SettingsPage: React.FC = () => {
                       <span className="mono" style={{ fontSize: 11, color: 'var(--text-3)' }}>
                         v{s.version}
                       </span>
-                    </div>
-                    <div className="src-row-desc">{s.description}</div>
-                    <div className="src-row-tags">
+                    </span>
+                    {s.description && <span className="src-row-desc">{s.description}</span>}
+                    <span className="src-row-tags">
                       {s.qualities.map((q) => (
                         <span key={q} className={`src-q-tag ${q === 'flac24bit' ? 'hi' : ''}`}>
                           {q}
@@ -1322,11 +1300,11 @@ export const SettingsPage: React.FC = () => {
                           · {s.lastTest.message}
                         </span>
                       )}
-                    </div>
-                  </div>
-                </div>
+                    </span>
+                  </span>
+                </button>
 
-                <div className="src-row-r" onClick={(e) => e.stopPropagation()}>
+                <div className="src-row-r">
                   {s.lastTest && (
                     <span
                       className={`src-ping ${s.lastTest.latencyMs <= 50 ? 'fast' : 'mid'} mono`}
@@ -1361,7 +1339,7 @@ export const SettingsPage: React.FC = () => {
                           const res = await client.sources.testSource({ sourceId: s.id });
                           if (res.ok && res.data.lastTest) {
                             ui.showToast(`${s.short}：${res.data.lastTest.message}`);
-                          }
+                          } else if (!res.ok) ui.showToast(res.error.message);
                         }}
                       >
                         <PingIcon size={13} />
@@ -1383,8 +1361,8 @@ export const SettingsPage: React.FC = () => {
                         title="移除此音源"
                         aria-label={`移除音源：${s.name}`}
                         onClick={async () => {
-                          await client.sources.removeSource({ sourceId: s.id });
-                          ui.showToast(`已移除音源「${s.name}」`);
+                          const result = await client.sources.removeSource({ sourceId: s.id });
+                          ui.showToast(result.ok ? `已移除「${s.name}」` : result.error.message);
                         }}
                       >
                         <TrashIcon size={13} />
@@ -1395,7 +1373,7 @@ export const SettingsPage: React.FC = () => {
               </div>
             ))}
           </div>
-        </section>
+        </section>}
       </>
     );
   };
@@ -1624,7 +1602,7 @@ export const SettingsPage: React.FC = () => {
                   支持本地插件包拖放分流校验
                 </div>
                 <div className="set-row-sub">
-                  拖入 <span className="mono">.nmp</span> 进入曲库插件安装（默认停用），拖入 LX{' '}
+                  拖入 <span className="mono">.nmp</span> 安装插件，拖入洛雪{' '}
                   <span className="mono">.js</span> 自动分流至音乐源
                 </div>
               </div>

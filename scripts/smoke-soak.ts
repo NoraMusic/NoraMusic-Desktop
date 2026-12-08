@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { CatalogSearchState, LibrarySnapshot, PlayerSnapshot, TrackSummary } from '../src/shared';
+import type { CatalogSearchState, LibrarySnapshot, MusicSourceDTO, PlayerSnapshot, TrackSummary } from '../src/shared';
 import { LUOXUE_SOURCE_ID } from '../src/main/plugin/sourcePackage';
-import { installPluginFixtures, installSourceFixture, pluginRunnerPids, SOURCE_PERMISSION, type Smoke } from './smoke-plugins';
+import { EXAMPLES, installPluginFixtures, installSourceFixture, pluginRunnerPids, type Smoke } from './smoke-plugins';
 
 interface Resources {
   leases: number;
@@ -19,7 +19,10 @@ export async function soakDesktop(smoke: Smoke, minutes: number, resources: () =
   const local = library.local.tracks.find(({ title }) => title === '本地测试');
   assert(local);
   const sessions = 'com.noramusic.examples.sessions';
-  await installSourceFixture(smoke, LUOXUE_SOURCE_ID);
+  await installSourceFixture(smoke, LUOXUE_SOURCE_ID, '1.1.0');
+  await invoke('plugins:setEnabled', { pluginId: LUOXUE_SOURCE_ID, enabled: true });
+  const source = await invoke<MusicSourceDTO>('sources:importFromUrl', { url: `${EXAMPLES}/lx/nora-sample-alternate.js` });
+  await invoke('plugins:setEnabled', { pluginId: LUOXUE_SOURCE_ID, enabled: false });
   const initial = resources();
   let cycles = 0;
   let nextReport = 0;
@@ -42,8 +45,8 @@ export async function soakDesktop(smoke: Smoke, minutes: number, resources: () =
     const remote = catalog.items.find(({ providerId }) => providerId === sessions);
     assert(remote);
 
-    await invoke('plugins:setEnabled', { pluginId: LUOXUE_SOURCE_ID, enabled: true, grantedPermissionKeys: [SOURCE_PERMISSION] });
-    await invoke('sources:activate', { sourceId: LUOXUE_SOURCE_ID });
+    await invoke('plugins:setEnabled', { pluginId: LUOXUE_SOURCE_ID, enabled: true });
+    await invoke('sources:activate', { sourceId: source.id });
     await play(remote);
     assert.equal(resources().leases, 1);
     assert.equal(resources().resolutions, 0);

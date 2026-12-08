@@ -6,6 +6,7 @@ import {
   useLyricsTimeline,
   usePlaybackPosition,
   usePlayerSnapshot,
+  useSourcesSnapshot,
   useWindowState,
 } from '../client';
 import { useNavigation } from '../state/NavigationContext';
@@ -98,10 +99,14 @@ export const FullPlay: React.FC = () => {
   const position = usePlaybackPosition();
   const lyrics = useLyricsTimeline();
   const library = useLibrarySnapshot();
+  const { sources } = useSourcesSnapshot();
   const winState = useWindowState();
   const nav = useNavigation();
   const { prefs, applyFpEqPreset, setFpEqBand } = usePreferences();
   const ui = useUI();
+  const permissionSource = player.error?.action === 'grantPermission'
+    ? sources.find((source) => source.id === player.error?.targetId && source.pendingOrigins.length > 0)
+    : undefined;
 
   const [volOpen, setVolOpen] = useState(false);
   const [eqOpen, setEqOpen] = useState(false);
@@ -605,6 +610,15 @@ export const FullPlay: React.FC = () => {
               <strong>播放受阻</strong>
               <div>{player.error.message}</div>
               <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
+                {permissionSource && (
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={() => ui.openModal({ kind: 'sourcePermission', sourceId: permissionSource.id })}
+                  >
+                    确认音源域名
+                  </button>
+                )}
                 {player.error.action === 'chooseSource' && (
                   <button
                     type="button"

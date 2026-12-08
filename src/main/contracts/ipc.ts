@@ -61,6 +61,7 @@ export const IPC_CHANNELS = [
   'library:relocateLocalFile',
   'catalog:search',
   'catalog:cancelSearch',
+  'catalog:getHome',
   'catalog:getDiscover',
   'catalog:getPlaylist',
   'lyrics:getTimeline',

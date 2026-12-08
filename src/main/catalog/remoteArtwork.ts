@@ -1,18 +1,21 @@
 import type { ArtworkRef } from '../../shared';
 import { NO_ARTWORK } from '../library/libraryService';
 import { sha256 } from '../plugin/artifact';
-import { boundedBody, httpsUrl, type NetworkBroker } from '../plugin/network';
+import { boundedBody, hostname, httpsUrl, type NetworkBroker } from '../plugin/network';
+import { ARTWORK_TTL, ArtworkDiskCache, MAX_IMAGE_BYTES, type ArtworkData } from './artworkDiskCache';
 
 interface ArtworkLease {
-  url: string;
+  url: URL;
+  cacheKey: string;
+  lookup: boolean;
+  lookupOrigins: Map<string, string>;
   allows: (origin: string) => boolean;
   signal: AbortSignal;
   request?: Promise<Image | undefined>;
   retryAt?: number;
 }
-interface Image { bytes: Buffer; mime: string }
+interface Image extends ArtworkData { mime: string; expiresAt: number }
 
-const MAX_IMAGE_BYTES = 1024 * 1024;
 const ACCEPT = 'image/png,image/jpeg,image/webp';
 const PNG = Buffer.from('89504e470d0a1a0a', 'hex');
 
@@ -20,20 +23,25 @@ export class RemoteArtwork {
   private readonly leases = new Map<string, ArtworkLease>();
   private readonly images = new Map<string, Image>();
   private readonly pending: Array<() => void> = [];
+  private readonly cache?: ArtworkDiskCache;
   private active = 0;
 
-  constructor(private readonly network: NetworkBroker) {}
+  constructor(private readonly network: NetworkBroker, directory?: string) {
+    if (directory) this.cache = new ArtworkDiskCache(directory);
+  }
 
-  issue(value: unknown, scope: string, signal: AbortSignal, allows: ArtworkLease['allows']): ArtworkRef {
+  issue(value: unknown, scope: string, signal: AbortSignal, allows: ArtworkLease['allows'], lookup = false, origins?: unknown): ArtworkRef {
     if (typeof value !== 'string' || signal.aborted) return NO_ARTWORK;
     let url: URL;
     try { url = httpsUrl(value); } catch { return NO_ARTWORK; }
     if (!allows(url.origin)) return NO_ARTWORK;
-    const id = sha256(JSON.stringify([scope, url.href]));
-    const lease = this.leases.get(id) ?? { url: url.href, allows, signal };
+    const lookupOrigins = readLookupOrigins(lookup ? origins : undefined, allows);
+    const cacheKey = sha256(JSON.stringify(lookupOrigins.size ? [lookup, url.href, [...lookupOrigins].sort()] : [lookup, url.href]));
+    const id = sha256(JSON.stringify([scope, cacheKey]));
+    const lease = this.leases.get(id) ?? { url, cacheKey, lookup, lookupOrigins, allows, signal };
     this.leases.delete(id);
     this.leases.set(id, lease);
-    if (this.leases.size > 512) {
+    if (this.leases.size > 8192) {
       const earliest = this.leases.keys().next().value!;
       this.leases.delete(earliest);
       this.images.delete(earliest);
@@ -43,16 +51,18 @@ export class RemoteArtwork {
 
   async read(id: string): Promise<Image | undefined> {
     const lease = this.leases.get(id);
-    if (!lease || lease.signal.aborted) return;
+    if (!lease || lease.signal.aborted || !lease.allows(lease.url.origin)) return;
     const cached = this.images.get(id);
     if (cached) {
       this.images.delete(id);
-      this.images.set(id, cached);
-      return cached;
+      if (cached.expiresAt > Date.now() && cached.origins.every(lease.allows)) {
+        this.images.set(id, cached);
+        return cached;
+      }
     }
     if (lease.request) return await lease.request;
-    if (this.pending.length >= 48 || (lease.retryAt ?? 0) > Date.now()) return;
-    lease.request = this.enqueue(lease).then((image) => {
+    if ((lease.retryAt ?? 0) > Date.now()) return;
+    lease.request = this.load(lease).then((image) => {
       if (lease.signal.aborted || this.leases.get(id) !== lease) return;
       if (!image) { lease.retryAt = Date.now() + 10_000; return; }
       this.images.set(id, image);
@@ -62,35 +72,75 @@ export class RemoteArtwork {
     return await lease.request;
   }
 
+  private async load(lease: ArtworkLease): Promise<Image | undefined> {
+    const stored = await this.cache?.read(lease.cacheKey);
+    if (lease.signal.aborted) return;
+    if (stored?.origins.every(lease.allows)) {
+      const mime = rasterType(stored.bytes);
+      if (mime) return { ...stored, mime };
+    }
+    if (this.pending.length >= 96) return;
+    const image = await this.enqueue(lease);
+    if (image && !lease.signal.aborted && image.origins.every(lease.allows)) {
+      await this.cache?.write(lease.cacheKey, image);
+      return image;
+    }
+  }
+
   private enqueue(lease: ArtworkLease): Promise<Image | undefined> {
     return new Promise((resolve) => {
       const run = () => {
         this.active++;
         void this.download(lease).then(resolve).finally(() => { this.active--; this.pending.shift()?.(); });
       };
-      if (this.active < 3) run();
+      if (this.active < 2) run();
       else this.pending.push(run);
     });
   }
 
   private async download(lease: ArtworkLease): Promise<Image | undefined> {
     try {
-      const signal = AbortSignal.any([lease.signal, AbortSignal.timeout(2500)]);
-      const response = await this.network.request({
-        url: lease.url,
-        headers: { accept: ACCEPT },
-        signal,
-        authorize: (origin) => {
-          if (!lease.allows(origin)) throw new Error('Artwork network origin is not authorized');
-        },
-      });
+      const signal = AbortSignal.any([lease.signal, AbortSignal.timeout(5000)]);
+      const origins = new Set<string>();
+      const authorize = (origin: string) => {
+        if (!lease.allows(origin)) throw new Error('Artwork network origin is not authorized');
+        origins.add(origin);
+      };
+      let url = lease.url;
+      if (lease.lookup) {
+        const response = await this.network.request({ url: url.href, headers: { accept: 'text/plain' }, signal, authorize });
+        if (!response.ok) { await response.body?.cancel(); return; }
+        const cover = (await boundedBody(response, 4096)).toString('utf8').trim();
+        url = resolveCoverUrl(cover, lease.lookupOrigins);
+      }
+      const response = await this.network.request({ url: url.href, headers: { accept: ACCEPT }, signal, authorize });
       if (!response.ok) { await response.body?.cancel(); return; }
       const bytes = await boundedBody(response, MAX_IMAGE_BYTES);
       signal.throwIfAborted();
       const mime = rasterType(bytes);
-      if (mime) return { bytes, mime };
+      if (mime) return { bytes, mime, origins: [...origins], expiresAt: Date.now() + ARTWORK_TTL };
     } catch { /* The application protocol serves the default cover. */ }
   }
+}
+
+function readLookupOrigins(value: unknown, allows: ArtworkLease['allows']): Map<string, string> {
+  const origins = new Map<string, string>();
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return origins;
+  for (const [host, origin] of Object.entries(value).slice(0, 16)) {
+    if (!hostname(host) || typeof origin !== 'string') continue;
+    try {
+      const url = httpsUrl(origin);
+      if (url.href === `${url.origin}/` && allows(url.origin)) origins.set(host.toLowerCase(), url.origin);
+    } catch { /* Ignore invalid rewrite entries. */ }
+  }
+  return origins;
+}
+
+function resolveCoverUrl(value: string, origins: Map<string, string>): URL {
+  const url = new URL(value.replace(/^\/\//, 'https://').replace(/^http:\/\//i, 'https://'));
+  if (url.protocol !== 'https:' || url.username || url.password || url.hash) throw new Error('Invalid artwork URL');
+  const origin = origins.get(url.hostname);
+  return httpsUrl(origin ? `${origin}${url.pathname}${url.search}` : url.href);
 }
 
 function rasterType(bytes: Buffer): string | undefined {

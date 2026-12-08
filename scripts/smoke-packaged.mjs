@@ -20,6 +20,8 @@ export async function smokePackaged(executable, profile, windowsMedia) {
     assert(snapshot.player.positionMs >= 4000);
     assert.equal(snapshot.library.favoriteTrackIds[0], snapshot.player.track.id);
     assert(snapshot.sources.activeSourceId);
+    assert.equal(snapshot.sources.lxImporter?.state, 'ready');
+    assert(snapshot.sources.sources.every(({ originType }) => originType === 'file' || originType === 'url'));
     withDatabase(`${sqliteFile}.before-v1.sqlite`, (db) => {
       assert.equal(db.prepare('PRAGMA user_version').get().user_version, 0);
       const row = db.prepare("SELECT body FROM documents WHERE namespace = 'playlist' AND item = ?").get(playlistId);

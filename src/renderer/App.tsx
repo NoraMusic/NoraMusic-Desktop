@@ -143,7 +143,7 @@ const MainShell: React.FC = () => {
     const vp = viewportRef.current;
     if (!vp) return;
     vp.scrollTop = nav.getSavedScrollTop();
-  }, [nav.view, nav.playlistId, nav.discoverTab, nav.settingsTab, nav.localTab]);
+  }, [nav.view, nav.playlistId, nav.discoverTab, nav.homeRoute, nav.settingsTab, nav.localTab, nav.getSavedScrollTop]);
 
   // Optical Liquid Glass pointer sheen tracking
   useEffect(() => {

@@ -27,7 +27,7 @@ Nora 自建宿主、SDK 和 React 管理页。首版能力包括曲库数据、�
 | 文件协议 | 首版行为 |
 | --- | --- |
 | Nora `.nmp` | ZIP 封装。支持商店、本地文件和拖入。`catalog` 负责曲库，`source` 负责解址。 |
-| LX `.js` | 已启用洛雪时可作为附加脚本，通过文件、拖入及 HTTPS URL 导入。每份脚本单独确认域名。 |
+| LX `.js` | 已启用洛雪时可通过文件、拖入及 HTTPS URL 导入。脚本首次请求某个接口域名时需授权，播放器直接读取公开 HTTPS 音频。 |
 | Ceru v3 解址逻辑 | `.nmp` 封装后接入 `music.resolve@1`。直接安装第三方 Ceru 文件仍为后续兼容工作。 |
 
 ## 2. `.nmp` 文件、清单和商店
@@ -42,14 +42,14 @@ Nora 自建宿主、SDK 和 React 管理页。首版能力包括曲库数据、�
   "publisherId": "org.example",
   "name": "示例曲库",
   "version": "1.0.0",
-  "minAppVersion": "0.1.0",
+  "minAppVersion": "0.1.4",
   "kind": "catalog",
   "entry": "dist/index.js",
   "storageSchemaVersion": 1,
   "providers": [{
     "key": "demo",
     "platforms": ["org.example.demo"],
-    "methods": ["search", "discover", "getPlaylist"]
+    "methods": ["search", "home", "getPlaylist"]
   }],
   "permissions": [{
     "key": "catalog-http",
@@ -85,6 +85,13 @@ interface CatalogProvider {
     limit: number
   }, call: CallContext): Promise<Page<CatalogTrack>>
 
+  home?(input: {
+    pageId: string
+    selection?: string
+    cursor: string | null
+    limit: number
+  }, call: CallContext): Promise<HomePage>
+
   discover?(input: {
     section: 'recommend' | 'ranks' | 'playlists'
     cursor: string | null
@@ -113,11 +120,16 @@ interface PluginContext {
 | DTO | v1 约束 |
 | --- | --- |
 | `CatalogTrack` | `platform / trackId / title / artists[] / album? / durationMs? / qualities[] / artworkUrl? / lyricText? / sourceBindings?`。平台须在声明内。`sourceBindings` 通过已登记的平台字段校验。 |
+| `HomePage` | 由插件返回有序 `nodes`、可选标题和 `nextCursor`。节点支持区块、布局、文字、封面、媒体卡片、按钮、选项和按需加载的 `feed`。 |
 | `DiscoverItem` / `PlaylistPage` | 发现项为可点播曲目或 `{ playlistId, title, artworkUrl? }`。详情含歌单公开元数据和分页歌曲。同一 Provider 内的歌单 ID 稳定。 |
 | `CallContext` | 提供 `requestId`、剩余时间及可观察的取消信号。host RPC 自动关联当前执行的调用，调用结束后停止其定时任务。 |
 | `HttpsRequest` / `HttpsResponse` | `GET` 或 `POST`，受控请求头及文本/JSON/限长二进制编码。返回状态、允许的响应头及受限正文，不暴露套接字和 Cookie 容器。 |
 
 Host 校验查询长度、文本字段、Unicode、数值与列表大小。`search` 默认 30 条、上限 50 条，游标上限 2 KiB。Provider、方法和平台在 `setup` 完成前后分别核对，重复或未声明的注册失败。宿主将返回数据投影成可渲染 DTO，并对远程封面单独应用网络策略。插件详情仅显示公开标识、版本、已授能力、安装来源和脱敏错误。
+
+桌面端 0.1.4 起从已启用的各个 Provider 独立加载 `home` 页面。插件决定布局、栏目顺序、子页和分类。`feed` 进入视野后独立请求页面数据。`openPage` 将插件提供的页面 ID 和选项值写入导航历史，作用域限于原 Provider。歌曲和歌单动作复用宿主播放及详情导航能力。旧版 `discover` 的推荐、榜单和歌单接口仍可使用；声明了 `home` 的插件可只使用新接口。
+
+宿主以通用组件渲染声明式节点，每页最多处理 120 个节点，布局深度上限为 8。主页与歌单详情按 Provider 实例、页面参数及游标缓存两分钟，同一请求合并，停用或更新时释放对应实例的缓存。在线歌单详情首屏最多请求 50 首，游标由插件生成。封面按需通过应用协议读取，合格图片保存在磁盘上，30 天内可跨重启复用，受 128 MiB 和 4096 条目上限约束。缓存读取仍检查来源授权。
 
 ## 4. 运行进程、RPC 与权限
 
@@ -152,7 +164,7 @@ runner 将异步宿主结果转换为 guest Promise。宿主 RPC 或定时任务
 
 启用握手限时 5 秒，搜索和发现单曲库限时 4.5 秒。单次在线播放解址限时 12 秒，首次尝试和降质共用。迁移限时 3 秒。guest 堆 32 MiB、栈 512 KiB、单条 RPC 1 MiB、KV 每插件 2 MiB。每个插件运行实例同时处理最多 2 个关联 HTTP 请求，共用宿主的 8 个连接额度。曲库和 `.nmp` 音源共用最多 4 个常用进程。旧 LX 附加脚本使用独立进程。手动测试使用一个临时实例，结束后回收。注册状态与进程存活分开，回收空闲实例后可按需重新启动。
 
-`GrantStore` 按 `pluginId / publisherPrincipal / permissionKey / capability / normalizedScope` 保存允许、拒绝和撤销记录。使用 HTTPS 规范化 origin 精确匹配。每次请求、重定向和媒体读取均检查实际权限、有效期和目的地。`NetworkBroker` 将连接目标绑定到验证过的 DNS 地址，按原始域名验证证书，并限制重定向次数、请求头、并发、时限和正文大小。插件网络、包下载、封面及媒体流分别应用对应的网络策略。包下载和媒体流支持流式读，认证信息只留在授权 origin 和宿主会话内。账户、私网服务和自定义代理由以后独立的能力接入。
+`GrantStore` 按 `pluginId / publisherPrincipal / permissionKey / capability / normalizedScope` 保存允许、拒绝和撤销记录。使用 HTTPS 规范化 origin 精确匹配。`.nmp` 插件请求和媒体读取使用清单权限。导入的 LX 脚本通过 `lx.request` 发出的请求及其跳转需匹配脚本已授权的接口域名。对于脚本返回的音频地址，宿主允许跨公开 HTTPS 域读取和跳转，并检查音源仍可用。`NetworkBroker` 将连接目标绑定到验证过的 DNS 地址，按原始域名验证证书，并限制重定向次数、请求头、并发、时限和正文大小。插件网络、包下载、封面及媒体流分别应用对应的网络策略。包下载和媒体流支持流式读，跨域重定向会移除认证请求头。账户、私网服务和自定义代理由以后独立的能力接入。
 
 撤权先更新权限代次并取消关联请求。撤销必需权限时注销 Provider 并终止实例，撤销可选权限时后续调用返回 `PLUGIN_PERMISSION_REQUIRED`，已有公开列表仍可由宿主展示。重授权从主窗口中用户发起的操作进入。
 
@@ -174,18 +186,18 @@ runner 将异步宿主结果转换为 guest Promise。宿主 RPC 或定时任务
 
 ## 6. 音乐源插件和协议
 
-`kind: 'source'` 的清单声明 `source.protocol`、`source.platforms` 和 `source.mediaPermission`。`platforms` 将平台 ID 映射到可用音质，`mediaPermission` 引用必需的 `net.https` 权限。曲库与音源共用商店条目和签名校验。宿主校验下载包的类型和条目相符。两类解址入口只使用各自的协议及清单权限，当前均使用 `storageSchemaVersion: 0`。
+`kind: 'source'` 的清单声明 `source.protocol`。播放解址包还声明平台、音质及必需的媒体权限。洛雪导入包使用 `source.mode: 'import'`。曲库与音源共用商店和签名校验。音源包使用 `storageSchemaVersion: 0`。
 
 | 官方插件 | 合约 | 授权和结果 |
 | --- | --- | --- |
-| 洛雪音源 `com.noramusic.source.luoxue` | `source.protocol: lx`。`lx.version` 为 `2.0.0`，环境为桌面。握手须覆盖清单中申报的平台及音质。`lx.EVENT_NAMES.request` 收到 `{ source, action: 'musicUrl', info: { type, musicInfo } }`。 | `lx.request` 可通过单独声明的 `source.requestPermission` 在解址期间使用。返回 HTTPS URL 字符串或 `{ url, headers?, expiresAt? }`。 |
+| 洛雪音源 `com.noramusic.source.luoxue` | 1.1.0 起使用 `protocol: 'lx', mode: 'import'`。宿主开启用户脚本导入及管理。 | 插件本身没有解址器和网络权限。启用时没有脚本入口需要执行。用户脚本通过 LX 2.0.0 的 `musicUrl` 解址。 |
 | 澜音音源 `com.noramusic.source.ceru` | `source.protocol: ceru-v3`。入口包含 `exports.manifest` 和 `exports.activate`。`ctx.providers.register` 注册外层清单 `source.providerId` 对应的 `tracks.resolve(ref, quality, operation)`。`ref.id` 是平台曲目 ID，`ref.data.platform` 是平台。 | 只支持解址所需的 `plugin / config.get / providers.register / playback.failure / http.request / log`。`http.request` 只在解址期间使用声明的权限，支持文本和 JSON。成功返回 `{ ok: true, url, headers?, expiresAt?, quality? }`。 |
 
 安装后由用户授权并启用。选用时校验音源已启用、握手可用，成功后写入 `activeSourceId` 并递增 `sourceEpoch`。候选握手失败时保留已选源。正在执行的解址随切源取消。禁用、撤权或卸载会撤销对应源的媒体句柄。当前音源成功换版或回退时保留选择并重新解析。移除无关源不会重新发起正在执行的解址。
 
 宿主以 `platform + trackId` 找曲目，取曲目、所选音质和音源能力的交集。校验结果的 HTTPS 地址、请求头、音质和有效期，再交给媒体代理。每次请求和重定向复查媒体授权。解析结果按 `trackKey + quality + 摘要 + sourceEpoch` 缓存在内存中。音源测试使用单独的临时实例，检查握手，并在有匹配曲目时尝试解址和小范围读取。测试一次只运行一个，使用当前版本的授权。停用、撤权或换版会取消涉及该插件的测试。测试和解址错误沿 `sources` 或 `player` 公开状态回传。未安装插件时返回商店指引。已装但未选用时返回选源指引。
 
-旧 LX 记录保留原脚本和授权，启用洛雪音源后可读、测试和选用。导入附加脚本时静态读取元数据并保存按摘要固定的副本。附加脚本的授权仍按脚本和域记录。洛雪插件停用时取消其附加脚本的解址，保留脚本以便再次启用。两种官方包目前播放 NoraMusic 自制样本。[LX 桌面规范](https://lxmusic.toside.cn/desktop/custom-source) · [澜音解址接口](../../CeruMusic/docs/guide/plugins/v3/provider.md)
+安装导入包后，「音乐源」仅显示已导入的洛雪脚本。其他协议的插件仍由插件中心管理，已选的其他协议音源会停用。旧 LX 记录继续保留脚本和授权，已分发的 NoraMusic 联调脚本按文件摘要从洛雪列表隐藏。导入时静态读取元数据，按摘要保存副本。启用后可测试并选用。停用或卸载洛雪会取消相关在线播放，保留脚本供再次启用。[LX 桌面规范](https://lxmusic.toside.cn/desktop/custom-source) · [澜音解址接口](../../CeruMusic/docs/guide/plugins/v3/provider.md)
 
 ## 7. SDK 和宿主的交付验证
 

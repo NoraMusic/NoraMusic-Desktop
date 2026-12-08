@@ -1,11 +1,12 @@
 import type { DiscoverSection, PluginKind, Quality } from '../../shared';
+import type { CatalogMethod } from '../plugin/manifest';
 
 export interface CatalogProviderRegistration {
   pluginId: string;
   pluginName: string;
   providerKey: string;
   platforms: string[];
-  methods: Array<'search' | 'discover' | 'getPlaylist'>;
+  methods: CatalogMethod[];
   discoverSections?: DiscoverSection[];
   qualities?: Quality[];
 }

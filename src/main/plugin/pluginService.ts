@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, unlink, writeFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
-import type { DiscoverSection, Quality, TrackSummary } from '../../shared';
+import type { DiscoverSection, Quality, SourcesSnapshot, TrackSummary } from '../../shared';
 import type {
   HostMusicSourceDTO, HostPluginDTO as PluginDTO, HostPluginImportPreflight as PluginImportPreflight,
   HostPluginsSnapshot as PluginsSnapshot,
@@ -9,8 +9,8 @@ import type {
 import type { DesktopStorage, StorageEntry } from '../library/storage';
 import { HostError, errorResult, record, text } from '../runtime/hostError';
 import { inspectArtifact, MAX_ARTIFACT, readBoundedFile, readPublisher, type NmpArtifact, type PublisherKey } from './artifact';
-import { compareVersions, type NmpManifest, type NmpProviderDeclaration } from './manifest';
-import { boundedBody, httpsUrl, requestHeaders, type NetworkBroker } from './network';
+import { compareVersions, LUOXUE_SOURCE_ID, type CatalogMethod, type NmpManifest, type NmpProviderDeclaration } from './manifest';
+import { boundedBody, httpsUrl, requestHeaders, type NetworkBroker, type RequestHeaderPolicy } from './network';
 import { PermissionLedger, type PermissionRecord } from './permissions';
 import { OFFICIAL_REPO_ID, Repositories, type RegistryEntry } from './repositories';
 import { GuestRunner, type GuestRpc, type GuestTransportFactory } from './runnerClient';
@@ -158,11 +158,18 @@ export class PluginService {
     return { plugins, repos };
   }
 
+  lxImporter(): SourcesSnapshot['lxImporter'] {
+    const live = this.live.get(LUOXUE_SOURCE_ID);
+    if (live?.artifact.manifest.source?.mode === 'import') {
+      return { pluginId: LUOXUE_SOURCE_ID, state: live.state, importOnly: true };
+    }
+  }
+
   playbackSources(): HostMusicSourceDTO[] {
     return [...this.live.values()].flatMap((live) => {
       const { manifest, principal, digest } = live.artifact;
       const source = manifest.source;
-      if (!source) return [];
+      if (!source || source.mode === 'import') return [];
       const { state, installation } = live;
       const ledger = new PermissionLedger(installation.grants);
       const approved = (permission: { key: string }) =>
@@ -235,11 +242,12 @@ export class PluginService {
     signal: AbortSignal, lifetime: AbortSignal,
   ): Promise<{ media: RemoteMedia; quality: Quality }> {
     const { id, source: declaration } = live.artifact.manifest;
-    const { url, headers, expiresAt, quality } = await resolveSourcePackage(runner, declaration!, id, track, preferred, binding, signal);
+    if (!declaration || declaration.mode === 'import') throw new HostError('SOURCE_REQUIRED', '请先选用一个音乐源。', true, 'chooseSource');
+    const { url, headers, expiresAt, quality } = await resolveSourcePackage(runner, declaration, id, track, preferred, binding, signal);
     signal.throwIfAborted();
     const authorize = (origin: string) => {
       lifetime.throwIfAborted();
-      if (!this.canRequestOrigin(live, declaration!.mediaPermission, origin)) throw requiredPermission(id);
+      if (!this.canRequestOrigin(live, declaration.mediaPermission, origin)) throw requiredPermission(id);
     };
     authorize(url.origin);
     return {
@@ -541,6 +549,7 @@ export class PluginService {
     replacement: Omit<Staged, 'expires'> | { artifact: NmpArtifact; kv: Record<string, unknown> },
   ): Promise<void> {
     const { artifact } = replacement;
+    const importOnly = artifact.manifest.source?.mode === 'import';
     const updating = 'bytes' in replacement;
     const schema = (updating ? old.installation : installation).active.manifest.storageSchemaVersion;
     const removed = old.installation.previous;
@@ -549,7 +558,7 @@ export class PluginService {
     try {
       await old.writes;
       next = this.makeLive(installation, artifact, structuredClone(updating ? old.kv : replacement.kv));
-      if (supported(artifact.manifest.kind)) await this.prepare(next, schema, updating);
+      if (supported(artifact.manifest.kind) && !importOnly) await this.prepare(next, schema, updating);
       this.shutdown.signal.throwIfAborted();
       const entries = [kvEntry(installation.active, next.kv)];
       if (removed && ![installation.active.digest, installation.previous?.digest].includes(removed.digest)) {
@@ -567,7 +576,7 @@ export class PluginService {
     }
     this.stopLive(old);
     this.live.set(artifact.manifest.id, next);
-    if (installation.enabled && next.runner && !this.shutdown.signal.aborted) this.registerProviders(next);
+    if (installation.enabled && (next.runner || importOnly) && !this.shutdown.signal.aborted) this.registerProviders(next);
     else this.stopLive(next);
     if (artifact.manifest.source) this.options.sourceInvalidated(artifact.manifest.id, next.state === 'ready');
     for (const version of [removed, old.installation.active]) if (version) await this.removeUnused(version.digest);
@@ -587,7 +596,7 @@ export class PluginService {
       if (!new PermissionLedger(live.installation.grants).requiredGranted(
         live.artifact.manifest.id, live.artifact.principal, live.artifact.manifest.permissions ?? [],
       )) throw requiredPermission(live.artifact.manifest.id);
-      await this.ensureRunner(live);
+      if (live.artifact.manifest.source?.mode !== 'import') await this.ensureRunner(live);
       this.registerProviders(live);
       this.changed();
     } catch (error) {
@@ -639,7 +648,7 @@ export class PluginService {
       await runner.invoke('migrate', { fromSchemaVersion: from, toSchemaVersion: to }, 3000, signal);
       ready = await runner.invoke('setup', {}, 5000, signal);
     }
-    if (manifest.source) validateSourceReady(manifest.source, manifest.id, ready);
+    if (manifest.source && manifest.source.mode !== 'import') validateSourceReady(manifest.source, manifest.id, ready);
     else validateReady(ready, manifest.providers ?? []);
   }
 
@@ -647,7 +656,7 @@ export class PluginService {
     const manifest = live.artifact.manifest;
     const generation = live.generation;
     const stops = (manifest.providers ?? []).map((metadata) => {
-      const call = async (method: 'search' | 'discover' | 'getPlaylist', input: object, signal: AbortSignal) => {
+      const call = async (method: CatalogMethod, input: object, signal: AbortSignal) => {
         let runner: GuestRunner | undefined;
         try {
           if (live.state !== 'ready') throw new DOMException('Cancelled', 'AbortError');
@@ -672,6 +681,7 @@ export class PluginService {
         },
         allowsArtworkOrigin: (origin) => (manifest.permissions ?? []).some(({ key }) => this.canRequestOrigin(live, key, origin)),
         search: ({ signal, ...input }) => call('search', input, signal),
+        home: ({ signal, ...input }) => call('home', input, signal),
         discover: ({ signal, ...input }) => call('discover', input, signal),
         getPlaylist: ({ signal, ...input }) => call('getPlaylist', input, signal),
       };
@@ -728,8 +738,9 @@ export class PluginService {
       if (method === 'timer.wait') { await timer(args.delay, signal); return null; }
       if (method === 'net.request' || method === 'lx.request') {
         const lx = method === 'lx.request';
-        const requestPermission = live.artifact.manifest.source?.requestPermission;
-        if (lx ? !requestPermission || phase !== 'lx.musicUrl' : !['search', 'discover', 'getPlaylist', 'ceru.resolve'].includes(phase)) {
+        const source = live.artifact.manifest.source;
+        const requestPermission = source?.mode === 'import' ? undefined : source?.requestPermission;
+        if (lx ? !requestPermission || phase !== 'lx.musicUrl' : !['search', 'home', 'discover', 'getPlaylist', 'ceru.resolve'].includes(phase)) {
           throw requiredPermission(live.artifact.manifest.id);
         }
         if (networkRequests >= 2) throw new HostError('UNKNOWN', '插件的并发网络请求达到上限。', true);
@@ -739,8 +750,10 @@ export class PluginService {
         };
         networkRequests++;
         const input = record(args.input);
-        try { return await guestHttp(this.options.network, lx ? { ...input, url: args.url } : input, authorize, signal); }
-        finally { networkRequests--; }
+        try {
+          const headerPolicy = lx ? 'lx' : live.artifact.manifest.kind === 'catalog' ? 'catalog' : 'default';
+          return await guestHttp(this.options.network, lx ? { ...input, url: args.url } : input, authorize, signal, headerPolicy);
+        } finally { networkRequests--; }
       }
       if (!['kv.get', 'kv.set', 'kv.delete'].includes(method)) throw new HostError('UNKNOWN', '宿主能力不可用。');
       const key = text(args.key, 128);
@@ -803,7 +816,10 @@ export class PluginService {
       state: live.state, installSource: active.origin, artifactSha256: active.digest,
       apiVersion: manifest.apiVersion, minAppVersion: manifest.minAppVersion, tags: [], description: manifest.description ?? '',
       discoverSections: [...new Set((manifest.providers ?? []).flatMap(sectionsFor))],
-      platforms: manifest.source ? Object.keys(manifest.source.platforms) : [...new Set((manifest.providers ?? []).flatMap(({ platforms }) => platforms))],
+      homeProviders: (manifest.providers ?? []).filter((provider) =>
+        provider.methods.includes('home') || sectionsFor(provider).includes('recommend')).map(({ key }) => key),
+      platforms: manifest.source && manifest.source.mode !== 'import'
+        ? Object.keys(manifest.source.platforms) : [...new Set((manifest.providers ?? []).flatMap(({ platforms }) => platforms))],
       permissions, lastError: live.lastError ?? null, rollbackAvailable: !!previous, supportedInV1: supported(manifest.kind),
     };
   }
@@ -908,7 +924,8 @@ export class PluginService {
   }
   private requirePlaybackSource(id: string): Live {
     const live = this.require(id);
-    if (!live.artifact.manifest.source || live.state !== 'ready' || !live.installation.enabled) {
+    const source = live.artifact.manifest.source;
+    if (!source || source.mode === 'import' || live.state !== 'ready' || !live.installation.enabled) {
       throw new HostError('SOURCE_REQUIRED', '请先在插件中心启用此音乐源。', true, 'openPlugins', id);
     }
     return live;
@@ -938,18 +955,19 @@ export function sectionsFor(provider: NmpProviderDeclaration): DiscoverSection[]
 
 export async function guestHttp(
   network: NetworkBroker, input: Record<string, unknown>, authorize: (origin: string) => void, signal: AbortSignal,
+  headerPolicy?: RequestHeaderPolicy,
 ): Promise<unknown> {
   const url = httpsUrl(text(input.url, 4096));
   const method = typeof input.method === 'string' ? input.method.toUpperCase() : 'GET';
   if (method !== 'GET' && method !== 'POST') throw new HostError('UNKNOWN', '仅支持 GET 和 POST。');
-  const headers = requestHeaders(input.headers);
+  const headers = requestHeaders(input.headers, headerPolicy);
   let body = typeof input.body === 'string' ? input.body : undefined;
   if (input.body && typeof input.body === 'object') {
     body = JSON.stringify(input.body);
     headers['content-type'] ??= 'application/json';
   }
   if (body && Buffer.byteLength(body) > 128 * 1024) throw new HostError('UNKNOWN', '请求正文过大。');
-  const response = await network.request({ method, url: url.href, headers, body, authorize, signal });
+  const response = await network.request({ method, url: url.href, headers, headerPolicy, body, authorize, signal });
   const bytes = await boundedBody(response, 512 * 1024);
   return { status: response.status, headers: Object.fromEntries(response.headers), body: bytes.toString('utf8') };
 }

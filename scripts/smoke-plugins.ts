@@ -25,6 +25,7 @@ export const SOURCE_PERMISSION = 'media.read';
 const LOOKUP_PERMISSION = 'sample.lookup';
 const REGISTRY = 'https://packages.noramusic.example/registry.json';
 const UNAPPROVED_MEDIA_ORIGIN = 'https://unapproved-media.noramusic.example';
+const REDIRECT_MEDIA_ORIGIN = 'https://redirect-media.noramusic.example';
 const UNAPPROVED_CATALOG_ORIGIN = 'https://unapproved-catalog.noramusic.example';
 const PUBLISHER_PERMISSION = 'catalog.read';
 
@@ -67,15 +68,15 @@ export async function installPluginFixtures({ invoke, call, network }: Pick<Smok
 }
 
 export async function installSourceFixture(
-  { invoke, network }: Pick<Smoke, 'invoke' | 'network'>, pluginId: string,
+  { invoke, network }: Pick<Smoke, 'invoke' | 'network'>, pluginId: string, version = '1.0.0',
 ): Promise<void> {
-  const fileName = `${pluginId}-1.0.0.nmp`;
+  const fileName = `${pluginId}-${version}.nmp`;
   network.selectedFile = join(network.fixtures, fileName);
   const draft = await invoke<PluginImportPreflight>('plugins:preflightImport', { fileName, kindHint: 'nmp' });
   assert.equal(draft.plugin?.kind, 'source', draft.error?.message);
   const installedSource = installed(await invoke<PluginsSnapshot>('plugins:confirmLocalInstall', { operationId: draft.operationId }), pluginId);
   assert.equal(installedSource.state, 'installedDisabled');
-  assert.equal(installedSource.installSource, 'localSigned');
+  assert.equal(installedSource.installSource, version === '1.1.0' ? 'localUnsigned' : 'localSigned');
 }
 
 export async function smokePlugins(smoke: Smoke): Promise<void> {
@@ -111,18 +112,17 @@ export async function smokePlugins(smoke: Smoke): Promise<void> {
   assert(track, 'The shared track must still be playable after a single-provider search');
   await verifySourcePackages(smoke, track);
 
-  const fileName = 'nora-sample.js';
+  const fileName = 'test-lx-source.js';
   network.selectedFile = join(network.fixtures, fileName);
   const lx = await invoke<PluginImportPreflight>('plugins:preflightImport', { fileName, kindHint: 'js' });
   assert.equal(lx.fileKind, 'lx_js');
   const source = await invoke<MusicSourceDTO>('sources:importFromFile', { fileName });
   assert.equal(source.scriptDigest, lx.sourceDraft?.scriptDigest);
-  assert.deepEqual(source.pendingOrigins, [SOURCE_HOST]);
+  assert.deepEqual(lx.sourceDraft?.pendingOrigins, []);
+  assert.deepEqual(source.pendingOrigins, []);
   const fromUrl = await invoke<MusicSourceDTO>('sources:importFromUrl', { url: `${EXAMPLES}/lx/nora-sample-alternate.js` });
   assert.notEqual(fromUrl.scriptDigest, source.scriptDigest);
   assert.equal(fromUrl.originType, 'url');
-  await expectError(call('sources:activate', { sourceId: source.id }), 'PLUGIN_PERMISSION_REQUIRED');
-  await invoke('sources:approveOrigins', { sourceId: source.id, origins: [SOURCE_HOST] });
   const sources = await invoke<SourcesSnapshot>('sources:activate', { sourceId: source.id });
   assert.equal(sources.activeSourceId, source.id);
   assert.deepEqual(sources.sources.find(({ id }) => id === source.id)?.platforms.sort(), ['kw', 'tx']);
@@ -139,10 +139,24 @@ export async function smokePlugins(smoke: Smoke): Promise<void> {
   await invoke('player:seek', { playId: player.playId, positionMs: 4300 });
   await until(async () => (await read()).player.positionMs >= 4300);
   await verifyOnlineSleepRecovery(smoke);
-  await invoke('sources:approveOrigins', { sourceId: fromUrl.id, origins: [SOURCE_HOST] });
   const lookup = await invoke<MusicSourceDTO>('sources:importFromUrl', { url: `${EXAMPLES}/lx/nora-sample-lookup.js` });
-  await invoke('sources:approveOrigins', { sourceId: lookup.id, origins: [SOURCE_HOST] });
   const nextTrack = second.items.find(({ providerId }) => providerId === STUDIO)!;
+  assert.deepEqual(lookup.pendingOrigins, []);
+  await invoke('sources:activate', { sourceId: lookup.id });
+  const lookupsBeforeApproval = network.lookupRequests;
+  const denied = await expectError(call('player:playTrack', { key: nextTrack.key }), 'PLUGIN_PERMISSION_REQUIRED');
+  assert.equal(denied.targetId, lookup.id);
+  assert.equal(network.lookupRequests, lookupsBeforeApproval);
+  const apiPermission = (await invoke<SourcesSnapshot>('sources:list')).sources.find(({ id }) => id === lookup.id);
+  assert.deepEqual(apiPermission?.pendingOrigins, [SOURCE_HOST]);
+  const confirmDomain = "document.querySelector('.player-error-banner .btn.primary')";
+  await until(() => renderer.executeJavaScript(`${confirmDomain}?.textContent.trim() === '确认音源域名'`), 'the LX domain consent button');
+  await renderer.executeJavaScript(`${confirmDomain}.click()`);
+  await until(() => renderer.executeJavaScript(`document.querySelector('#modal-shell').innerText.includes(${JSON.stringify(SOURCE_HOST)})`),
+    'the requested API origin in the consent dialog');
+  await renderer.executeJavaScript("document.querySelector('#modal-shell .btn.primary').click()");
+  await until(async () => (await read()).sources.sources.find(({ id }) => id === lookup.id)?.approvedOrigins.includes(SOURCE_HOST) === true);
+
   const unusedSource = await invoke<MusicSourceDTO>('sources:importFromUrl', { url: `${EXAMPLES}/lx/nora-sample-refresh.js` });
   await verifyLxSwitch({ invoke, call, until, network, audio, read }, lookup.id, fromUrl.id, nextTrack, unusedSource.id);
   const checkedSource = await invoke<MusicSourceDTO>('sources:testSource', { sourceId: fromUrl.id });
@@ -152,16 +166,26 @@ export async function smokePlugins(smoke: Smoke): Promise<void> {
   await expectError(call('player:resume'), 'SOURCE_REQUIRED');
   await invoke('sources:activate', { sourceId: lookup.id });
   await verifySleepCancelsLookup(smoke, nextTrack);
-  network.lookupMode = 'unapproved';
-  const denied = await expectError(call('player:playTrack', { key: nextTrack.key }), 'PLUGIN_PERMISSION_REQUIRED');
-  assert.equal(denied.targetId, lookup.id);
-  const newPermission = (await invoke<SourcesSnapshot>('sources:list')).sources.find(({ id }) => id === lookup.id);
-  assert.deepEqual(newPermission?.pendingOrigins, [UNAPPROVED_MEDIA_ORIGIN]);
-  assert.equal(network.unapprovedMediaRequests, 0);
-  console.log('PASS an LX lookup of an unapproved media origin requests consent before any media connection');
+  const beforeMedia = network.unapprovedMediaRequests;
+  try {
+    network.lookupMode = 'unapproved';
+    const playing = await invoke<PlayerSnapshot>('player:playTrack', { key: nextTrack.key });
+    await until(async () => {
+      const { player } = await read();
+      if (player.error) throw new Error(`Cross-origin LX audio: ${player.error.code} ${player.error.message}`);
+      return player.playId === playing.playId && player.status === 'playing' && player.positionMs > 250
+        && audio.webContents.isCurrentlyAudible();
+    }, 'audible LX playback across media origins');
+    assert(network.unapprovedMediaRequests > beforeMedia);
+    const afterMedia = (await read()).sources.sources.find(({ id }) => id === lookup.id);
+    assert.deepEqual(afterMedia?.pendingOrigins, []);
+    assert.deepEqual(afterMedia?.approvedOrigins, [SOURCE_HOST]);
+  } finally {
+    network.lookupMode = 'approved';
+  }
+  console.log('PASS an authenticated LX lookup requires API consent and plays across media origins without new consent');
 
   const refresh = await invoke<MusicSourceDTO>('sources:importFromUrl', { url: `${EXAMPLES}/lx/nora-sample-refresh.js` });
-  await invoke('sources:approveOrigins', { sourceId: refresh.id, origins: [SOURCE_HOST] });
   await invoke('sources:activate', { sourceId: refresh.id });
   const offset = network.audioPaths.length;
   await invoke('player:playTrack', { key: track.key });
@@ -277,6 +301,21 @@ export async function smokePlugins(smoke: Smoke): Promise<void> {
   const leftover = await readFile(join(network.fixtures, 'broken', `${STUDIO}-1.1.0.nmp`));
   const digest = createHash('sha256').update(leftover).digest('hex');
   await writeFile(join(artifactDirectory(), `${digest}.nmp`), leftover, { flag: 'wx' });
+
+  // Give the restarted app a source saved by 0.1.2 with an outstanding CDN prompt.
+  const db = new DatabaseSync(join(app.getPath('userData'), 'desktop', 'library.sqlite'));
+  try {
+    db.exec('PRAGMA busy_timeout = 3000');
+    const result = db.prepare(`
+      UPDATE documents SET body = json_set(json_remove(body, '$.pendingApiOriginsOnly'),
+        '$.dto.pendingOrigins', json_array(?), '$.dto.approvedOrigins', json_array(?),
+        '$.dto.handshakeStatus', 'needsPermission')
+      WHERE namespace = 'lxSource' AND item = ?
+    `).run(UNAPPROVED_MEDIA_ORIGIN, SOURCE_HOST, source.id);
+    assert.equal(result.changes, 1);
+  } finally {
+    db.close();
+  }
 }
 
 async function verifySourcePackages(
@@ -387,10 +426,61 @@ async function verifySourcePackages(
     assert.equal((await read()).player.status, 'paused');
   } finally { network.lookupMode = 'approved'; }
 
-  const uninstalled = await invoke<SourcesSnapshot>('sources:removeSource', { sourceId: CERU_SOURCE_ID });
-  assert(!uninstalled.sources.some(({ id }) => id === CERU_SOURCE_ID));
+  await invoke('plugins:setEnabled', { pluginId: CERU_SOURCE_ID, enabled: true, grantedPermissionKeys: [LOOKUP_PERMISSION] });
+  await invoke('sources:activate', { sourceId: CERU_SOURCE_ID });
   await invoke('plugins:setEnabled', { pluginId: LUOXUE_SOURCE_ID, enabled: true });
   console.log('PASS source store hint, consent, selection, media origin checks, and revocation of affected playback and lookup');
+
+  const retiredUrl = `${EXAMPLES}/lx/nora-sample.js`;
+  const retired = await invoke<MusicSourceDTO>('sources:importFromUrl', { url: retiredUrl });
+  assert((await read()).sources.sources.some(({ id }) => id === retired.id));
+  await invoke('plugins:uninstallPlugin', { pluginId: LUOXUE_SOURCE_ID });
+  assert.equal((await read()).sources.activeSourceId, CERU_SOURCE_ID);
+  await installSourceFixture(smoke, LUOXUE_SOURCE_ID, '1.1.0');
+  const disabled = await read();
+  assert.equal(disabled.sources.lxImporter?.state, 'installedDisabled');
+  assert.equal(disabled.sources.activeSourceId, null);
+  assert.deepEqual(disabled.sources.sources, []);
+  assert.deepEqual(installed(disabled.plugins, LUOXUE_SOURCE_ID).permissions, []);
+  assert(installed(disabled.plugins, CERU_SOURCE_ID).installed);
+  await expectError(call('sources:activate', { sourceId: CERU_SOURCE_ID }), 'SOURCE_REQUIRED');
+  await expectError(call('sources:importFromUrl', { url: `${EXAMPLES}/lx/nora-sample-alternate.js` }), 'SOURCE_REQUIRED');
+
+  const { renderer } = smoke;
+  await renderer.executeJavaScript(`document.querySelector('button[title="切换当前激活音源"]').click()`);
+  await until(() => shows('洛雪音源插件未启用'), 'the disabled LX-only settings');
+  const runnerPids = new Set(pluginRunnerPids());
+  await clickButton('启用洛雪音源插件');
+  await until(() => shows('尚未导入洛雪音源'), 'the empty LX-only settings');
+  assert(pluginRunnerPids().every((pid) => runnerPids.has(pid)), 'Enabling the import-only package must not start a plugin guest');
+  assert.deepEqual((await read()).sources.sources, []);
+  assert.equal((await read()).sources.lxImporter?.state, 'ready');
+  assert.equal(await shows('澜音协议'), false);
+  assert.equal(await shows('Nora LX 示例音源'), false);
+  await clickButton('导入洛雪音源');
+  await until(() => shows('选择本地 .js 文件'), 'the local LX import dialog');
+  await clickButton('HTTPS 链接');
+  await until(() => shows('洛雪脚本链接'), 'the HTTPS LX import form');
+  assert.equal(await shows('填入 LX 示例链接'), false);
+  await clickButton('取消');
+  await expectError(call('sources:activate', { sourceId: LUOXUE_SOURCE_ID }), 'SOURCE_REQUIRED');
+  await expectError(call('sources:importFromUrl', { url: retiredUrl }), 'SOURCE_UNSUPPORTED_PLATFORM');
+  await invoke('plugins:uninstallPlugin', { pluginId: CERU_SOURCE_ID });
+  console.log('PASS the LX-only package enables import without a guest, hides other protocols and the retired sample, and never supplies an active source');
+
+  function shows(text: string): Promise<boolean> {
+    return renderer.executeJavaScript(`document.body.innerText.includes(${JSON.stringify(text)})`);
+  }
+
+  async function clickButton(label: string): Promise<void> {
+    const clicked = await renderer.executeJavaScript(`(() => {
+      const button = [...document.querySelectorAll('button')].find((item) => item.textContent.trim() === ${JSON.stringify(label)});
+      if (!button) return false;
+      button.click();
+      return true;
+    })()`);
+    assert(clicked, `Missing button: ${label}`);
+  }
 }
 
 async function verifyFailedUpgradeCommit(
@@ -757,9 +847,10 @@ export async function restorePlugins(smoke: Smoke): Promise<void> {
   assert.equal(state.repos.find(({ url }) => url === REGISTRY)?.pluginCount, 2);
   const sources = await invoke<SourcesSnapshot>('sources:list');
   assert(sources.activeSourceId);
-  assert.equal(sources.sources.find(({ id }) => id === LUOXUE_SOURCE_ID)?.pluginState, 'ready');
+  assert.deepEqual(sources.lxImporter, { pluginId: LUOXUE_SOURCE_ID, state: 'ready', importOnly: true });
   const script = sources.sources.find(({ id }) => id === sources.activeSourceId);
   assert(script?.pluginId === LUOXUE_SOURCE_ID && script.originType === 'file');
+  assert.deepEqual(script.pendingOrigins, []);
   assert.deepEqual(script.approvedOrigins, [SOURCE_HOST]);
   const migrated = await searchCatalog(invoke);
   assert.deepEqual(migrated.providers.map(({ pluginId }) => pluginId), [STUDIO]);
@@ -797,9 +888,9 @@ async function verifyLastSourceRemoval(
   assert.equal(missing.action, 'openPlugins');
   assert.equal(missing.targetId, OFFICIAL_REPO_ID);
 
-  await installSourceFixture(smoke, LUOXUE_SOURCE_ID);
-  assert.deepEqual((await read()).sources.sources.map(({ id }) => id), [LUOXUE_SOURCE_ID]);
-  await invoke('plugins:setEnabled', { pluginId: LUOXUE_SOURCE_ID, enabled: true, grantedPermissionKeys: [SOURCE_PERMISSION] });
+  await installSourceFixture(smoke, LUOXUE_SOURCE_ID, '1.1.0');
+  assert.deepEqual((await read()).sources.sources, []);
+  await invoke('plugins:setEnabled', { pluginId: LUOXUE_SOURCE_ID, enabled: true });
   const restored = (await read()).sources;
   assert.equal(restored.activeSourceId, null);
   assert.deepEqual(restored.sources.find(({ id }) => id === script.id), { ...script, active: false });
@@ -818,6 +909,16 @@ async function verifyLastSourceRemoval(
       && player.playId === resumed.playId && player.status === 'paused' && !audio.webContents.isCurrentlyAudible();
   }, 'online playback to stop when its LX adapter is removed');
   console.log('PASS removing the last source restores the store hint, preserves local playback and LX settings, and stops affected online playback');
+
+  // The packaged and installer checks reuse this profile with an active imported source.
+  await installSourceFixture(smoke, LUOXUE_SOURCE_ID, '1.1.0');
+  await invoke('plugins:setEnabled', { pluginId: LUOXUE_SOURCE_ID, enabled: true });
+  await invoke('sources:activate', { sourceId: script.id });
+  const paused = await invoke<PlayerSnapshot>('player:playTrack', { key: player.track.key });
+  await until(async () => (await read()).player.status === 'playing');
+  await invoke('player:seek', { playId: paused.playId, positionMs: player.positionMs });
+  await until(async () => (await read()).player.positionMs >= player.positionMs);
+  await invoke('player:pause');
 }
 
 async function searchCatalog(invoke: Smoke['invoke'], scope: CatalogScope = { kind: 'all' }, cursor: string | null = null) {
@@ -928,14 +1029,18 @@ export class SmokePluginNetwork extends NetworkBroker {
     if (url === `${EXAMPLES}/lx/nora-sample-alternate.js`) return await read('nora-sample-alternate.js', 'text/javascript');
     if (url === `${EXAMPLES}/lx/nora-sample-refresh.js`) return await read('nora-sample-refresh.js', 'text/javascript');
     if (url === `${EXAMPLES}/lx/nora-sample-lookup.js`) return await read('nora-sample-lookup.js', 'text/javascript');
-    if (url === `${EXAMPLES}/demo-media/lookup.json`) {
+    const lxLookup = url === `${EXAMPLES}/demo-media/lx-lookup.json`;
+    if (lxLookup || url === `${EXAMPLES}/demo-media/lookup.json`) {
+      if (lxLookup && (headers?.['x-api-key'] !== 'fixture-key' || headers['x-request-id'] !== 'fixture-request')) {
+        return new Response(null, { status: 401 });
+      }
       this.lookupRequests++;
       if (this.lookupMode === 'stall') {
         try { await delay(8500, undefined, { signal }); }
         finally { if (signal?.aborted) this.lookupCancellations++; }
       }
       const base = this.lookupMode === 'unapproved' ? UNAPPROVED_MEDIA_ORIGIN : `${EXAMPLES}/demo-media`;
-      return Response.json({ url: `${base}/tone.wav` });
+      return Response.json({ url: `${lxLookup ? base.replace('https:', 'http:') : base}/tone.wav` });
     }
     if (url === `${EXAMPLES}/demo-media/cover.png`) {
       this.coverRequests++;
@@ -945,7 +1050,12 @@ export class SmokePluginNetwork extends NetworkBroker {
       this.audioPaths.push(parsed.pathname);
       return new Response(null, { status: 403 });
     }
-    if (url === `${EXAMPLES}/demo-media/tone.wav` || url === `${EXAMPLES}/demo-media/tone-alternate.wav`) {
+    if (url === `${UNAPPROVED_MEDIA_ORIGIN}/tone.wav`) {
+      // Have the fixture broker apply the media policy again at the redirect target.
+      return await this.request({ ...options, url: `${REDIRECT_MEDIA_ORIGIN}/tone.wav` });
+    }
+    if (url === `${EXAMPLES}/demo-media/tone.wav` || url === `${EXAMPLES}/demo-media/tone-alternate.wav`
+      || url === `${REDIRECT_MEDIA_ORIGIN}/tone.wav`) {
       assert.equal(headers?.accept, 'audio/wav', 'The media request must carry its declared header');
       this.audioPaths.push(parsed.pathname);
       const tone = await readFile(join(this.fixtures, 'tone.wav'));

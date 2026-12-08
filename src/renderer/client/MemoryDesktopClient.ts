@@ -6,8 +6,9 @@ import {
   type DesktopClient,
   type DesktopError,
   type DesktopSettings,
-  type DiscoverSection,
   type DiscoverSnapshot,
+  type HomeNodeDTO,
+  type HomePageDTO,
   type LibrarySnapshot,
   type LyricTimeline,
   type MusicSourceDTO,
@@ -329,6 +330,7 @@ export class MemoryDesktopClient implements DesktopClient {
     return {
       plugins: this.pluginsList.map((p) => ({
         ...p,
+        homeProviders: p.discoverSections?.includes('recommend') ? ['demo'] : [],
         permissions: p.permissions.map((g) => ({ ...g, origins: [...g.origins] })),
       })),
       repos: this.repos.map((r) => ({
@@ -349,6 +351,7 @@ export class MemoryDesktopClient implements DesktopClient {
       })),
       activeSourceId: this.activeSourceId,
       sourceEpoch: this.sourceEpoch,
+      lxImporter: { pluginId: 's_lx_main', state: 'ready', importOnly: false },
       protocolMatrix: {
         lxV2: 'supported',
         ceruV3: 'planned',
@@ -1215,7 +1218,33 @@ export class MemoryDesktopClient implements DesktopClient {
       }
       return ok(undefined);
     },
-    getDiscover: async ({ section, scope }) => {
+    getHome: async ({ pluginId, providerKey, pageId }) => {
+      const plugin = this.getActiveCatalogPlugins().find(({ id }) => id === pluginId);
+      if (!plugin || providerKey !== 'demo' || pageId !== 'home') {
+        return fail({ code: 'UNKNOWN', message: '该曲库未提供此页面。', retryable: false });
+      }
+      const tracks = [...this.tracksMap.values()].filter((track) => track.providerId === pluginId).slice(0, 12);
+      const playlists = this.playlists.filter((playlist) => playlist.providerId === pluginId).slice(0, 8);
+      const nodes: HomeNodeDTO[] = [];
+      if (playlists.length) nodes.push({
+        type: 'section', id: 'playlists', title: '精选歌单',
+        children: [{
+          type: 'group', id: 'grid', layout: 'grid',
+          children: playlists.map((playlist, index) => ({
+            type: 'playlist', id: playlist.id, playlist, style: index === 0 ? 'feature' : 'cover', previewTracks: [],
+          })),
+        }],
+      });
+      if (tracks.length) nodes.push({
+        type: 'section', id: 'tracks', title: '新歌速递',
+        children: [{
+          type: 'group', id: 'grid', layout: 'grid', columns: 2,
+          children: tracks.map((track) => ({ type: 'track', id: track.id, track, style: 'row' })),
+        }],
+      });
+      return ok<HomePageDTO>({ title: pluginId === 'p_cat_ncm' ? '为你精选' : plugin.short, nodes, nextCursor: null });
+    },
+    getDiscover: async ({ section, scope, categoryId }) => {
       const activeCatalogs = this.getActiveCatalogPlugins();
       const targetPlugins =
         scope.kind === 'plugin'
@@ -1255,6 +1284,7 @@ export class MemoryDesktopClient implements DesktopClient {
           return tr ? matchTrack(tr) : false;
         });
       });
+      const categories = [...new Set(playlists.flatMap((pl) => pl.categoryTags ?? []))];
 
       const ranks = this.seed.ranks
         .map((rk) => {
@@ -1266,7 +1296,11 @@ export class MemoryDesktopClient implements DesktopClient {
             name: rk.name,
             playlistId: rk.playlistId,
             artwork: { kind: 'asset' as const, url: rk.artworkUrl },
-            previewTracks: matchedTracks.slice(0, 4),
+            previewTracks: matchedTracks.slice(0, 4).map((track) => ({
+              id: track.id,
+              title: track.title,
+              artistText: track.artistText,
+            })),
           };
         })
         .filter((rk) => scope.kind === 'all' || rk.previewTracks.length > 0);
@@ -1277,7 +1311,10 @@ export class MemoryDesktopClient implements DesktopClient {
         hasActiveCatalogs: true,
         sectionSupported: supportedPlugins.length > 0,
         editorials: supportedPlugins.length > 0 ? this.seed.editorials : [],
-        playlists: supportedPlugins.length > 0 ? playlists : [],
+        playlists: supportedPlugins.length > 0
+          ? playlists.filter((pl) => !categoryId || pl.categoryTags?.includes(categoryId)) : [],
+        playlistCategories: section === 'playlists' && supportedPlugins.length > 0
+          ? categories.map((name) => ({ id: name, name })) : [],
         ranks: supportedPlugins.length > 0 ? ranks : [],
         tracks: supportedPlugins.length > 0 ? tracks : [],
         partialErrors: [],

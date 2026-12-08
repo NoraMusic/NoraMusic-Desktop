@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { CatalogSearchState, PlayerSnapshot } from '../src/shared';
+import type { CatalogSearchState, MusicSourceDTO, PlayerSnapshot } from '../src/shared';
 import type { HostMusicSourceDTO, HostPluginsSnapshot as PluginsSnapshot, HostSourcesSnapshot as SourcesSnapshot } from '../src/main/contracts/plugin';
 import { NetworkBroker } from '../src/main/plugin/network';
 import { OFFICIAL_REPO_ID, OFFICIAL_REPO_URL } from '../src/main/plugin/repositories';
@@ -11,9 +11,7 @@ import { artifactFiles, EXAMPLES, SmokePluginNetwork, SOURCE_HOST, SOURCE_PERMIS
 
 const catalogs = [STUDIO, SESSIONS];
 const sources = [LUOXUE_SOURCE_ID, CERU_SOURCE_ID];
-const ids = [...catalogs, ...sources];
-const releaseAsset = /^\/NoraMusic\/NoraMusic-Plugins\/releases\/download\/(official-preview(?:-rejected|-update)?)\/([\w.-]+\.nmp)$/;
-const mediaUrl = `${EXAMPLES}/demo-media/tone.wav`;
+const releaseAsset = /^\/NoraMusic\/NoraMusic-Plugins\/releases\/download\/(official-preview(?:-rejected|-update|-importer)?)\/([\w.-]+\.nmp)$/;
 
 type StoreSmoke = Pick<Smoke, 'invoke' | 'call' | 'read' | 'until'> & { audible(): Promise<boolean> };
 
@@ -21,6 +19,7 @@ export async function smokeOfficialStore(
   smoke: StoreSmoke, { preview, restarting = false }: { preview?: OfficialStoreFixtureNetwork; restarting?: boolean },
 ): Promise<void> {
   const { invoke, call, until, read, audible } = smoke;
+  const ids = preview ? [...catalogs, ...sources] : [LUOXUE_SOURCE_ID];
   const initial = await invoke<PluginsSnapshot>('plugins:list');
   officialRepo(initial);
   if (!restarting) {
@@ -49,7 +48,8 @@ export async function smokeOfficialStore(
       assert.equal(installed.artifactSha256, candidate.artifactSha256);
       assert.equal(installed.installSource, 'store');
       const grants = installed.permissions.filter(({ required }) => required);
-      assert.deepEqual(grants.map(({ key }) => key), kind === 'source' ? [SOURCE_PERMISSION] : pluginId === SESSIONS ? ['catalog.read'] : []);
+      const resolver = kind === 'source' && (pluginId !== LUOXUE_SOURCE_ID || preview);
+      assert.deepEqual(grants.map(({ key }) => key), resolver ? [SOURCE_PERMISSION] : pluginId === SESSIONS ? ['catalog.read'] : []);
       if (grants.length) {
         const denied = await call('plugins:setEnabled', { pluginId, enabled: true });
         assert(!denied.ok && denied.error.code === 'PLUGIN_PERMISSION_REQUIRED');
@@ -64,16 +64,25 @@ export async function smokeOfficialStore(
       assert.equal(officialPlugin(enabled, pluginId).state, 'ready');
     }
     assert.equal((await read()).sources.activeSourceId, null);
-    await invoke('sources:activate', { sourceId: CERU_SOURCE_ID });
+    if (preview) await invoke('sources:activate', { sourceId: CERU_SOURCE_ID });
   }
   await until(async () => {
     const state = await invoke<PluginsSnapshot>('plugins:list');
     return ids.every((id) => officialPlugin(state, id).state === 'ready');
   });
   const activeSnapshot = await invoke<SourcesSnapshot>('sources:list');
-  const active = activeSnapshot.sources.find(({ id }) => id === activeSnapshot.activeSourceId);
-  assert(active && active.id === CERU_SOURCE_ID && active.handshakeStatus === 'ready');
-  assert.deepEqual(active.approvedOrigins, [SOURCE_HOST]);
+  if (!preview) {
+    assert.equal(activeSnapshot.lxImporter?.state, 'ready');
+    assert.deepEqual(activeSnapshot.sources, []);
+    assert.equal(activeSnapshot.activeSourceId, null);
+    console.log('PASS the official LX importer is signed, enabled and empty in a clean profile');
+    return;
+  }
+  if (!restarting) {
+    const active = activeSnapshot.sources.find(({ id }) => id === activeSnapshot.activeSourceId);
+    assert(active && active.id === CERU_SOURCE_ID && active.handshakeStatus === 'ready');
+    assert.deepEqual(active.approvedOrigins, [SOURCE_HOST]);
+  }
 
   const result = await invoke<CatalogSearchState>('catalog:search', {
     requestId: randomUUID(), scope: { kind: 'all' }, query: 'Nora', cursor: null,
@@ -82,32 +91,37 @@ export async function smokeOfficialStore(
   assert.deepEqual(result.providers.map(({ pluginId, status }) => [pluginId, status]).sort(), catalogs.map((id) => [id, 'ready']).sort());
   if (!restarting) {
     console.log('PASS official index, trusted .nmp downloads and explicit authorization for catalogs and music sources');
-    if (preview) {
-      const before = (await read()).sources;
-      const rangeCount = preview.audioRanges.length;
-      for (const sourceId of sources) {
-        const probe = await invoke<HostMusicSourceDTO>('sources:testSource', { sourceId });
-        assert.equal(probe.lastTest?.status, 'sample_ok', probe.lastTest?.message);
-      }
-      assert.deepEqual(preview.audioRanges.slice(rangeCount), ['bytes=0-0', 'bytes=0-0']);
-      const tested = (await read()).sources;
-      assert.equal(tested.activeSourceId, before.activeSourceId);
-      assert.equal(tested.sourceEpoch, before.sourceEpoch);
-      console.log('PASS both official music source tests read a sample without changing the active source');
-      preview.release = 'official-preview-rejected';
-      await verifyRejectedSourceUpdates();
-      preview.release = 'official-preview-update';
-      await verifyOfficialUpdates(preview);
+    const before = (await read()).sources;
+    const rangeCount = preview.audioRanges.length;
+    for (const sourceId of sources) {
+      const probe = await invoke<HostMusicSourceDTO>('sources:testSource', { sourceId });
+      assert.equal(probe.lastTest?.status, 'sample_ok', probe.lastTest?.message);
     }
-  }
-  for (const sourceId of sources) {
-    const selected = await invoke<SourcesSnapshot>('sources:activate', { sourceId });
-    assert.equal(selected.activeSourceId, sourceId);
-    assert.equal(selected.sources.find(({ id }) => id === sourceId)?.originType, 'plugin');
+    assert.deepEqual(preview.audioRanges.slice(rangeCount), ['bytes=0-0', 'bytes=0-0']);
+    const tested = (await read()).sources;
+    assert.equal(tested.activeSourceId, before.activeSourceId);
+    assert.equal(tested.sourceEpoch, before.sourceEpoch);
+    console.log('PASS both official music source tests read a sample without changing the active source');
+    preview.release = 'official-preview-rejected';
+    await verifyRejectedSourceUpdates();
+    preview.release = 'official-preview-update';
+    await verifyOfficialUpdates(preview);
+
+    for (const sourceId of sources) {
+      const selected = await invoke<SourcesSnapshot>('sources:activate', { sourceId });
+      assert.equal(selected.activeSourceId, sourceId);
+      assert.equal(selected.sources.find(({ id }) => id === sourceId)?.originType, 'plugin');
+      for (const pluginId of catalogs) await playSample(pluginId);
+    }
+    assert(preview.audioRanges.length >= sources.length * catalogs.length && preview.audioRanges.includes('bytes=0-'));
+    await verifyLxImporterUpdate(preview);
+  } else {
+    assert.equal(activeSnapshot.lxImporter?.state, 'ready');
+    const active = activeSnapshot.sources.find(({ id }) => id === activeSnapshot.activeSourceId);
+    assert(active?.originType === 'url' && active.pluginId === LUOXUE_SOURCE_ID);
     for (const pluginId of catalogs) await playSample(pluginId);
+    console.log('PASS the signed LX importer restores user selection and both catalogs play through the imported script');
   }
-  if (preview) assert(preview.audioRanges.length >= sources.length * catalogs.length && preview.audioRanges.includes('bytes=0-'));
-  console.log(`PASS ${restarting ? 'restored ' : ''}official LX and Ceru packages play and seek across both catalogs`);
   const finalState = await invoke<PluginsSnapshot>('plugins:list');
   console.log(JSON.stringify({
     repo: repo.url, activeSource: (await read()).sources.activeSourceId,
@@ -116,6 +130,30 @@ export async function smokeOfficialStore(
       return { id, version: pkg.version, sha256: pkg.artifactSha256 };
     }),
   }));
+
+  async function verifyLxImporterUpdate(network: OfficialStoreFixtureNetwork) {
+    const source = await invoke<MusicSourceDTO>('sources:importFromUrl', { url: `${EXAMPLES}/lx/nora-sample-lookup.js` });
+    await invoke('sources:activate', { sourceId: source.id });
+    const sample = result.items.find(({ providerId }) => providerId === STUDIO);
+    assert(sample);
+    const paused = await call('player:playTrack', { key: sample.key });
+    assert(!paused.ok && paused.error.code === 'PLUGIN_PERMISSION_REQUIRED');
+    await invoke('sources:approveOrigins', { sourceId: source.id, origins: [SOURCE_HOST] });
+    network.release = 'official-preview-importer';
+    await invoke('plugins:syncRepo', { repoId: OFFICIAL_REPO_ID });
+    const updated = officialPlugin(await invoke<PluginsSnapshot>('plugins:updatePlugin', { pluginId: LUOXUE_SOURCE_ID }), LUOXUE_SOURCE_ID);
+    assert.equal(updated.version, '1.1.0');
+    assert.equal(updated.previousVersion, '1.0.0');
+    assert.equal(updated.state, 'ready');
+    assert.deepEqual(updated.permissions, []);
+    const { sources: after } = await read();
+    assert.equal(after.lxImporter?.state, 'ready');
+    assert.equal(after.activeSourceId, source.id);
+    assert.deepEqual(after.sources.map(({ id }) => id), [source.id]);
+    assert.deepEqual(after.sources[0].approvedOrigins, [SOURCE_HOST]);
+    for (const pluginId of catalogs) await playSample(pluginId);
+    console.log('PASS a signed update converts the legacy LX resolver to the importer and preserves the selected user script and its grants');
+  }
 
   async function startSample(pluginId: string) {
     const track = result.items.find(({ providerId }) => providerId === pluginId);
@@ -267,8 +305,6 @@ export class OfficialStoreFixtureNetwork extends SmokePluginNetwork {
 }
 
 export class OfficialStoreLiveNetwork extends NetworkBroker {
-  private sawRange = false;
-
   override async request(options: NetworkRequest): Promise<Response> {
     if (options.url === OFFICIAL_REPO_URL) {
       try {
@@ -280,15 +316,6 @@ export class OfficialStoreLiveNetwork extends NetworkBroker {
         throw error;
       }
     }
-    const response = await super.request(options);
-    if (options.url === mediaUrl && response.status === 206 && /^bytes \d+-\d+\/\d+$/.test(response.headers.get('content-range') ?? '')) {
-      if (!this.sawRange) console.log('PASS official music source upstream HTTPS 206', response.headers.get('content-range'));
-      this.sawRange = true;
-    }
-    return response;
-  }
-
-  assertRange() {
-    assert(this.sawRange, 'The public music sample did not return HTTP 206 for playback');
+    return super.request(options);
   }
 }

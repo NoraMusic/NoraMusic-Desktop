@@ -12,7 +12,7 @@ import { HostError, record, text } from '../runtime/hostError';
 import { MAX_SCRIPT, readBoundedFile, sha256 } from './artifact';
 import { buildMusicInfo, inspectLx, QUALITIES, readHandshake } from './lxMetadata';
 import { normalizeOrigin } from './manifest';
-import { boundedBody, httpsUrl, requestHeaders, type NetworkBroker } from './network';
+import { boundedBody, httpsUrl, lxMediaUrl, requestHeaders, type NetworkBroker } from './network';
 import { guestHttp, timer, type PluginService } from './pluginService';
 import { OFFICIAL_REPO_ID } from './repositories';
 import { GuestRunner, type GuestTransportFactory } from './runnerClient';
@@ -21,6 +21,7 @@ import { CERU_SOURCE_ID, LUOXUE_SOURCE_ID } from './sourcePackage';
 interface Source {
   dto: MusicSourceDTO;
   fileName: string;
+  pendingApiOriginsOnly?: true;
 }
 
 interface Runtime {
@@ -34,7 +35,7 @@ interface Options {
   network: NetworkBroker;
   root: string;
   transport: GuestTransportFactory;
-  plugins: Pick<PluginService, 'playbackSources' | 'preparePlaybackSource' | 'resolvePlaybackSource' | 'testPlaybackSource' | 'uninstallPlugin'>;
+  plugins: Pick<PluginService, 'lxImporter' | 'playbackSources' | 'preparePlaybackSource' | 'resolvePlaybackSource' | 'testPlaybackSource' | 'uninstallPlugin'>;
   changed(state: HostSourcesSnapshot): void;
   activeChanged(change: SourceChange): void;
 }
@@ -47,6 +48,13 @@ interface CacheEntry {
 
 const SOURCE_LIMIT = 32;
 const CACHE_LIMIT = 128;
+// NoraMusic's old test script was distributed under both repository URLs, with LF or CRLF.
+const RETIRED_SAMPLE_DIGESTS = new Set([
+  'edf9d00a08706c0622224585cd4070c4f798cc60a06ef49bad38dcadd66ab645',
+  '1bd1e153989cb19e1ab093e2268ad2933a4dd9cccb95f751e8b9f8d21b340d6e',
+  '013d689c1cce604dcb1e267d0cd032e3b4d5ea048dc8e260d152011c505dda31',
+  'e7de506e59b7b110244636aeae7b2c50b312fc32bf6bf3d26c238fb9496b7cf7',
+]);
 const INSTALL_HINT: SourceInstallHint = {
   action: 'openPlugins', kind: 'source', repoId: OFFICIAL_REPO_ID, pluginIds: [LUOXUE_SOURCE_ID, CERU_SOURCE_ID],
   message: '尚未安装音乐源插件。请前往插件商店安装洛雪音源或澜音音源。',
@@ -59,6 +67,7 @@ export class LxService {
   private readonly runners = new Set<GuestRunner>();
   private readonly stopping = new AbortController();
   private legacyScope = new AbortController();
+  private lxWasAvailable = false;
   private runtime?: Runtime;
   private starting?: Promise<Runtime>;
   private activation?: { sourceId: string; controller: AbortController };
@@ -73,8 +82,20 @@ export class LxService {
       this.options.storage.read<Source>('lxSource'),
       this.options.storage.read<{ id: string }>('lxActive'),
     ]);
+    // Older versions mixed URL guesses, media redirects and actual API requests.
+    // Rediscover unconfirmed origins at request time and keep existing approvals.
+    const oldPrompts = sources.filter((row) => !row.pendingApiOriginsOnly && row.dto.pendingOrigins.length);
+    for (const row of oldPrompts) {
+      row.dto = {
+        ...row.dto,
+        pendingOrigins: [],
+        handshakeStatus: row.dto.handshakeStatus === 'needsPermission' ? 'untested' : row.dto.handshakeStatus,
+      };
+    }
+    if (oldPrompts.length) await this.options.storage.write(oldPrompts.map((row) => this.entry(row, row.dto)));
     for (const row of sources) this.rows.set(row.dto.id, row);
-    if (active && (this.plugin(active.id)?.pluginState === 'ready' || (this.rows.has(active.id) && this.legacyAvailable()))) {
+    this.lxWasAvailable = this.legacyAvailable();
+    if (active && (this.plugin(active.id)?.pluginState === 'ready' || this.scriptAvailable(active.id))) {
       this.epoch.activate(active.id);
     } else if (active) {
       await this.writeActive(null);
@@ -84,50 +105,39 @@ export class LxService {
 
   list(): HostSourcesSnapshot {
     const { activeSourceId, epoch } = this.epoch.snapshot();
-    const plugins = this.options.plugins.playbackSources();
-    const legacyOwner = this.legacyOwner(plugins);
-    const legacy = legacyOwner ? [...this.rows.values()].map(({ dto }) => ({ ...dto, pluginId: legacyOwner })) : [];
+    const sources = this.options.plugins.playbackSources();
+    const lxImporter = this.lxImporter(sources);
+    const plugins = lxImporter?.importOnly ? [] : sources;
+    const scripts = lxImporter?.state === 'ready' ? [...this.rows.values()]
+      .filter(({ dto }) => !lxImporter.importOnly || !RETIRED_SAMPLE_DIGESTS.has(dto.scriptDigest))
+      .map(({ dto }) => ({ ...dto, pluginId: lxImporter.pluginId })) : [];
     return {
-      sources: [...plugins, ...legacy].map((dto) => ({
+      sources: [...plugins, ...scripts].map((dto) => ({
         ...structuredClone(dto), active: dto.id === activeSourceId,
         ...(this.pluginTests.has(dto.id) && { lastTest: this.pluginTests.get(dto.id) }),
       })),
       activeSourceId, sourceEpoch: epoch, protocolMatrix: { lxV2: 'supported', ceruV3: 'resolveOnly' },
-      ...(!plugins.length && { installHint: structuredClone(INSTALL_HINT) }),
+      ...(lxImporter && { lxImporter }),
+      ...(!lxImporter && !plugins.length && { installHint: structuredClone(INSTALL_HINT) }),
     };
+  }
+
+  pluginsChanged(): HostSourcesSnapshot {
+    this.reconcileImporter();
+    return this.list();
   }
 
   pluginInvalidated(pluginId: string, replacementReady: boolean): void {
     this.pluginTests.delete(pluginId);
-    const revokeLegacy = this.plugin(pluginId)?.protocol === 'lx' && !this.legacyAvailable();
-    if (this.activation?.sourceId === pluginId
-      || (revokeLegacy && this.activation && this.rows.has(this.activation.sourceId))) {
-      this.abortActivation();
-    }
-    const activeId = this.epoch.snapshot().activeSourceId;
-    const wasActive = activeId === pluginId;
-    if (revokeLegacy) {
-      this.legacyScope.abort();
-      this.legacyScope = new AbortController();
-    }
-    const activeLegacy = revokeLegacy && activeId !== null && this.rows.has(activeId);
-    const unavailable = (wasActive && !replacementReady) || activeLegacy;
-    if (unavailable) {
-      this.epoch.deactivate();
-      this.dropActiveRuntime();
-      void this.serial(async () => {
-        if (this.epoch.snapshot().activeSourceId === null) await this.writeActive(null);
-      }).catch(() => {});
-    } else if (wasActive) {
+    this.reconcileImporter();
+    if (this.activation?.sourceId === pluginId) this.abortActivation();
+    const wasActive = this.epoch.snapshot().activeSourceId === pluginId;
+    if (wasActive && !replacementReady) this.clearSelection();
+    else if (wasActive) {
       this.epoch.activate(pluginId);
       this.cache.clear();
     }
-    this.options.activeChanged({ selectionChanged: wasActive, revokedSourceId: pluginId, unavailable: wasActive && unavailable });
-    if (revokeLegacy) {
-      for (const id of this.rows.keys()) this.options.activeChanged({
-        selectionChanged: activeLegacy && id === activeId, revokedSourceId: id, unavailable: activeLegacy && id === activeId,
-      });
-    }
+    this.options.activeChanged({ selectionChanged: wasActive, revokedSourceId: pluginId, unavailable: wasActive && !replacementReady });
     this.changed();
   }
 
@@ -205,14 +215,12 @@ export class LxService {
         });
       }
       if (!row) throw new HostError('SOURCE_REQUIRED', '找不到此音乐源。');
-      if (row.dto.pendingOrigins.length) throw permission(sourceId);
       candidate = await this.launch(row, signal);
       const ready = candidate;
       return await this.serial(async () => {
         signal.throwIfAborted();
         if (this.rows.get(sourceId) !== row) throw new DOMException('Cancelled', 'AbortError');
         this.requireLegacyAdapter();
-        if (row.dto.pendingOrigins.length) throw permission(sourceId);
         const next = this.ready(row, ready.capabilities);
         await this.options.storage.write([this.entry(row, next), { namespace: 'lxActive', id: 'active', value: { id: sourceId } }]);
         if (signal.aborted) {
@@ -262,7 +270,8 @@ export class LxService {
     if (this.testing) throw new HostError('UNKNOWN', '正在测试另一个音乐源。', true);
     this.testing = true;
     const started = performance.now();
-    const signal = AbortSignal.any([this.stopping.signal, this.legacyScope.signal, AbortSignal.timeout(12_000)]);
+    const scope = this.legacyScope.signal;
+    const signal = AbortSignal.any([this.stopping.signal, scope, AbortSignal.timeout(12_000)]);
     let test: Runtime | undefined;
     let status: MusicSourceDTO['handshakeStatus'] = 'failed';
     let result: NonNullable<MusicSourceDTO['lastTest']>['status'] = 'failed';
@@ -273,15 +282,13 @@ export class LxService {
       result = 'handshake_ok';
       message = 'LX 握手可用。';
       const sample = this.options.library.findRemoteTrack([...test.capabilities.keys()]);
-      if (sample && !row.dto.pendingOrigins.length) {
+      if (sample) {
         const resolved = await this.resolveOn(row, test, sample, 'flac24bit', signal);
         const response = await resolved.media.open({ method: 'GET', range: 'bytes=0-0', signal });
         await response.body?.cancel().catch(() => {});
         if (![200, 206].includes(response.status)) throw new HostError('SOURCE_RESOLVE_FAILED', '样本媒体请求失败。', true);
         result = 'sample_ok';
         message = `样本解址与媒体读取成功（${resolved.quality}）。`;
-      } else if (row.dto.pendingOrigins.length) {
-        message = 'LX 握手可用，确认待授权域后可继续测试播放。';
       } else message = 'LX 握手可用，搜索相应平台的曲目后可测试样本。';
     } catch (error) {
       if (signal.aborted && signal.reason?.name === 'AbortError') throw signal.reason;
@@ -293,7 +300,8 @@ export class LxService {
       this.testing = false;
     }
     return this.serial(async () => {
-      if (this.rows.get(sourceId) !== row) throw new DOMException('Cancelled', 'AbortError');
+      scope.throwIfAborted();
+      if (this.rows.get(sourceId) !== row || !this.scriptAvailable(sourceId)) throw new DOMException('Cancelled', 'AbortError');
       const next = {
         ...(test ? this.ready(row, test.capabilities) : row.dto),
         handshakeStatus: row.dto.pendingOrigins.length ? 'needsPermission' as const : status,
@@ -338,6 +346,10 @@ export class LxService {
   resolve: ResolveRemote = async (track, preferred, signal, refresh) => {
     const { activeSourceId } = this.epoch.snapshot();
     if (!activeSourceId) {
+      if (this.options.plugins.lxImporter()) {
+        this.requireLegacyAdapter();
+        throw new HostError('SOURCE_REQUIRED', '请先导入并选用一个洛雪音源。', true, 'chooseSource');
+      }
       if (!this.options.plugins.playbackSources().length) throw new HostError('SOURCE_REQUIRED', INSTALL_HINT.message, true, INSTALL_HINT.action, INSTALL_HINT.repoId);
       throw new HostError('SOURCE_REQUIRED', '请先选用一个音乐源。', true, 'chooseSource');
     }
@@ -423,8 +435,8 @@ export class LxService {
       try {
         const result = await runtime.runner.invoke('lx.musicUrl', { source: platform, action: 'musicUrl', info: { type: quality, musicInfo } }, 7000, signal);
         const descriptor = typeof result === 'string' ? { url: result } : record(result);
-        const url = httpsUrl(text(descriptor.url, 4096));
-        await this.authorize(row, url.origin);
+        const url = lxMediaUrl(text(descriptor.url, 4096));
+        this.requireAvailable(row);
         const expiresAt = Number.isSafeInteger(descriptor.expiresAt) && Number(descriptor.expiresAt) > 0
           ? Number(descriptor.expiresAt) : undefined;
         if (expiresAt !== undefined && expiresAt <= Date.now()) continue;
@@ -433,13 +445,10 @@ export class LxService {
         const media: RemoteMedia = {
           kind: 'remote', sourceId: row.dto.id, expiresAt,
           open: ({ method, range, signal }) => this.options.network.request({
-            url: url.href, method, signal: AbortSignal.any([signal, lifetime]), headers: { ...headers, ...(range ? { range } : {}) },
-            authorize: (origin) => {
-              this.requireOrigin(row, origin);
-            },
-          }).catch(async (error) => {
-            if (error instanceof OriginRequired) await this.addPending(row, error.origin);
-            throw error;
+            url: url.href, method, signal: AbortSignal.any([signal, lifetime, this.stopping.signal]),
+            headers: { ...headers, ...(range ? { range } : {}) },
+            // Each CDN hop is validated by NetworkBroker. Its response never goes back to the script.
+            authorize: () => this.requireAvailable(row),
           }),
         };
         return { media, quality };
@@ -468,7 +477,7 @@ export class LxService {
       networkCount++;
       try {
         return await guestHttp(this.options.network, { ...input, url: args.url },
-          (origin) => this.requireOrigin(row, origin), call.signal);
+          (origin) => this.requireApiOrigin(row, origin), call.signal, 'lx');
       } catch (error) {
         if (error instanceof OriginRequired) await this.addPending(row, error.origin);
         throw error;
@@ -478,7 +487,6 @@ export class LxService {
     try {
       const dto = row.dto;
       const result = await runner.start('lx', artifact.script, { name: dto.name, version: dto.version, author: dto.author, description: dto.description }, signal);
-      if (row.dto.pendingOrigins.length && !result) throw permission(dto.id);
       return { runner, capabilities: readHandshake(result) };
     } catch (error) {
       this.closeRuntime({ runner, capabilities: new Map() });
@@ -486,18 +494,14 @@ export class LxService {
     }
   }
 
-  private requireOrigin(row: Source, origin: string): void {
+  private requireAvailable(row: Source): void {
     this.stopping.signal.throwIfAborted();
-    if (!this.legacyAvailable() || this.rows.get(row.dto.id) !== row) throw new DOMException('Cancelled', 'AbortError');
-    if (!row.dto.approvedOrigins.includes(origin)) throw new OriginRequired(row.dto.id, origin);
+    if (!this.scriptAvailable(row.dto.id) || this.rows.get(row.dto.id) !== row) throw new DOMException('Cancelled', 'AbortError');
   }
 
-  private async authorize(row: Source, origin: string): Promise<void> {
-    try { this.requireOrigin(row, origin); }
-    catch (error) {
-      if (error instanceof OriginRequired) await this.addPending(row, error.origin);
-      throw error;
-    }
+  private requireApiOrigin(row: Source, origin: string): void {
+    this.requireAvailable(row);
+    if (!row.dto.approvedOrigins.includes(origin)) throw new OriginRequired(row.dto.id, origin);
   }
 
   private addPending(row: Source, origin: string): Promise<void> {
@@ -514,6 +518,9 @@ export class LxService {
       this.requireLegacyAdapter();
       const draft = inspectLx(bytes, fileName);
       if (draft.kind !== 'lx') throw new HostError('SOURCE_UNSUPPORTED_PLATFORM', '请选择可识别的 LX .js 音源。');
+      if (this.options.plugins.lxImporter() && RETIRED_SAMPLE_DIGESTS.has(draft.dto.scriptDigest)) {
+        throw new HostError('SOURCE_UNSUPPORTED_PLATFORM', '这是旧版 NoraMusic 联调脚本，请导入你的洛雪音源。');
+      }
       const existing = [...this.rows.values()].find(({ dto }) => dto.scriptDigest === draft.dto.scriptDigest);
       if (existing) return { ...existing.dto, active: this.epoch.snapshot().activeSourceId === existing.dto.id };
       if (this.rows.size >= SOURCE_LIMIT) throw new HostError('UNKNOWN', '已保存的音乐源达到上限。');
@@ -522,7 +529,7 @@ export class LxService {
       const dto: MusicSourceDTO = {
         ...draft.dto, name, id, short: name.slice(0, 12), protocol: 'lx', supportedInV1: true,
         originType: origin.type, sourceUrl: origin.url ?? fileName, active: false,
-        handshakeStatus: draft.dto.pendingOrigins.length ? 'needsPermission' : 'untested', approvedOrigins: [],
+        handshakeStatus: 'untested', approvedOrigins: [],
       };
       await mkdir(this.options.root, { recursive: true });
       const path = this.scriptPath(dto.scriptDigest);
@@ -580,14 +587,57 @@ export class LxService {
     return this.changed().sources.find(({ id }) => id === source.id)!;
   }
 
-  private plugin(id: string): HostMusicSourceDTO | undefined { return this.options.plugins.playbackSources().find((source) => source.id === id); }
-  private legacyOwner(plugins = this.options.plugins.playbackSources()): string | undefined {
-    const lx = plugins.filter(({ protocol, pluginState }) => protocol === 'lx' && pluginState === 'ready');
-    return lx.find(({ id }) => id === LUOXUE_SOURCE_ID)?.id ?? lx[0]?.id;
+  private plugin(id: string): HostMusicSourceDTO | undefined {
+    if (!this.options.plugins.lxImporter()) return this.options.plugins.playbackSources().find((source) => source.id === id);
   }
-  private legacyAvailable(): boolean { return this.legacyOwner() !== undefined; }
+  private lxImporter(plugins?: HostMusicSourceDTO[]): HostSourcesSnapshot['lxImporter'] {
+    const importer = this.options.plugins.lxImporter();
+    if (importer) return importer;
+    const lx = (plugins ?? this.options.plugins.playbackSources())
+      .filter(({ protocol, pluginState }) => protocol === 'lx' && pluginState === 'ready');
+    const legacy = lx.find(({ id }) => id === LUOXUE_SOURCE_ID) ?? lx[0];
+    if (legacy) return { pluginId: legacy.id, state: 'ready', importOnly: false };
+  }
+  private legacyAvailable(): boolean { return this.lxImporter()?.state === 'ready'; }
+  private scriptAvailable(id: string): boolean {
+    const row = this.rows.get(id);
+    return Boolean(row && this.legacyAvailable()
+      && (!this.options.plugins.lxImporter() || !RETIRED_SAMPLE_DIGESTS.has(row.dto.scriptDigest)));
+  }
+  private reconcileImporter(): void {
+    const available = this.legacyAvailable();
+    const lostImporter = this.lxWasAvailable && !available;
+    this.lxWasAvailable = available;
+    if (lostImporter) {
+      this.legacyScope.abort();
+      this.legacyScope = new AbortController();
+    }
+    const outOfScope = (id: string) => this.rows.has(id) ? !this.scriptAvailable(id) : Boolean(this.options.plugins.lxImporter());
+    if (this.activation && outOfScope(this.activation.sourceId)) this.abortActivation();
+    const { activeSourceId } = this.epoch.snapshot();
+    if (activeSourceId && outOfScope(activeSourceId)) {
+      this.clearSelection();
+      this.options.activeChanged({ selectionChanged: true, revokedSourceId: activeSourceId, unavailable: true });
+    }
+    if (lostImporter) {
+      for (const id of this.rows.keys()) {
+        if (id !== activeSourceId) this.options.activeChanged({ selectionChanged: false, revokedSourceId: id });
+      }
+    }
+  }
+  private clearSelection(): void {
+    this.epoch.deactivate();
+    this.dropActiveRuntime();
+    void this.serial(async () => {
+      if (this.epoch.snapshot().activeSourceId === null) await this.writeActive(null);
+    }).catch(() => {});
+  }
   private requireLegacyAdapter(): void {
-    if (!this.legacyAvailable()) throw new HostError('SOURCE_REQUIRED', '请先在插件商店安装并启用洛雪音源，再导入 LX 脚本。', true, 'openPlugins', LUOXUE_SOURCE_ID);
+    if (this.legacyAvailable()) return;
+    if (this.options.plugins.lxImporter()) {
+      throw new HostError('SOURCE_REQUIRED', '请在音乐源设置中启用洛雪音源插件。', true, 'chooseSource');
+    }
+    throw new HostError('SOURCE_REQUIRED', '请先在插件中心安装并启用洛雪音源，再导入 LX 脚本。', true, 'openPlugins', LUOXUE_SOURCE_ID);
   }
   private writeActive(id: string | null): Promise<void> {
     return this.options.storage.write([{ namespace: 'lxActive', id: 'active', ...(id ? { value: { id } } : {}) }]);
@@ -606,14 +656,18 @@ export class LxService {
   }
   private require(id: string): Source {
     const row = this.rows.get(id);
-    if (!row) throw new HostError('SOURCE_REQUIRED', '找不到此音乐源。');
+    if (!row || (this.options.plugins.lxImporter() && RETIRED_SAMPLE_DIGESTS.has(row.dto.scriptDigest))) {
+      throw new HostError('SOURCE_REQUIRED', '找不到此音乐源。');
+    }
     return row;
   }
   private scriptPath(digest: string): string {
     if (!/^[0-9a-f]{64}$/.test(digest)) throw new HostError('SOURCE_RESOLVE_FAILED', '音源文件摘要无效。');
     return join(this.options.root, `${digest}.js`);
   }
-  private entry(row: Source, dto: MusicSourceDTO) { return { namespace: 'lxSource', id: dto.id, value: { ...row, dto } }; }
+  private entry(row: Source, dto: MusicSourceDTO) {
+    return { namespace: 'lxSource', id: dto.id, value: { ...row, dto, pendingApiOriginsOnly: true } };
+  }
   private async save(row: Source, dto: MusicSourceDTO): Promise<void> {
     await this.options.storage.write([this.entry(row, dto)]);
     row.dto = dto;
@@ -632,9 +686,6 @@ export class LxService {
 
 class OriginRequired extends HostError {
   constructor(id: string, readonly origin: string) {
-    super('PLUGIN_PERMISSION_REQUIRED', '音源需要连接待授权的网络域。', true, 'grantPermission', id);
+    super('PLUGIN_PERMISSION_REQUIRED', '音源脚本需要访问待授权的接口域名。', true, 'grantPermission', id);
   }
-}
-function permission(id: string) {
-  return new HostError('PLUGIN_PERMISSION_REQUIRED', '请先核对并授权此音源的网络域。', true, 'grantPermission', id);
 }

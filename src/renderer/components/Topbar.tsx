@@ -29,24 +29,20 @@ export const Topbar: React.FC = () => {
         ? activeCatalogs
         : activeCatalogs.filter((p) => p.id === nav.discoverPlugin);
     if (scopedCatalogs.length === 0) return [];
-    const supported = new Set<DiscoverSection>();
-    for (const p of scopedCatalogs) {
-      const sections: DiscoverSection[] =
-        p.discoverSections && p.discoverSections.length > 0
-          ? p.discoverSections
-          : ['recommend', 'ranks', 'playlists'];
-      for (const s of sections) supported.add(s);
-    }
+    // Only older discovery providers expose these built-in tabs.
+    const supported = new Set(scopedCatalogs.flatMap((p) => p.discoverSections ?? []));
+    supported.add('recommend');
+    if (supported.size === 1) return [];
     return DISCOVER_TABS.filter((t) => supported.has(t.id));
   }, [pluginsSnap.plugins, nav.discoverPlugin]);
 
   useEffect(() => {
     if (
       nav.view === 'discover' &&
-      visibleDiscoverTabs.length > 0 &&
+      nav.discoverTab !== 'recommend' &&
       !visibleDiscoverTabs.some((t) => t.id === nav.discoverTab)
     ) {
-      nav.setDiscoverTab(visibleDiscoverTabs[0].id);
+      nav.setDiscoverTab('recommend');
     }
   }, [nav, visibleDiscoverTabs]);
 

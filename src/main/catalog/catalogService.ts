@@ -1,28 +1,34 @@
 import { randomUUID } from 'node:crypto';
 import { trackKeyToId } from '../../shared';
 import type {
-  CatalogScope, CatalogSearchState, DesktopError, DiscoverSection, DiscoverSnapshot, PlaylistDetail,
-  PlaylistSummary, ProviderSearchStatus, TrackSummary,
+  CatalogScope, CatalogSearchState, DesktopError, DiscoverPlaylistCategory, DiscoverSection, DiscoverSnapshot, HomePageDTO,
+  HomeRoute, PlaylistDetail, PlaylistSummary, ProviderSearchStatus, TrackSummary,
 } from '../../shared';
 import { HostError, errorResult, record, text } from '../runtime/hostError';
 import { NO_ARTWORK, type LibraryService, type RemoteTrack } from '../library/libraryService';
 import { QUALITIES, readSourceBinding } from '../plugin/lxMetadata';
+import { homePageId, projectHome } from './homePage';
 import type { CatalogProviderRegistration } from './providerRegistry';
 import type { RemoteArtwork } from './remoteArtwork';
 
 type PageInput = { cursor: string | null; limit: number; signal: AbortSignal };
+type DiscoverInput = PageInput & { section: DiscoverSection; categoryId?: string; includeCategories?: boolean };
 type Registration = CatalogProviderRegistration & { generation: number };
 export interface CatalogProvider {
   registration: Registration;
   allowsArtworkOrigin?(origin: string): boolean;
   search(input: PageInput & { query: string }): Promise<unknown>;
-  discover(input: PageInput & { section: DiscoverSection }): Promise<unknown>;
+  home?(input: PageInput & { pageId: string; selection?: string }): Promise<unknown>;
+  discover(input: DiscoverInput): Promise<unknown>;
   getPlaylist(input: PageInput & { playlistId: string }): Promise<unknown>;
 }
 interface Provider {
   api: CatalogProvider;
   signal: AbortSignal;
-  artwork(value: unknown): TrackSummary['artwork'];
+  artwork(value: unknown, lookup?: unknown, lookupOrigins?: unknown): TrackSummary['artwork'];
+  categories?: { items: DiscoverPlaylistCategory[]; expiresAt: number };
+  homePages: PageCache<HomePageDTO>;
+  playlistPages: PageCache<PlaylistDetail>;
 }
 interface PageState {
   provider: Provider;
@@ -42,6 +48,8 @@ interface SearchSession {
 
 const PAGE_SIZE = 30;
 const MAX_RESULTS = 2000;
+const CATEGORY_TTL = 10 * 60_000;
+const PAGE_TTL = 2 * 60_000;
 const DISCOVER_SECTIONS: DiscoverSection[] = ['recommend', 'ranks', 'playlists'];
 
 export class CatalogService {
@@ -62,10 +70,15 @@ export class CatalogService {
     if (this.providers.has(key)) throw new HostError('UNKNOWN', 'Provider 已经注册。');
     const controller = new AbortController();
     const scope = randomUUID();
-    const entry = {
+    const entry: Provider = {
       api, signal: controller.signal,
-      artwork: (value: unknown) => this.remoteArtwork?.issue(value, scope, controller.signal,
-        (origin) => api.allowsArtworkOrigin?.(origin) === true) ?? NO_ARTWORK,
+      homePages: new PageCache(16), playlistPages: new PageCache(8),
+      artwork: (value, lookup, lookupOrigins) => {
+        const allows = (origin: string) => api.allowsArtworkOrigin?.(origin) === true;
+        const direct = this.remoteArtwork?.issue(value, scope, controller.signal, allows);
+        if (direct?.kind === 'remote') return direct;
+        return this.remoteArtwork?.issue(lookup, scope, controller.signal, allows, true, lookupOrigins) ?? NO_ARTWORK;
+      },
     };
     this.providers.set(key, entry);
     this.generation++;
@@ -160,20 +173,85 @@ export class CatalogService {
     if (this.current?.id === id) this.current.controller.abort();
   }
 
-  async discover(section: DiscoverSection, scope: CatalogScope): Promise<DiscoverSnapshot> {
+  async home(route: HomeRoute, cursor: string | null): Promise<HomePageDTO> {
+    const pageId = homePageId(route.pageId);
+    const provider = this.providers.get(providerKey(route));
+    if (!provider) throw new HostError('UNKNOWN', '该页面的曲库已停用或不可用。', true, 'openPlugins');
+    return await provider.homePages.get(JSON.stringify([pageId, route.selection, cursor]),
+      () => this.loadHome(provider, pageId, route.selection, cursor));
+  }
+
+  private async loadHome(provider: Provider, pageId: string, selection: string | undefined, cursor: string | null): Promise<HomePageDTO> {
+    const { api } = provider;
+    const signal = AbortSignal.any([provider.signal, AbortSignal.timeout(12_000)]);
+    const params = { cursor, limit: PAGE_SIZE, signal };
+    const nativeHome = api.registration.methods.includes('home') && api.home;
+    let raw: unknown;
+    if (nativeHome) {
+      raw = await this.limit.run(signal, () => nativeHome.call(api, { ...params, pageId, selection }));
+    } else if (pageId === 'home' && !selection && api.registration.methods.includes('discover')
+      && (api.registration.discoverSections ?? DISCOVER_SECTIONS).includes('recommend')) {
+      const page = record(await this.limit.run(signal, () => api.discover({ ...params, section: 'recommend' })));
+      raw = {
+        nodes: readItems(page.items).map((value, index) => {
+          const row = record(value);
+          return typeof row.trackId === 'string'
+            ? { type: 'track', id: `track-${index}`, track: row }
+            : { type: 'playlist', id: `playlist-${index}`, playlist: row };
+        }),
+        nextCursor: page.nextCursor,
+      };
+    } else {
+      throw new HostError('UNKNOWN', '该曲库未提供此页面。');
+    }
+    signal.throwIfAborted();
+    const songs = new Map<string, RemoteTrack>();
+    const result = projectHome(raw, {
+      track: (value) => {
+        const song = track(value, provider);
+        const previous = songs.get(song.track.id);
+        songs.set(song.track.id, previous ? mergeTracks(previous, song) : song);
+        return song.track;
+      },
+      playlist: (value) => playlistSummary(record(value), provider),
+      playlistId: (value) => catalogPlaylistId(provider, text(value)),
+      previewTracks: rankPreviewTracks,
+      artwork: provider.artwork,
+    });
+    if (songs.size) await this.library.rememberRemote([...songs.values()], signal);
+    signal.throwIfAborted();
+    return {
+      ...result,
+      nextCursor: result.nextCursor === cursor ? null : result.nextCursor,
+    };
+  }
+
+  async discover(section: DiscoverSection, scope: CatalogScope, categoryId?: string): Promise<DiscoverSnapshot> {
     const providers = this.select(scope, 'discover')
       .filter(({ api }) => (api.registration.discoverSections ?? DISCOVER_SECTIONS).includes(section));
+    const selected = section === 'playlists' && categoryId ? this.playlistCategories(providers, scope).get(categoryId) : undefined;
+    const relevant = section === 'playlists' && categoryId ? providers.filter((entry) => selected?.sources.has(entry)) : providers;
     const output: DiscoverSnapshot = {
       section, scope, hasActiveCatalogs: this.select(scope).length > 0, sectionSupported: providers.length > 0,
       editorials: [], playlists: [], ranks: [], tracks: [], partialErrors: [],
     };
-    const limit = AbortSignal.timeout(8000);
-    const entries = await Promise.all(providers.map(async (provider) => {
+    const limit = AbortSignal.timeout(12_000);
+    const entries = await Promise.all(relevant.map(async (provider) => {
       const { api, signal: providerSignal } = provider;
       const signal = AbortSignal.any([limit, providerSignal]);
+      const category = selected?.sources.get(provider);
+      const includeCategories = section === 'playlists' && !category && (provider.categories?.expiresAt ?? 0) <= Date.now();
       try {
-        const raw = record(await this.limit.run(signal, () => api.discover({ section, cursor: null, limit: PAGE_SIZE, signal })));
+        const raw = record(await this.limit.run(signal, () => api.discover({
+          section, cursor: null, limit: PAGE_SIZE, signal,
+          ...(category ? { categoryId: category } : {}),
+          ...(includeCategories ? { includeCategories: true } : {}),
+        })));
         signal.throwIfAborted();
+        if (includeCategories && raw.playlistCategoriesUnavailable !== true) {
+          // Missing metadata is valid for older plugins. They continue to serve the unfiltered page.
+          provider.categories = { items: readCategories(raw.playlistCategories), expiresAt: Date.now() + CATEGORY_TTL };
+        }
         const songs: RemoteTrack[] = [];
         const playlists: PlaylistSummary[] = [];
         const ranks: DiscoverSnapshot['ranks'] = [];
@@ -182,29 +260,61 @@ export class CatalogService {
           if (typeof row.trackId === 'string') { songs.push(track(row, provider)); continue; }
           const detail = playlistSummary(row, provider);
           if (section === 'ranks') {
-            const preview = tracks(row.previewTracks ?? [], provider);
-            songs.push(...preview);
-            ranks.push({ id: detail.id, playlistId: detail.id, name: detail.name, artwork: detail.artwork, previewTracks: preview.map((entry) => entry.track) });
+            ranks.push({
+              id: detail.id, playlistId: detail.id, name: detail.name, artwork: detail.artwork,
+              previewTracks: rankPreviewTracks(row.previewTracks, detail.id), group: optional(row.rankGroup, 64),
+            });
           } else playlists.push(detail);
         }
-        return { songs, playlists, ranks };
+        const categoryError = raw.playlistCategoriesUnavailable === true ? {
+          pluginId: api.registration.pluginId, pluginName: api.registration.pluginName,
+          error: catalogError(new HostError('UNKNOWN', '歌单分类加载失败。', true)),
+        } : undefined;
+        return { songs, playlists, ranks, error: categoryError };
       } catch (error) {
         return { error: { pluginId: api.registration.pluginId, pluginName: api.registration.pluginName, error: catalogError(error) } };
       }
     }));
     const songs = new Map<string, RemoteTrack>();
     for (const entry of entries) {
-      if (entry.error) { output.partialErrors.push(entry.error); continue; }
-      output.playlists.push(...entry.playlists!);
-      output.ranks.push(...entry.ranks!);
-      for (const item of entry.songs!) {
+      if (entry.error) output.partialErrors.push(entry.error);
+      output.playlists.push(...(entry.playlists ?? []));
+      output.ranks.push(...(entry.ranks ?? []));
+      for (const item of entry.songs ?? []) {
         const previous = songs.get(item.track.id);
         songs.set(item.track.id, previous ? mergeTracks(previous, item) : item);
       }
     }
+    if (section === 'playlists') {
+      output.playlistCategories = [...this.playlistCategories(providers, scope).values()]
+        .map(({ category }) => category).sort((a, b) => Number(Boolean(b.hot)) - Number(Boolean(a.hot)));
+    }
     output.tracks = [...songs.values()].map((item) => item.track);
     await this.library.rememberRemote([...songs.values()]);
     return output;
+  }
+
+  private playlistCategories(providers: Provider[], scope: CatalogScope) {
+    const categories = new Map<string, { category: DiscoverPlaylistCategory; sources: Map<Provider, string> }>();
+    const active = providers.filter((provider) => !provider.signal.aborted);
+    const length = Math.max(0, ...active.map((provider) => provider.categories?.items.length ?? 0));
+    // Interleave so one platform doesn't supply every visible shortcut in the combined view.
+    for (let i = 0; i < length; i++) {
+      for (const provider of active) {
+        const item = provider.categories?.items[i];
+        if (!item) continue;
+        const id = scope.kind === 'all' ? item.name.normalize('NFKC').toLowerCase()
+          : JSON.stringify([provider.api.registration.providerKey, item.id]);
+        let result = categories.get(id);
+        if (!result) {
+          result = { category: { ...item, id }, sources: new Map() };
+          categories.set(id, result);
+        }
+        result.category.hot ||= item.hot;
+        if (!result.sources.has(provider)) result.sources.set(provider, item.id);
+      }
+    }
+    return categories;
   }
 
   async playlist(scope: CatalogScope, playlistId: string, cancellation?: AbortSignal): Promise<PlaylistDetail> {
@@ -223,9 +333,10 @@ export class CatalogService {
       signal.throwIfAborted();
       playlist ??= playlistSummary({ ...record(raw.playlist), playlistId: rawId }, provider);
       for (const item of tracks(raw.items, provider)) result.set(item.track.id, item);
-      cursor = readCursor(raw.nextCursor);
-      if (!cursor || visited.has(cursor) || result.size >= MAX_RESULTS) break;
-      visited.add(cursor);
+      const next = readCursor(raw.nextCursor);
+      if (!next || next === cursor || visited.has(next) || result.size >= MAX_RESULTS) break;
+      visited.add(next);
+      cursor = next;
     }
     await this.library.rememberRemote([...result.values()], signal);
     signal.throwIfAborted();
@@ -233,6 +344,31 @@ export class CatalogService {
     return {
       playlist: { ...playlist!, trackIds: found.map(({ id }) => id), trackCount: found.length, subtitle: `${found.length} 首歌曲` },
       tracks: found,
+    };
+  }
+
+  async playlistPage(scope: CatalogScope, playlistId: string, cursor: string | null = null): Promise<PlaylistDetail> {
+    const [pluginId, key, rawId] = splitPlaylistId(playlistId);
+    const provider = this.select(scope, 'getPlaylist').find(({ api }) =>
+      api.registration.pluginId === pluginId && api.registration.providerKey === key);
+    if (!provider) throw new HostError('UNKNOWN', '该歌单的曲库已停用或不可用。', true, 'openPlugins');
+    return await provider.playlistPages.get(JSON.stringify([rawId, cursor]), () => this.loadPlaylistPage(provider, rawId, cursor));
+  }
+
+  private async loadPlaylistPage(provider: Provider, rawId: string, cursor: string | null): Promise<PlaylistDetail> {
+    const signal = AbortSignal.any([provider.signal, AbortSignal.timeout(12_000)]);
+    const raw = record(await this.limit.run(signal, () =>
+      provider.api.getPlaylist({ playlistId: rawId, cursor, limit: 50, signal })));
+    signal.throwIfAborted();
+    const pageItems = tracks(raw.items, provider);
+    await this.library.rememberRemote(pageItems, signal);
+    signal.throwIfAborted();
+    const playlist = playlistSummary({ ...record(raw.playlist), playlistId: rawId }, provider);
+    const next = readCursor(raw.nextCursor);
+    return {
+      playlist,
+      tracks: pageItems.map(({ track: item }) => item),
+      nextCursor: next && next !== cursor ? next : null,
     };
   }
 
@@ -273,6 +409,34 @@ export class CatalogService {
   }
 }
 
+class PageCache<T> {
+  private readonly pages = new Map<string, { page: T; expiresAt: number }>();
+  private readonly pending = new Map<string, Promise<T>>();
+
+  constructor(private readonly maximum: number) {}
+
+  async get(key: string, load: () => Promise<T>): Promise<T> {
+    const cached = this.pages.get(key);
+    this.pages.delete(key);
+    if (cached && cached.expiresAt > Date.now()) {
+      this.pages.set(key, cached);
+      return cached.page;
+    }
+    const pending = this.pending.get(key);
+    if (pending) return pending;
+    const task = load();
+    this.pending.set(key, task);
+    try {
+      const page = await task;
+      this.pages.set(key, { page, expiresAt: Date.now() + PAGE_TTL });
+      if (this.pages.size > this.maximum) this.pages.delete(this.pages.keys().next().value!);
+      return page;
+    } finally {
+      this.pending.delete(key);
+    }
+  }
+}
+
 class WorkLimit {
   private running = 0;
   private readonly waiters = new Set<() => void>();
@@ -310,7 +474,9 @@ function track(raw: unknown, provider: Provider): RemoteTrack {
     key, id: trackKeyToId(key), title: text(row.title, 512), artists, artistText: artists.join('、'),
     album: optional(row.album, 512), durationMs: Number.isSafeInteger(row.durationMs) && Number(row.durationMs) >= 0
       && Number(row.durationMs) <= 24 * 3600_000 ? Number(row.durationMs) : null,
-    artwork: provider.artwork(row.artworkUrl), providerId: reg.pluginId, providerName: reg.pluginName, providerIds: [reg.pluginId],
+    artwork: provider.artwork(row.artworkUrl, row.artworkLookupUrl, row.artworkLookupOrigins),
+    genres: readGenres(row.genres),
+    providerId: reg.pluginId, providerName: reg.pluginName, providerIds: [reg.pluginId],
     qualities: Array.isArray(row.qualities) ? QUALITIES.filter((quality) => (row.qualities as unknown[]).includes(quality)) : undefined,
   };
   const bindings = row.sourceBindings && typeof row.sourceBindings === 'object' ? row.sourceBindings as Record<string, unknown> : undefined;
@@ -321,11 +487,17 @@ function playlistSummary(row: Record<string, unknown>, provider: Provider): Play
   const reg = provider.api.registration;
   const id = text(row.playlistId, 128);
   return {
-    id: `catalog:${reg.pluginId}:${reg.providerKey}:${id}`, name: text(row.title ?? row.name, 256),
+    id: catalogPlaylistId(provider, id), name: text(row.title ?? row.name, 256),
     subtitle: optional(row.subtitle, 256) ?? '', description: optional(row.description, 2000) ?? '',
-    curator: optional(row.curator, 128) ?? reg.pluginName, providerId: reg.pluginId, artwork: provider.artwork(row.artworkUrl),
+    curator: optional(row.curator, 128) ?? reg.pluginName, providerId: reg.pluginId,
+    artwork: provider.artwork(row.artworkUrl, row.artworkLookupUrl, row.artworkLookupOrigins),
     trackIds: [], trackCount: Number.isSafeInteger(row.trackCount) && Number(row.trackCount) >= 0 ? Number(row.trackCount) : 0,
   };
+}
+
+function catalogPlaylistId(provider: Provider, playlistId: string): string {
+  const { pluginId, providerKey } = provider.api.registration;
+  return `catalog:${pluginId}:${providerKey}:${playlistId}`;
 }
 
 function catalogError(error: unknown): DesktopError {
@@ -337,10 +509,37 @@ function mergeTracks(first: RemoteTrack, second: RemoteTrack): RemoteTrack {
     track: {
       ...first.track, providerIds: [...new Set([...(first.track.providerIds ?? []), ...(second.track.providerIds ?? [])])],
       qualities: [...new Set([...(first.track.qualities ?? []), ...(second.track.qualities ?? [])])],
+      ...(second.track.genres?.length ? { genres: [...new Set([...(first.track.genres ?? []), ...second.track.genres])] } : {}),
     },
     lyricText: first.lyricText ?? second.lyricText,
     sourceBinding: first.sourceBinding ?? second.sourceBinding,
   };
+}
+function readCategories(value: unknown): DiscoverPlaylistCategory[] {
+  if (!Array.isArray(value)) return [];
+  const categories = new Map<string, DiscoverPlaylistCategory>();
+  for (const row of value.slice(0, 256)) {
+    const id = optional(row?.id, 128)?.trim();
+    const name = optional(row?.name, 64)?.trim();
+    if (!id || id.includes('\0') || !name || name.includes('\0') || name === '全部') continue;
+    const previous = categories.get(id);
+    categories.set(id, { id, name, group: optional(row.group, 64)?.trim() || previous?.group, hot: row.hot === true || previous?.hot });
+  }
+  return [...categories.values()];
+}
+function readGenres(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const names = [...new Set(value.slice(0, 24).flatMap((item) => optional(item, 64)?.trim() || []))];
+  return names.length ? names : undefined;
+}
+function rankPreviewTracks(value: unknown, rankId: string) {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 10).flatMap((item, index) => {
+    const row = record(item);
+    const title = optional(row.title ?? row.name, 512)?.trim();
+    const artistText = optional(row.artistText ?? row.artist, 512)?.trim();
+    return title ? [{ id: `${rankId}:preview:${index}`, title, artistText: artistText ?? '' }] : [];
+  });
 }
 function splitPlaylistId(id: string): [string, string, string] {
   const match = /^catalog:([\w.-]+):([\w.-]+):(.+)$/.exec(id);
@@ -359,5 +558,5 @@ function readCursor(value: unknown): string | null {
   if (value === undefined || value === null) return null;
   return text(value, 2048);
 }
-function providerKey(reg: Registration): string { return `${reg.pluginId}\u0000${reg.providerKey}`; }
+function providerKey(reg: Pick<Registration, 'pluginId' | 'providerKey'>): string { return `${reg.pluginId}\u0000${reg.providerKey}`; }
 function scopeKey(scope: CatalogScope): string { return scope.kind === 'all' ? '' : scope.pluginId; }

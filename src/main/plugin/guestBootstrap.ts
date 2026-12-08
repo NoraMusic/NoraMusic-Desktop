@@ -37,19 +37,21 @@ export const GUEST_BOOTSTRAP = String.raw`
   }
   const noop = () => {};
   const logger = Object.freeze({ log: noop, debug: noop, info: noop, warn: noop, error: noop });
+  const md5 = value => crypto('md5', String(value));
   const context = Object.freeze({
     catalog: Object.freeze({
       register(key, provider) {
         if (typeof key !== 'string' || !provider || typeof provider !== 'object' || providers.has(key) || providers.size >= 16)
           throw Error('Invalid provider registration');
         const methods = Object.create(null);
-        for (const method of ['search', 'discover', 'getPlaylist']) {
+        for (const method of ['search', 'home', 'discover', 'getPlaylist']) {
           if (typeof provider[method] === 'function') methods[method] = provider[method].bind(provider);
         }
         providers.set(key, methods);
       }
     }),
     net: Object.freeze({ request: (permissionKey, input) => rpc('net.request', { permissionKey, input }) }),
+    crypto: Object.freeze({ md5 }),
     kv: Object.freeze({
       get: async key => (await rpc('kv.get', { key })).value,
       set: (key, value) => rpc('kv.set', { key, value }),
@@ -69,7 +71,7 @@ export const GUEST_BOOTSTRAP = String.raw`
   });
   const toBytes = value => typeof value === 'string' ? buffer.from(value) : value;
   const cryptoUtils = Object.freeze({
-    md5: value => crypto('md5', String(value)),
+    md5,
     sha256: value => crypto('sha256', String(value)),
     randomBytes: size => Uint8Array.from(parse(crypto('randomBytes', json(size)))),
     aesEncrypt: (value, mode, key, iv) => Uint8Array.from(parse(crypto('aesEncrypt',

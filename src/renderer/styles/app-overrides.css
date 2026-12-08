@@ -578,3 +578,108 @@ body,
   backdrop-filter: var(--sb-custom-blur, blur(14px)) saturate(160%) !important;
   -webkit-backdrop-filter: var(--sb-custom-blur, blur(14px)) saturate(160%) !important;
 }
+.discover-filter-select {
+  max-width: 100%;
+  color-scheme: light dark;
+}
+
+.discover-rank-group {
+  display: grid;
+  gap: 12px;
+}
+
+.home-provider {
+  display: grid;
+  container-type: inline-size;
+  gap: 24px;
+  min-width: 0;
+}
+
+.home-provider + .home-provider {
+  border-top: 1px solid var(--hairline);
+  padding-top: 24px;
+}
+
+.home-provider-heading,
+.home-group,
+.home-section,
+.home-layout {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.home-provider-heading { gap: 4px; overflow-wrap: anywhere; }
+.home-empty-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.home-layout-grid { grid-template-columns: repeat(var(--home-columns), minmax(0, 1fr)); }
+.home-layout-row { display: flex; flex-wrap: wrap; align-items: flex-start; }
+.home-layout-row > * { flex: 0 1 auto; max-width: 100%; }
+.home-layout-row > :is(.home-group, .home-section, .cover-card, .home-feature, .home-rank, img, .home-image-button) {
+  flex: 1 1 180px;
+}
+.home-layout > * { min-width: 0; }
+.home-provider .sec-head { flex-wrap: wrap; overflow-wrap: anywhere; }
+.home-provider .text-link { min-height: 32px; }
+.home-button { justify-self: start; max-width: 100%; min-height: 36px; white-space: normal; overflow-wrap: anywhere; }
+
+.home-text { margin: 0; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-line; }
+.home-text.home-size-small { font-size: 12px; }
+.home-text.home-size-large { font-size: 20px; }
+.home-tone-muted { color: var(--text-3); }
+.home-tone-accent { color: var(--accent-text); }
+.home-spacer.home-size-small { height: 8px; }
+.home-spacer.home-size-medium { height: 16px; }
+.home-spacer.home-size-large { height: 24px; }
+
+.home-image-button, .home-track-row, .home-track-card {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+}
+.home-image { display: block; width: 100%; object-fit: cover; border-radius: 10px; }
+.home-image-square { aspect-ratio: 1; }
+.home-image-wide { aspect-ratio: 16 / 9; }
+.home-image-portrait { aspect-ratio: 3 / 4; }
+.home-feature { border: 0; padding: 0; text-align: left; height: auto; aspect-ratio: 4 / 3; }
+.home-feature-text { display: grid; min-width: 0; }
+.home-feature-text > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.home-rank { border: 0; color: inherit; text-align: left; min-height: 98px; flex-wrap: wrap; }
+.home-rank .rank-art { overflow-wrap: anywhere; }
+.home-preview-list { margin: 0; padding: 0; list-style: none; flex: 1 1 140px; min-width: 0; }
+.home-track { min-width: 0; position: relative; }
+.home-track-row { display: flex; flex: 1 1 auto; gap: 10px; align-items: center; min-height: 44px; }
+.home-track-card { display: grid; width: 100%; gap: 8px; }
+.home-track-text { display: grid; flex: 1 1 auto; min-width: 0; font-size: 13px; }
+.home-track-text .home-tone-muted { font-size: 12px; }
+.home-track-row > .mono { font-size: 12px; }
+.home-track-more { flex: 0 0 auto; }
+.home-track.cover-card .home-track-more { position: absolute; top: 6px; right: 6px; background: var(--surface-2); }
+.home-track.active .qs-title { color: var(--accent-text); }
+.home-provider .cover-card { min-width: 0; }
+.home-provider .cover-card > :is(.sq-art, .cover-info) { width: 100%; }
+.home-provider .cover-card:focus-within .sq-play { opacity: 1; }
+.home-provider :is(button, [tabindex], select):focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+
+@container (max-width: 640px) {
+  .home-layout-grid { grid-template-columns: repeat(min(var(--home-columns), 3), minmax(0, 1fr)); }
+  .home-rank { gap: 10px; padding: 10px; }
+}
+@container (max-width: 450px) {
+  .home-layout-grid { grid-template-columns: repeat(min(var(--home-columns), 2), minmax(0, 1fr)); }
+  .home-layout-grid:has(> .qs-row, > .home-rank) { grid-template-columns: minmax(0, 1fr); }
+}
+@container (max-width: 280px) {
+  .home-layout-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-provider :is(.ed-card, .rank-card, .qs-row, .cover-card img) { transition: none; animation: none; }
+}
+.home-feed {
+  min-height: 2.5rem;
+  min-width: 0;
+}

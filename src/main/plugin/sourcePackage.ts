@@ -1,14 +1,14 @@
 import type { Quality, TrackSummary } from '../../shared';
 import { HostError, record, text } from '../runtime/hostError';
 import { buildMusicInfo, QUALITIES, readHandshake } from './lxMetadata';
-import type { NmpSourceDeclaration } from './manifest';
-import { httpsUrl, requestHeaders } from './network';
+import type { NmpPlaybackSourceDeclaration } from './manifest';
+import { httpsUrl, lxMediaUrl, requestHeaders } from './network';
 import type { GuestRunner } from './runnerClient';
 
-export const LUOXUE_SOURCE_ID = 'com.noramusic.source.luoxue';
+export { LUOXUE_SOURCE_ID } from './manifest';
 export const CERU_SOURCE_ID = 'com.noramusic.source.ceru';
 
-export function validateSourceReady(source: NmpSourceDeclaration, id: string, value: unknown): void {
+export function validateSourceReady(source: NmpPlaybackSourceDeclaration, id: string, value: unknown): void {
   if (source.protocol === 'lx') {
     const advertised = readHandshake(value);
     if (Object.entries(source.platforms).every(([platform, qualities]) =>
@@ -23,7 +23,7 @@ export function validateSourceReady(source: NmpSourceDeclaration, id: string, va
 }
 
 export async function resolveSourcePackage(
-  runner: GuestRunner, source: NmpSourceDeclaration, id: string, track: TrackSummary, preferred: Quality,
+  runner: GuestRunner, source: NmpPlaybackSourceDeclaration, id: string, track: TrackSummary, preferred: Quality,
   binding: Record<string, unknown> | undefined, signal: AbortSignal,
 ) {
   if (track.key.kind !== 'remote') throw new HostError('SOURCE_MISSING_BINDING', '曲目缺少在线标识。');
@@ -51,7 +51,8 @@ export async function resolveSourcePackage(
       const expiresAt = Number.isSafeInteger(descriptor.expiresAt) && Number(descriptor.expiresAt) > 0
         ? Number(descriptor.expiresAt) : undefined;
       if (expiresAt !== undefined && expiresAt <= Date.now()) continue;
-      return { url: httpsUrl(text(descriptor.url, 4096)), headers: requestHeaders(descriptor.headers), expiresAt, quality: actual as Quality };
+      const parseUrl = source.protocol === 'lx' ? lxMediaUrl : httpsUrl;
+      return { url: parseUrl(text(descriptor.url, 4096)), headers: requestHeaders(descriptor.headers), expiresAt, quality: actual as Quality };
     } catch (error) {
       signal.throwIfAborted();
       if (error instanceof HostError && error.code === 'PLUGIN_PERMISSION_REQUIRED') throw error;

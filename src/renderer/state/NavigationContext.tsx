@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
-import type { DiscoverSection } from '../../shared';
+import type { DiscoverSection, HomeRoute } from '../../shared';
 
 export type MainView =
   | 'discover'
@@ -30,6 +30,7 @@ export interface RouteEntry {
   view: MainView;
   playlistId: string;
   discoverTab: DiscoverSection;
+  homeRoute: HomeRoute | null;
   settingsTab: SettingsTab;
   pluginSubTab: PluginSubTab;
   localTab: LocalTab;
@@ -37,7 +38,7 @@ export interface RouteEntry {
 
 interface NavigationState extends RouteEntry {
   discoverPlugin: string; // 'all' or pluginId
-  playlistCategory: string;
+  playlistCategory: string | null;
   searchQuery: string;
   searchSource: string; // 'all' or pluginId
   canGoBack: boolean;
@@ -48,9 +49,10 @@ interface NavigationState extends RouteEntry {
 interface NavigationContextValue extends NavigationState {
   go: (view: MainView) => void;
   openPlaylist: (playlistId: string) => void;
+  openHomePage: (route: HomeRoute) => void;
   setDiscoverTab: (tab: DiscoverSection) => void;
   setDiscoverPlugin: (pluginId: string) => void;
-  setPlaylistCategory: (cat: string) => void;
+  setPlaylistCategory: (cat: string | null) => void;
   setLocalTab: (tab: LocalTab) => void;
   openSettingsTab: (tab: SettingsTab, pluginSub?: PluginSubTab) => void;
   setPluginSubTab: (sub: PluginSubTab) => void;
@@ -66,6 +68,7 @@ const DEFAULT_ENTRY: RouteEntry = {
   view: 'discover',
   playlistId: 'pl_fav',
   discoverTab: 'recommend',
+  homeRoute: null,
   settingsTab: 'appearance',
   pluginSubTab: 'installed',
   localTab: 'all',
@@ -74,7 +77,7 @@ const DEFAULT_ENTRY: RouteEntry = {
 const NavigationCtx = createContext<NavigationContextValue | null>(null);
 
 function routeKey(entry: RouteEntry): string {
-  return `${entry.view}:${entry.playlistId}:${entry.discoverTab}:${entry.settingsTab}:${entry.localTab}`;
+  return JSON.stringify([entry.view, entry.playlistId, entry.discoverTab, entry.homeRoute, entry.settingsTab, entry.localTab]);
 }
 
 function sameEntry(a: RouteEntry, b: RouteEntry): boolean {
@@ -82,6 +85,10 @@ function sameEntry(a: RouteEntry, b: RouteEntry): boolean {
     a.view === b.view &&
     a.playlistId === b.playlistId &&
     a.discoverTab === b.discoverTab &&
+    a.homeRoute?.pluginId === b.homeRoute?.pluginId &&
+    a.homeRoute?.providerKey === b.homeRoute?.providerKey &&
+    a.homeRoute?.pageId === b.homeRoute?.pageId &&
+    a.homeRoute?.selection === b.homeRoute?.selection &&
     a.settingsTab === b.settingsTab &&
     a.pluginSubTab === b.pluginSubTab &&
     a.localTab === b.localTab
@@ -91,14 +98,18 @@ function sameEntry(a: RouteEntry, b: RouteEntry): boolean {
 export const NavigationProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [history, setHistory] = useState<RouteEntry[]>([DEFAULT_ENTRY]);
   const [historyIdx, setHistoryIdx] = useState(0);
-  const [discoverPlugin, setDiscoverPlugin] = useState('all');
-  const [playlistCategory, setPlaylistCategory] = useState('全部');
+  const [discoverPlugin, setDiscoverSource] = useState('all');
+  const [playlistCategory, setPlaylistCategory] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchSource, setSearchSource] = useState('all');
   const [transitionDir, setTransitionDir] = useState<'none' | 'left' | 'right'>('none');
 
   const scrollPositionsRef = useRef<Map<string, number>>(new Map());
   const current = history[historyIdx] || DEFAULT_ENTRY;
+  const setDiscoverPlugin = useCallback((pluginId: string) => {
+    setPlaylistCategory(null);
+    setDiscoverSource(pluginId);
+  }, []);
 
   const pushEntry = useCallback(
     (patch: Partial<RouteEntry>, dir: 'none' | 'left' | 'right' = 'none') => {
@@ -116,10 +127,17 @@ export const NavigationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     [historyIdx]
   );
 
-  const go = useCallback((view: MainView) => pushEntry({ view }), [pushEntry]);
+  const go = useCallback((view: MainView) => pushEntry(
+    view === 'discover' ? { view, discoverTab: 'recommend', homeRoute: null } : { view }
+  ), [pushEntry]);
 
   const openPlaylist = useCallback(
     (playlistId: string) => pushEntry({ view: 'playlist_detail', playlistId }),
+    [pushEntry]
+  );
+
+  const openHomePage = useCallback(
+    (homeRoute: HomeRoute) => pushEntry({ view: 'discover', discoverTab: 'recommend', homeRoute }, 'left'),
     [pushEntry]
   );
 
@@ -129,7 +147,7 @@ export const NavigationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const curIdx = order.indexOf(current.discoverTab);
       const nextIdx = order.indexOf(tab);
       const dir = nextIdx > curIdx ? 'left' : nextIdx < curIdx ? 'right' : 'none';
-      pushEntry({ view: 'discover', discoverTab: tab }, dir);
+      pushEntry({ view: 'discover', discoverTab: tab, homeRoute: null }, dir);
     },
     [current.discoverTab, pushEntry]
   );
@@ -184,6 +202,7 @@ export const NavigationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       transitionDir,
       go,
       openPlaylist,
+      openHomePage,
       setDiscoverTab,
       setDiscoverPlugin,
       setPlaylistCategory,
@@ -208,7 +227,9 @@ export const NavigationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       transitionDir,
       go,
       openPlaylist,
+      openHomePage,
       setDiscoverTab,
+      setDiscoverPlugin,
       setLocalTab,
       openSettingsTab,
       setPluginSubTab,

@@ -1,404 +1,229 @@
 import React, { useEffect, useState } from 'react';
-import type { DiscoverSnapshot } from '../../shared';
-import {
-  useDesktopClient,
-  usePlayerSnapshot,
-  usePluginsSnapshot,
-} from '../client';
+import type { DiscoverPlaylistCategory, DiscoverSnapshot, PluginDTO } from '../../shared';
+import { useDesktopClient, usePluginsSnapshot } from '../client';
 import { useNavigation } from '../state/NavigationContext';
 import { useUI } from '../state/UIContext';
 import { PlaylistCard } from '../components/PlaylistCard';
-import {
-  ChevDownIcon,
-  ChevRightIcon,
-  formatDurationMs,
-  MoreIcon,
-  PlayIcon,
-} from '../components/Icons';
+import { ChevDownIcon } from '../components/Icons';
+import { PluginHomePage } from './PluginHomePage';
 
-const PLAYLIST_CATEGORIES = ['全部', '华语', '母带', '国风', '经典'];
-
-export const DiscoverPage: React.FC = () => {
-  const client = useDesktopClient();
-  const pluginsSnap = usePluginsSnapshot();
-  const player = usePlayerSnapshot();
+export function DiscoverPage() {
+  const { plugins } = usePluginsSnapshot();
   const nav = useNavigation();
   const ui = useUI();
-
-  const [snapshot, setSnapshot] = useState<DiscoverSnapshot | null>(null);
-
-  const activeCatalogs = pluginsSnap.plugins.filter(
-    (p) => p.kind === 'catalog' && p.installed && p.desiredEnabled && p.state === 'ready'
-  );
-
-  // If the selected filter plugin was disabled/uninstalled, automatically reset to 'all'
-  useEffect(() => {
-    if (
-      nav.discoverPlugin !== 'all' &&
-      !activeCatalogs.some((p) => p.id === nav.discoverPlugin)
-    ) {
-      nav.setDiscoverPlugin('all');
-    }
-  }, [activeCatalogs, nav]);
+  const { discoverTab, discoverPlugin, homeRoute, setDiscoverPlugin } = nav;
+  const catalogs = plugins.filter((plugin) =>
+    plugin.kind === 'catalog' && plugin.installed && plugin.desiredEnabled && plugin.state === 'ready');
+  const selected = catalogs.find(({ id }) => id === (homeRoute?.pluginId ?? discoverPlugin));
+  const source = !homeRoute && selected ? selected.id : 'all';
+  const pageTitle = discoverTab === 'ranks' ? '排行榜' : discoverTab === 'playlists' ? '歌单广场' : '主页';
 
   useEffect(() => {
-    let alive = true;
-    const scope =
-      nav.discoverPlugin === 'all'
-        ? ({ kind: 'all' } as const)
-        : ({ kind: 'plugin', pluginId: nav.discoverPlugin } as const);
-    void client.catalog.getDiscover({ section: nav.discoverTab, scope }).then((res) => {
-      if (alive && res.ok) setSnapshot(res.data);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [client, nav.discoverTab, nav.discoverPlugin, pluginsSnap]);
+    if (!homeRoute && discoverPlugin !== 'all' && !selected) setDiscoverPlugin('all');
+  }, [discoverPlugin, homeRoute, selected, setDiscoverPlugin]);
 
-  const activeSourceLabel =
-    nav.discoverPlugin === 'all'
-      ? '全部曲库'
-      : activeCatalogs.find((p) => p.id === nav.discoverPlugin)?.short || '全部曲库';
-
-  const pageTitle =
-    nav.discoverTab === 'recommend'
-      ? '为你精选'
-      : nav.discoverTab === 'ranks'
-        ? '排行榜'
-        : '歌单广场';
-
-  const openFilterMenu = (e: React.MouseEvent<HTMLButtonElement>) => {
-    e.stopPropagation();
+  const openFilterMenu = (event: React.MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
     const items = [
-      { value: 'all', label: '全部曲库', sub: `${activeCatalogs.length} 家已启用` },
-      ...activeCatalogs.map((p) => ({
-        value: p.id,
-        label: p.name,
-        sub: p.short,
-      })),
+      { value: 'all', label: '全部曲库', sub: `${catalogs.length} 家已启用` },
+      ...catalogs.map((p) => ({ value: p.id, label: p.name, sub: p.short })),
     ];
-    ui.openSelectMenu(e.currentTarget, items, nav.discoverPlugin, (val) => {
-      nav.setDiscoverPlugin(val);
+    ui.openSelectMenu(event.currentTarget, items, selected?.id ?? 'all', (value) => {
+      if (homeRoute) nav.go('discover');
+      setDiscoverPlugin(value);
     });
   };
 
-  const handlePlayPlaylist = async (playlistId: string, shuffle = false) => {
-    const res = await client.player.playPlaylist({ playlistId, shuffle });
-    if (!res.ok) {
-      ui.showToast(res.error.message);
-      if (res.error.action === 'chooseSource') nav.openSettingsTab('sources');
-    }
-  };
-
-  const handlePlayTrack = async (key: DiscoverSnapshot['tracks'][number]['key']) => {
-    const res = await client.player.playTrack({ key });
-    if (!res.ok) {
-      ui.showToast(res.error.message);
-      if (res.error.action === 'chooseSource') nav.openSettingsTab('sources');
-    }
-  };
+  const sourcePicker = catalogs.length > 0 && (
+    <button type="button" className="text-link" onClick={openFilterMenu} aria-label="筛选发现页曲库来源">
+      <span>{selected?.short ?? '全部曲库'}</span>
+      <ChevDownIcon size={12} />
+    </button>
+  );
+  if (homeRoute && catalogs.length) {
+    return <PluginHomePage catalogs={catalogs} source={source} route={homeRoute} sourcePicker={sourcePicker} />;
+  }
 
   return (
     <>
       <div className="page-header">
-        <h1 className="h1">{activeCatalogs.length > 0 ? pageTitle : '主页'}</h1>
-        {activeCatalogs.length > 0 && (
-          <button
-            type="button"
-            className="text-link"
-            onClick={openFilterMenu}
-            aria-label="筛选发现页曲库来源"
-          >
-            <span>{activeSourceLabel}</span>
-            <ChevDownIcon size={12} />
-          </button>
-        )}
+        <h1 className="h1">{catalogs.length ? pageTitle : '主页'}</h1>
+        {sourcePicker}
       </div>
-
-      {snapshot && snapshot.partialErrors.length > 0 && (
-        <div className="route-row" role="alert">
-          <span style={{ fontSize: '12.5px', color: 'var(--accent-text)' }}>
-            部分曲库发现栏目加载失败（
-            {snapshot.partialErrors.map((e) => e.pluginName).join('、')}
-            ），已保留其余可用结果
-          </span>
-        </div>
-      )}
-
-      {!snapshot || !snapshot.hasActiveCatalogs ? (
-        <div className="plug-empty" style={{ marginTop: 8 }}>
-          <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-1)' }}>
-            暂无已启用的曲库插件
-          </div>
+      {!catalogs.length ? (
+        <div className="plug-empty">
+          <strong>暂无已启用的曲库插件</strong>
           <div>请前往「设置 → 插件中心」至少启用一个曲库来源，本地资料库仍可正常播放</div>
-          <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
-            <button
-              type="button"
-              className="btn primary"
-              onClick={() => nav.openSettingsTab('plugins', 'installed')}
-            >
+          <div className="home-empty-actions">
+            <button type="button" className="btn primary" onClick={() => nav.openSettingsTab('plugins', 'installed')}>
               前往插件中心
             </button>
-            <button type="button" className="btn" onClick={() => nav.go('local')}>
-              打开本地资料库
-            </button>
+            <button type="button" className="btn" onClick={() => nav.go('local')}>打开本地资料库</button>
           </div>
         </div>
-      ) : !snapshot.sectionSupported ? (
-        <div className="plug-empty" style={{ marginTop: 8 }}>
-          <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-1)' }}>
-            当前所选曲库未声明「{pageTitle}」栏目能力
-          </div>
-          <div>可切换为「全部曲库」或启用支持该发现栏目的曲库插件</div>
-          {nav.discoverPlugin !== 'all' && (
-            <button
-              type="button"
-              className="btn primary"
-              onClick={() => nav.setDiscoverPlugin('all')}
-            >
-              切换为全部曲库
-            </button>
-          )}
-        </div>
-      ) : nav.discoverTab === 'ranks' ? (
-        <div className="rank-grid">
-          {snapshot.ranks.length > 0 ? (
-            snapshot.ranks.map((rk) => (
-              <div
-                key={rk.id}
-                className="rank-card"
-                role="button"
-                tabIndex={0}
-                onClick={() => nav.openPlaylist(rk.playlistId)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') nav.openPlaylist(rk.playlistId);
-                }}
-              >
-                <div className="rank-art">
-                  <img src={rk.artwork.url} alt="" loading="lazy" />
-                  <span>{rk.name}</span>
-                </div>
-                <div className="rank-lines">
-                  {rk.previewTracks.map((t, idx) => (
-                    <div key={t.id} className="rank-line">
-                      <strong>{idx + 1}</strong> · {t.title} — {t.artistText}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ))
-          ) : (
-            <div className="plug-empty" style={{ gridColumn: '1 / -1' }}>
-              当前曲库暂无匹配榜单
-            </div>
-          )}
-        </div>
-      ) : nav.discoverTab === 'playlists' ? (
-        <>
-          <div className="chips" role="group" aria-label="歌单分类筛选">
-            {PLAYLIST_CATEGORIES.map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                className={`chip ${nav.playlistCategory === cat ? 'active' : ''}`}
-                onClick={() => nav.setPlaylistCategory(cat)}
-              >
-                {cat}
-              </button>
-            ))}
-          </div>
-          <div className="cover-grid">
-            {(() => {
-              const filtered = snapshot.playlists.filter(
-                (pl) =>
-                  nav.playlistCategory === '全部' ||
-                  (pl.categoryTags || []).includes(nav.playlistCategory)
-              );
-              if (filtered.length === 0) {
-                return (
-                  <div className="plug-empty" style={{ gridColumn: '1 / -1' }}>
-                    当前筛选条件下暂无匹配歌单
-                  </div>
-                );
-              }
-              return filtered.map((pl) => <PlaylistCard key={pl.id} playlist={pl} />);
-            })()}
-          </div>
-        </>
+      ) : discoverTab === 'recommend' ? (
+        <PluginHomePage catalogs={catalogs} source={source} route={null} />
       ) : (
-        <>
-          {(() => {
-            const editorialKickers = ['每日精选', '编辑推荐', '热门歌单'];
-            const resolvedEditorials =
-              snapshot.editorials.length > 0
-                ? snapshot.editorials
-                : snapshot.playlists.length >= 3
-                  ? snapshot.playlists.slice(0, 3).map((pl, idx) => ({
-                      id: `ed_${pl.id}`,
-                      kicker: editorialKickers[idx] || '精选推荐',
-                      title: pl.name,
-                      caption: pl.subtitle || pl.description || pl.curator || '精选推荐歌单',
-                      playlistId: pl.id,
-                      artwork: pl.artwork,
-                      openDetail: true,
-                      shuffle: false,
-                    }))
-                  : [];
-
-            const usedEditorialIds = new Set(resolvedEditorials.map((e) => e.playlistId));
-            const curated = ['pl_hires', 'pl_fav', 'pl_retro', 'pl_night']
-              .map((id) => snapshot.playlists.find((p) => p.id === id))
-              .filter((p): p is NonNullable<typeof p> => Boolean(p));
-            const remaining = snapshot.playlists.filter((p) => !usedEditorialIds.has(p.id));
-            const featuredPlaylists =
-              curated.length > 0
-                ? curated
-                : remaining.length >= 4
-                  ? remaining.slice(0, 8)
-                  : snapshot.playlists.slice(0, 8);
-
-            return (
-              <>
-                {resolvedEditorials.length > 0 && (
-                  <section style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                    <div className="editorial-grid">
-                      {resolvedEditorials.map((ed) => (
-                        <div
-                          key={ed.id}
-                          className="ed-card"
-                          role="button"
-                          tabIndex={0}
-                          onClick={() => {
-                            if (ed.openDetail) nav.openPlaylist(ed.playlistId);
-                            else void handlePlayPlaylist(ed.playlistId, Boolean(ed.shuffle));
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              if (ed.openDetail) nav.openPlaylist(ed.playlistId);
-                              else void handlePlayPlaylist(ed.playlistId, Boolean(ed.shuffle));
-                            }
-                          }}
-                        >
-                          <span className="ed-kicker-pill">{ed.kicker}</span>
-                          <img src={ed.artwork.url} alt="" />
-                          <div className="ed-footer-blur" />
-                          <div className="ed-footer">
-                            <div style={{ minWidth: 0 }}>
-                              <div className="ed-card-title">{ed.title}</div>
-                              <div className="ed-caption">{ed.caption}</div>
-                            </div>
-                            <button
-                              type="button"
-                              className="ed-play"
-                              style={{ border: '1px solid rgba(255,255,255,0.36)', cursor: 'pointer' }}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handlePlayPlaylist(ed.playlistId, Boolean(ed.shuffle));
-                              }}
-                              title={`播放${ed.title}`}
-                              aria-label={`播放${ed.title}`}
-                            >
-                              <PlayIcon size={15} />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </section>
-                )}
-
-                {featuredPlaylists.length > 0 && (
-                  <section style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                    <div className="sec-head">
-                      <h2 className="h2">精选歌单</h2>
-                      <button
-                        type="button"
-                        className="text-link"
-                        onClick={() => nav.setDiscoverTab('playlists')}
-                      >
-                        <span>查看全部</span>
-                        <ChevRightIcon size={12} />
-                      </button>
-                    </div>
-                    <div className="cover-grid">
-                      {featuredPlaylists.map((pl) => (
-                        <PlaylistCard key={pl.id} playlist={pl} />
-                      ))}
-                    </div>
-                  </section>
-                )}
-              </>
-            );
-          })()}
-
-          <section style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div className="sec-head">
-              <h2 className="h2">新歌速递</h2>
-              <button
-                type="button"
-                className="text-link"
-                onClick={() => nav.setDiscoverTab('ranks')}
-              >
-                <span>前往排行榜</span>
-                <ChevRightIcon size={12} />
-              </button>
-            </div>
-            <div className="quick-songs">
-              {snapshot.tracks.length > 0 ? (
-                snapshot.tracks.map((t) => {
-                  const isAct = player.track?.id === t.id;
-                  return (
-                    <div
-                      key={t.id}
-                      className={`qs-row ${isAct ? 'active' : ''}`}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => void handlePlayTrack(t.key)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') void handlePlayTrack(t.key);
-                      }}
-                      onContextMenu={(e) => ui.openTrackContextMenu(e, t)}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0 }}>
-                        <div className="t-thumb-sm">
-                          <img className="img-fill" src={t.artwork.url} alt="" loading="lazy" />
-                        </div>
-                        <div style={{ minWidth: 0 }}>
-                          <div className="ellipsis qs-title" style={{ fontSize: '13.5px', fontWeight: 500 }}>
-                            {t.title}
-                          </div>
-                          <div className="ellipsis" style={{ fontSize: 12, color: 'var(--text-3)' }}>
-                            {t.artistText}
-                          </div>
-                        </div>
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
-                        <span className="mono" style={{ fontSize: '11.5px', color: 'var(--text-3)' }}>
-                          {formatDurationMs(t.durationMs)}
-                        </span>
-                        <button
-                          type="button"
-                          className="ic-btn"
-                          style={{ width: 26, height: 26 }}
-                          onClick={(e) => ui.openTrackContextMenu(e, t)}
-                          title="更多操作"
-                          aria-label={`更多操作：${t.title}`}
-                        >
-                          <MoreIcon size={14} />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })
-              ) : (
-                <div style={{ padding: 24, color: 'var(--text-3)', fontSize: 13 }}>
-                  当前曲库暂无新歌
-                </div>
-              )}
-            </div>
-          </section>
-        </>
+        <LegacyDiscovery catalogs={catalogs} source={source} section={discoverTab} />
       )}
     </>
   );
-};
+}
+
+function LegacyDiscovery({ catalogs, source, section }: {
+  catalogs: PluginDTO[];
+  source: string;
+  section: 'ranks' | 'playlists';
+}) {
+  const client = useDesktopClient();
+  const nav = useNavigation();
+  const { setPlaylistCategory } = nav;
+  const [loaded, setLoaded] = useState<{ key: string; snapshot?: DiscoverSnapshot; error?: string }>();
+  const [categoryMenu, setCategoryMenu] = useState<{ source: string; items: DiscoverPlaylistCategory[] }>();
+  const [retry, setRetry] = useState(0);
+  const categoryId = section === 'playlists' ? nav.playlistCategory ?? undefined : undefined;
+  const catalogKey = JSON.stringify(catalogs.filter(({ id }) => source === 'all' || id === source)
+    .map(({ id, artifactSha256, permissions }) => [id, artifactSha256, permissions.filter(({ granted }) => granted).map(({ key }) => key)]));
+  const requestKey = JSON.stringify([section, source, categoryId, retry, catalogKey]);
+  const snapshot = loaded?.key === requestKey ? loaded.snapshot : undefined;
+  const error = loaded?.key === requestKey ? loaded.error : undefined;
+  const categories = categoryMenu?.source === source ? categoryMenu.items : [];
+  const reload = () => setRetry((n) => n + 1);
+
+  useEffect(() => {
+    let alive = true;
+    const scope = source === 'all' ? { kind: 'all' } as const : { kind: 'plugin', pluginId: source } as const;
+    void client.catalog.getDiscover({ section, scope, categoryId }).then((res) => {
+      if (!alive) return;
+      if (!res.ok) {
+        setLoaded({ key: requestKey, error: res.error.message });
+        return;
+      }
+      if (section === 'playlists') {
+        const items = res.data.playlistCategories ?? [];
+        setCategoryMenu({ source, items });
+        if (categoryId && !items.some(({ id }) => id === categoryId)) setPlaylistCategory(null);
+      }
+      setLoaded({ key: requestKey, snapshot: res.data });
+    }, () => {
+      if (alive) setLoaded({ key: requestKey, error: '曲库页面加载失败。' });
+    });
+    return () => { alive = false; };
+  }, [client, categoryId, section, source, requestKey, setPlaylistCategory]);
+
+  const rankGroups = new Map<string, DiscoverSnapshot['ranks']>();
+  for (const rank of snapshot?.ranks ?? []) {
+    const group = source === 'all' ? '' : rank.group || '';
+    const items = rankGroups.get(group) ?? [];
+    items.push(rank);
+    rankGroups.set(group, items);
+  }
+
+  return (
+    <>
+      {snapshot && snapshot.partialErrors.length > 0 && (
+        <div className="route-row" role="alert">
+          <span style={{ fontSize: '12.5px', color: 'var(--accent-text)' }}>
+            {snapshot.partialErrors.map(({ pluginName, error: issue }) => `${pluginName}：${issue.message}`).join('　')}
+          </span>
+          <button type="button" className="btn" onClick={reload}>重试</button>
+        </div>
+      )}
+      {section === 'playlists' && categories.length > 0 && (
+        <PlaylistCategoryFilter items={categories} selection={categoryId} onSelect={setPlaylistCategory} />
+      )}
+      {error ? (
+        <div className="plug-empty" role="alert">
+          <div>{error}</div>
+          <button type="button" className="btn" onClick={reload}>重试</button>
+        </div>
+      ) : !snapshot ? (
+        <div className="plug-empty" role="status">正在加载…</div>
+      ) : !snapshot.sectionSupported ? (
+        <div className="plug-empty">当前曲库未提供此栏目</div>
+      ) : section === 'ranks' ? (
+        rankGroups.size > 0 ? (
+          [...rankGroups].map(([group, ranks]) => (
+            <section key={group} className="discover-rank-group">
+              {group && <h2 className="h2">{group}</h2>}
+              <div className="rank-grid">
+                {ranks.map((rk) => (
+                  <div
+                    key={rk.id}
+                    className="rank-card"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => nav.openPlaylist(rk.playlistId)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        nav.openPlaylist(rk.playlistId);
+                      }
+                    }}
+                  >
+                    <div className="rank-art">
+                      <img src={rk.artwork.url} alt="" loading="lazy" />
+                      <span>{rk.name}</span>
+                    </div>
+                    <div className="rank-lines">
+                      {rk.previewTracks.map((t, idx) => (
+                        <div key={t.id} className="rank-line">
+                          <strong>{idx + 1}</strong> · {t.title} — {t.artistText}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ))
+        ) : <div className="plug-empty">当前曲库暂无匹配榜单</div>
+      ) : snapshot.playlists.length ? (
+        <div className="cover-grid">
+          {snapshot.playlists.map((playlist) => <PlaylistCard key={playlist.id} playlist={playlist} />)}
+        </div>
+      ) : (
+        <div className="plug-empty">当前筛选条件下暂无匹配歌单</div>
+      )}
+    </>
+  );
+}
+
+function PlaylistCategoryFilter({ items, selection, onSelect }: {
+  items: DiscoverPlaylistCategory[];
+  selection?: string;
+  onSelect: (id: string | null) => void;
+}) {
+  const quick = items.slice(0, 8);
+  const groups = new Map<string, DiscoverPlaylistCategory[]>();
+  for (const item of items) {
+    const name = item.group || '其他分类';
+    const group = groups.get(name) ?? [];
+    group.push(item);
+    groups.set(name, group);
+  }
+  return (
+    <div className="chips" role="group" aria-label="歌单分类筛选">
+      <button type="button" className={`chip ${selection ? '' : 'active'}`} aria-pressed={!selection} onClick={() => onSelect(null)}>
+        全部
+      </button>
+      {quick.map(({ id, name }) => (
+        <button key={id} type="button" className={`chip ${selection === id ? 'active' : ''}`}
+          aria-pressed={selection === id} onClick={() => onSelect(id)}>
+          {name}
+        </button>
+      ))}
+      {items.length > quick.length && (
+        <select className="chip discover-filter-select" aria-label="更多歌单分类"
+          value={selection ?? ''} onChange={(e) => onSelect(e.target.value || null)}>
+          <option value="">{selection ? '全部' : '更多分类'}</option>
+          {[...groups].map(([group, categories]) => (
+            <optgroup key={group} label={group}>
+              {categories.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+            </optgroup>
+          ))}
+        </select>
+      )}
+    </div>
+  );
+}

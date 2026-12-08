@@ -258,6 +258,7 @@ export const PingIcon: React.FC<{ size?: number }> = ({ size = 13 }) => (
 );
 
 export const PluginTypeIcon: React.FC<{ kind: PluginKind; size?: number }> = ({ kind, size = 17 }) => {
+  if (kind === 'source') return <SignalIcon size={size} />;
   if (kind === 'catalog') {
     return (
       <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

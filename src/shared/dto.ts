@@ -75,6 +75,7 @@ export interface TrackSummary {
   artists: string[];
   artistText: string;
   album?: string;
+  genres?: string[];
   durationMs: number | null;
   artwork: ArtworkRef;
   qualities?: Quality[];
@@ -164,6 +165,13 @@ export interface PlaylistSummary {
 export interface PlaylistDetail {
   playlist: PlaylistSummary;
   tracks: TrackSummary[];
+  nextCursor?: string | null;
+}
+
+export interface RankPreviewTrack {
+  id: string;
+  title: string;
+  artistText: string;
 }
 
 export interface RankSummary {
@@ -171,7 +179,15 @@ export interface RankSummary {
   name: string;
   playlistId: string;
   artwork: ArtworkRef;
-  previewTracks: TrackSummary[];
+  previewTracks: RankPreviewTrack[];
+  group?: string;
+}
+
+export interface DiscoverPlaylistCategory {
+  id: string;
+  name: string;
+  group?: string;
+  hot?: boolean;
 }
 
 export interface EditorialCardDTO {
@@ -185,6 +201,49 @@ export interface EditorialCardDTO {
   openDetail?: boolean;
 }
 
+export type HomeActionDTO =
+  | { type: 'openPlaylist'; playlistId: string }
+  | { type: 'playPlaylist'; playlistId: string; shuffle?: boolean }
+  | { type: 'playTrack'; key: TrackKey }
+  | { type: 'openPage'; pageId: string; selection?: string };
+
+export interface HomeFilterDTO {
+  label: string;
+  options: Array<{ id: string; label: string; show: string[] }>;
+}
+
+export type HomeNodeDTO =
+  | { type: 'group'; id: string; layout: 'stack' | 'row' | 'grid'; columns?: number; children: HomeNodeDTO[]; filter?: HomeFilterDTO }
+  | { type: 'section'; id: string; title?: string; subtitle?: string; link?: { label: string; action: HomeActionDTO }; children: HomeNodeDTO[] }
+  | { type: 'text'; id: string; text: string; tone: 'default' | 'muted' | 'accent'; size: 'small' | 'medium' | 'large' }
+  | { type: 'spacer'; id: string; size: 'small' | 'medium' | 'large' }
+  | { type: 'image'; id: string; artwork: ArtworkRef; alt: string; ratio: 'square' | 'wide' | 'portrait'; action?: HomeActionDTO }
+  | { type: 'track'; id: string; track: TrackSummary; style: 'row' | 'card' }
+  | { type: 'playlist'; id: string; playlist: PlaylistSummary; style: 'cover' | 'feature' | 'preview'; previewTracks: RankPreviewTrack[] }
+  | { type: 'feed'; id: string; pageId: string; selection?: string; label?: string }
+  | { type: 'choices'; id: string; label: string; selected: string; shortcuts: number; options: HomeChoiceDTO[] }
+  | { type: 'button'; id: string; label: string; action: HomeActionDTO };
+
+export interface HomeChoiceDTO {
+  id: string;
+  label: string;
+  group?: string;
+  action: Extract<HomeActionDTO, { type: 'openPage' }>;
+}
+
+export interface HomeRoute {
+  pluginId: string;
+  providerKey: string;
+  pageId: string;
+  selection?: string;
+}
+
+export interface HomePageDTO {
+  title?: string;
+  nodes: HomeNodeDTO[];
+  nextCursor: string | null;
+}
+
 export interface DiscoverSnapshot {
   section: DiscoverSection;
   scope: CatalogScope;
@@ -192,6 +251,7 @@ export interface DiscoverSnapshot {
   sectionSupported: boolean;
   editorials: EditorialCardDTO[];
   playlists: PlaylistSummary[];
+  playlistCategories?: DiscoverPlaylistCategory[];
   ranks: RankSummary[];
   tracks: TrackSummary[];
   partialErrors: Array<{ pluginId: string; pluginName: string; error: DesktopError }>;
@@ -251,7 +311,7 @@ export interface LibrarySnapshot {
   local: LocalLibrarySnapshot;
 }
 
-export type PluginKind = 'catalog' | 'lyrics' | 'tool' | 'sync';
+export type PluginKind = 'catalog' | 'lyrics' | 'tool' | 'sync' | 'source';
 export type PluginRunState =
   | 'notInstalled'
   | 'installedDisabled'
@@ -292,6 +352,7 @@ export interface PluginDTO {
   apiVersion: number;
   minAppVersion: string;
   discoverSections?: DiscoverSection[];
+  homeProviders?: string[];
   platforms?: string[];
   tags: string[];
   description: string;
@@ -369,6 +430,7 @@ export interface SourcesSnapshot {
   sources: MusicSourceDTO[];
   activeSourceId: string | null;
   sourceEpoch: number;
+  lxImporter?: { pluginId: string; state: PluginRunState; importOnly: boolean };
   protocolMatrix: {
     lxV2: 'supported';
     ceruV3: 'planned';

@@ -12,17 +12,24 @@ export interface NmpPermissionDeclaration {
 export interface NmpProviderDeclaration {
   key: string;
   platforms: string[];
-  methods: Array<'search' | 'discover' | 'getPlaylist'>;
+  methods: CatalogMethod[];
   discoverSections?: DiscoverSection[];
 }
 
-export interface NmpSourceDeclaration {
+export type CatalogMethod = 'search' | 'home' | 'discover' | 'getPlaylist';
+
+export const LUOXUE_SOURCE_ID = 'com.noramusic.source.luoxue';
+
+export interface NmpPlaybackSourceDeclaration {
   protocol: 'lx' | 'ceru-v3';
+  mode?: never;
   platforms: Record<string, Quality[]>;
   mediaPermission: string;
   requestPermission?: string;
   providerId?: string;
 }
+
+export type NmpSourceDeclaration = NmpPlaybackSourceDeclaration | { protocol: 'lx'; mode: 'import' };
 
 export interface NmpManifest {
   formatVersion: number;
@@ -58,7 +65,7 @@ export type ManifestValidationResult =
 const idPattern = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/;
 const versionPattern = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})(?:-(?:0|[1-9]\d*|[0-9]*[A-Za-z-][\w-]*)(?:\.(?:0|[1-9]\d*|[0-9]*[A-Za-z-][\w-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const safeRelativePath = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9._/-]+$/;
-const supportedMethods = new Set(['search', 'discover', 'getPlaylist']);
+const supportedMethods = new Set<string>(['search', 'home', 'discover', 'getPlaylist']);
 const supportedKinds = new Set<HostPluginKind>(['catalog', 'lyrics', 'tool', 'sync', 'source']);
 const supportedPermissionNames = new Set(['net.https']);
 const sourceQualities = new Set<Quality>(['flac24bit', 'flac', '320k', '128k']);
@@ -102,7 +109,7 @@ export function validateNmpManifest(input: unknown): ManifestValidationResult {
 
   const providers = parseProviders(input.providers, errors);
   const permissions = parsePermissions(input.permissions, errors);
-  const source = kind === 'source' ? parseSource(input.source, permissions, errors) : undefined;
+  const source = kind === 'source' ? parseSource(id, input.source, permissions, errors) : undefined;
   if (kind === 'catalog' && providers.length === 0) {
     errors.push({ path: 'providers', message: 'catalog plugins need at least one provider' });
   }
@@ -139,10 +146,22 @@ export function validateNmpManifest(input: unknown): ManifestValidationResult {
 }
 
 function parseSource(
-  raw: unknown, permissions: NmpPermissionDeclaration[], errors: ManifestValidationError[],
+  id: string, raw: unknown, permissions: NmpPermissionDeclaration[], errors: ManifestValidationError[],
 ): NmpSourceDeclaration | undefined {
-  if (!isRecord(raw) || (raw.protocol !== 'lx' && raw.protocol !== 'ceru-v3') || !isRecord(raw.platforms)) {
-    errors.push({ path: 'source', message: 'expected lx or ceru-v3 resolver and a platform map' });
+  if (!isRecord(raw)) {
+    errors.push({ path: 'source', message: 'expected a music source declaration' });
+    return;
+  }
+  if (raw.mode === 'import') {
+    if (id !== LUOXUE_SOURCE_ID || raw.protocol !== 'lx' || permissions.length
+      || ['platforms', 'mediaPermission', 'requestPermission', 'providerId'].some((key) => Object.hasOwn(raw, key))) {
+      errors.push({ path: 'source', message: 'the LX importer cannot declare playback capabilities or permissions' });
+      return;
+    }
+    return { protocol: 'lx', mode: 'import' };
+  }
+  if (raw.mode !== undefined || (raw.protocol !== 'lx' && raw.protocol !== 'ceru-v3') || !isRecord(raw.platforms)) {
+    errors.push({ path: 'source', message: 'expected an lx or ceru-v3 resolver and a platform map' });
     return;
   }
   const { protocol, mediaPermission, requestPermission, providerId } = raw;

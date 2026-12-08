@@ -6,16 +6,19 @@ import ipaddr from 'ipaddr.js';
 import { HostError } from '../runtime/hostError';
 
 type OriginPolicy = (origin: string) => void;
+export type RequestHeaderPolicy = 'default' | 'catalog' | 'lx';
 type RequestOptions = {
   url: string;
   method?: 'GET' | 'HEAD' | 'POST';
   headers?: Record<string, string>;
+  headerPolicy?: RequestHeaderPolicy;
   body?: string;
   signal?: AbortSignal;
   authorize: OriginPolicy;
 };
 
 const ALLOWED = new Set(['accept', 'authorization', 'content-type', 'if-none-match', 'origin', 'range', 'referer', 'user-agent']);
+const LX_ALLOWED = new Set(['x-api-key', 'x-request-id']);
 const FORWARD = new Set(['accept', 'range', 'user-agent']);
 const RESPONSE_HEADERS = ['accept-ranges', 'content-length', 'content-range', 'content-type', 'etag'];
 
@@ -28,7 +31,7 @@ export class NetworkBroker {
     let releaseByStream = false;
     try {
       let url = httpsUrl(options.url);
-      let headers = requestHeaders(options.headers ?? {});
+      let headers = requestHeaders(options.headers, options.headerPolicy);
       let method = options.method ?? 'GET';
       let body = method === 'POST' ? options.body : undefined;
       const signal = AbortSignal.any([AbortSignal.timeout(method === 'POST' ? 12_000 : 10 * 60_000), ...(options.signal ? [options.signal] : [])]);
@@ -43,7 +46,8 @@ export class NetworkBroker {
         options.authorize(url.origin);
         const response = await new Promise<import('node:http').IncomingMessage>((resolve, reject) => {
           const req = httpsRequest(url, {
-            method, headers: { ...headers, 'accept-encoding': 'identity' }, signal, agent: false,
+            method, headers: { ...headers, 'accept-encoding': 'identity' },
+            signal, agent: false,
             // Connect to the checked addresses. The URL still supplies the TLS identity.
             lookup: (_host, options, callback) => {
               if (options.all) callback(null, pins);
@@ -107,6 +111,11 @@ export function httpsUrl(value: string): URL {
   return url;
 }
 
+export function lxMediaUrl(value: string): URL {
+  // Some LX sources return an HTTP URL for a CDN that also serves HTTPS.
+  return httpsUrl(value.replace(/^http:\/\//i, 'https://'));
+}
+
 function isPublicAddress(address: string): boolean {
   const parsed = ipaddr.parse(address);
   return parsed.kind() === 'ipv6'
@@ -114,14 +123,20 @@ function isPublicAddress(address: string): boolean {
     : parsed.range() === 'unicast';
 }
 
-export function requestHeaders(input: unknown): Record<string, string> {
+export function requestHeaders(input: unknown, policy: RequestHeaderPolicy = 'default'): Record<string, string> {
   const result: Record<string, string> = Object.create(null);
   if (!input || typeof input !== 'object' || Array.isArray(input)) return result;
   for (const [name, value] of Object.entries(input).slice(0, 24)) {
     const key = name.toLowerCase();
-    if (ALLOWED.has(key) && typeof value === 'string' && value.length <= 4096 && /^[\x20-\x7e]+$/.test(value)) result[key] = value;
+    if (typeof value !== 'string' || value.length > 4096 || !/^[\x20-\x7e]+$/.test(value)) continue;
+    if (ALLOWED.has(key) || policy === 'lx' && LX_ALLOWED.has(key)
+      || policy === 'catalog' && key === 'x-router' && hostname(value)) result[key] = value;
   }
   return result;
+}
+
+export function hostname(value: string): boolean {
+  return value.length <= 253 && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$/i.test(value);
 }
 
 export async function boundedBody(response: Response, limit: number): Promise<Buffer> {

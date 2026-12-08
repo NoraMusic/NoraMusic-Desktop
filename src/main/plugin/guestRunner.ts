@@ -55,10 +55,13 @@ export function startGuestRunner(post: Post): (message: unknown) => void {
       if (active) send({ type: 'hostCancel', id: active.id, rpc: vm!.getNumber(request) });
     });
     const crypto = vm.newFunction('crypto', (method, args) => {
-      if (!active || guestMode !== 'lx') throw Error('Crypto is unavailable');
+      const operation = vm!.getString(method);
+      if (!active || (guestMode !== 'lx' && !(guestMode === 'nmp' && operation === 'md5'))) {
+        throw Error('Crypto is unavailable');
+      }
       const raw = vm!.getString(args);
       if (raw.length > 128 * 1024) throw Error('Crypto input exceeds size limit');
-      return vm!.newString(cryptoOperation(vm!.getString(method), raw));
+      return vm!.newString(cryptoOperation(operation, raw));
     });
     api = native(vm.unwrapResult(vm.evalCode(GUEST_BOOTSTRAP, 'nora-bootstrap.js')), [postCall, cancel, crypto]);
     call('configure', [vm.newString(String(message.source)), vm.newString(guestMode), vm.newString(String(message.info ?? '{}'))]).dispose();

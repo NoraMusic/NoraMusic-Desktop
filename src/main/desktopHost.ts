@@ -72,7 +72,7 @@ export class DesktopHost {
     this.storage = new SqliteStorage(join(desktop, 'storage-worker.cjs'), join(dataDir, 'library.sqlite'));
     this.settings = new SettingsService(this.storage);
     this.library = new LibraryService(this.storage, join(dataDir, 'artwork'), (library) => this.runtime.updateSnapshot({ library }));
-    this.artwork = new RemoteArtwork(this.network);
+    this.artwork = new RemoteArtwork(this.network, join(dataDir, 'catalog-artwork-cache'));
     this.catalog = new CatalogService(this.library, (state) => this.runtime.publish('catalog.searchChanged', state), this.artwork);
     this.windows = new WindowManager({
       createWindow: (role) => this.createWindow(role),
@@ -98,7 +98,7 @@ export class DesktopHost {
     this.plugins = new PluginService({
       root: join(dataDir, 'plugins'), storage: this.storage, version: app.getVersion(), transport,
       catalog: this.catalog, network: this.network, officialPublishers,
-      changed: (plugins) => this.runtime.updateSnapshot({ plugins, sources: this.sources.list() }),
+      changed: (plugins) => this.runtime.updateSnapshot({ plugins, sources: this.sources.pluginsChanged() }),
       sourceInvalidated: (id, ready) => this.sources.pluginInvalidated(id, ready),
     });
     this.sources = new LxService({

@@ -1346,7 +1346,7 @@
     }
     .src-hero-meta { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
     .src-hero-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .src-hero-name { font-size: 15px; font-weight: 600; color: var(--text-1); letter-spacing: -0.01em; }
+    .src-hero-name { font-size: 15px; font-weight: 600; color: var(--text-1); letter-spacing: -0.01em; overflow-wrap: anywhere; }
     .src-live-pill {
       display: inline-flex;
       align-items: center;
@@ -1364,35 +1364,7 @@
     [data-theme="dark"] .src-live-pill.slow { background: rgba(251, 191, 36, 0.14); color: #fbbf24; }
     .src-live-dot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; }
     .src-hero-sub { font-size: 12px; color: var(--text-2); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .src-hero-acts { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-
-    .src-filter-bar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      flex-wrap: wrap;
-      padding: 0 2px 8px;
-    }
-    .src-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-    .src-pill {
-      height: 27px;
-      padding: 0 11px;
-      border-radius: 999px;
-      border: 1px solid var(--hairline);
-      background: var(--surface-1);
-      color: var(--text-2);
-      font-size: 12px;
-      font-weight: 500;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
-    }
-    .src-pill:hover { background: var(--surface-2); color: var(--text-1); }
-    .src-pill.active { background: var(--text-1); color: var(--canvas-bg); border-color: var(--text-1); font-weight: 600; }
-    .src-pill .cnt { opacity: 0.72; font-size: 11px; }
+    .src-hero-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
     .src-row {
       padding: 14px 16px;
@@ -1401,14 +1373,28 @@
       justify-content: space-between;
       gap: 14px;
       border-bottom: 1px solid var(--hairline);
-      cursor: pointer;
       transition: background 0.14s ease;
     }
     .src-row:last-child { border-bottom: 0; }
     .src-row:hover { background: var(--surface-2); }
     .src-row.active { background: color-mix(in srgb, var(--accent-vivid) 5%, transparent); }
     .src-row-l { display: flex; align-items: flex-start; gap: 12px; min-width: 0; flex: 1; }
-    .src-row-l .radio-dot { margin-top: 3px; }
+    .src-row-select {
+      border: none;
+      padding: 0;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      text-align: start;
+      border-radius: 6px;
+      cursor: pointer;
+      overflow-wrap: anywhere;
+    }
+    .src-row-select:focus-visible { outline: 2px solid var(--accent-vivid); outline-offset: 4px; }
+    .src-row-l .radio-dot { margin-top: 3px; flex-shrink: 0; }
+    .src-import-fields, .src-import-fields label { display: grid; gap: 8px; }
+    .src-import-fields { gap: 12px; }
+    .src-import-error { color: var(--accent-text); font-size: 12.5px; overflow-wrap: anywhere; }
     .src-eng-badge {
       width: 34px;
       height: 34px;
@@ -1450,7 +1436,7 @@
       border: 1px solid var(--hairline);
     }
     .src-q-tag.hi { background: var(--accent-soft); color: var(--accent-text); border-color: transparent; }
-    .src-row-r { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+    .src-row-r { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 10px; }
     .src-ping {
       display: inline-flex;
       align-items: center;
@@ -1588,6 +1574,7 @@
       flex-shrink: 0;
     }
     .p-icon.catalog { background: rgba(250, 35, 59, 0.10); color: var(--accent-text); border-color: rgba(250, 35, 59, 0.16); }
+    .p-icon.source { background: var(--accent-soft); color: var(--accent-text); }
     .p-icon.lyrics { background: rgba(139, 92, 246, 0.11); color: #7c3aed; border-color: rgba(139, 92, 246, 0.18); }
     [data-theme="dark"] .p-icon.lyrics { color: #c4b5fd; }
     .p-icon.tool { background: rgba(14, 165, 233, 0.10); color: #0284c7; border-color: rgba(14, 165, 233, 0.18); }

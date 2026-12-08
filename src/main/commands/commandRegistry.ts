@@ -317,13 +317,33 @@ export class CommandRegistry {
       this.catalog?.cancelSearch(text(record(payload).requestId));
       return { ok: true, data: undefined };
     });
+    this.register('catalog:getHome', async (payload) => {
+      const input = record(payload);
+      return { ok: true, data: await this.catalog.home({
+        pluginId: text(input.pluginId),
+        providerKey: text(input.providerKey),
+        pageId: text(input.pageId),
+        selection: input.selection == null ? undefined : text(input.selection, 256),
+      }, input.cursor == null ? null : text(input.cursor, 2048)) };
+    });
     this.register('catalog:getDiscover', async (payload) => {
       const input = record(payload);
-      return { ok: true, data: await this.catalog.discover(enumValue(input.section, ['recommend', 'ranks', 'playlists'] as const), readScope(input.scope)) };
+      return { ok: true, data: await this.catalog.discover(
+        enumValue(input.section, ['recommend', 'ranks', 'playlists'] as const),
+        readScope(input.scope),
+        input.categoryId == null ? undefined : text(input.categoryId, 512),
+      ) };
     });
     this.register('catalog:getPlaylist', async (payload) => {
       const input = record(payload);
-      return { ok: true, data: await this.catalog.playlist({ kind: 'all' }, text(input.playlistId, 512)) };
+      return {
+        ok: true,
+        data: await this.catalog.playlistPage(
+          { kind: 'all' },
+          text(input.playlistId, 512),
+          input.cursor == null ? null : optionalText(input.cursor, 2048) ?? invalid(),
+        ),
+      };
     });
     this.register('lyrics:getTimeline', async (payload) => {
       const playId = optionalText(record(payload).playId);

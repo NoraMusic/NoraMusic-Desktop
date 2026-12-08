@@ -1,6 +1,6 @@
 import React from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App } from '../App';
 import { MemoryDesktopClient } from '../client/MemoryDesktopClient';
 
@@ -10,6 +10,59 @@ describe('NoraMusic Desktop Frontend (F01 / F02 / F03)', () => {
   afterEach(() => {
     cleanup();
     client?.dispose();
+    vi.unstubAllGlobals();
+  });
+
+  it('lets a plugin load a visible feed, navigate a custom page and choice, and append a cursor page', async () => {
+    client = new MemoryDesktopClient({ persist: false });
+    const observe = new Map<Element, IntersectionObserverCallback>();
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private readonly callback: IntersectionObserverCallback) {}
+      observe(element: Element) { observe.set(element, this.callback); }
+      disconnect() {}
+    });
+    const mock = vi.spyOn(client.catalog, 'getHome').mockImplementation(async ({ pluginId, pageId, selection, cursor }) => {
+      if (pluginId !== 'p_cat_ncm') return { ok: false, error: { code: 'UNKNOWN', message: '另一个曲库暂时不可用', retryable: true } };
+      if (pageId === 'home') return { ok: true, data: { title: '我的曲库主页', nextCursor: null, nodes: [
+        { type: 'button', id: 'open', label: '夜行放映室', action: { type: 'openPage', pageId: 'night-cinema' } },
+        { type: 'feed', id: 'feature', pageId: 'spotlight', label: '推荐预览' },
+      ] } };
+      if (pageId === 'spotlight') return { ok: true, data: { nextCursor: null, nodes: [
+        { type: 'text', id: 'feature', text: '放映室推荐', size: 'medium', tone: 'default' },
+      ] } };
+      return { ok: true, data: {
+        title: cursor ? undefined : '放映室片库',
+        nextCursor: selection && !cursor ? 'page-2' : null,
+        nodes: !selection ? [{
+          type: 'choices', id: 'directory', label: '片库分类', selected: 'all', shortcuts: 2, options: [
+            { id: 'all', label: '全部', action: { type: 'openPage', pageId: 'night-cinema' } },
+            { id: 'score', label: '原声', action: { type: 'openPage', pageId: 'night-cinema', selection: 'score' } },
+          ],
+        }] : [{ type: 'text', id: 'score', text: cursor ? '第二页的原声' : '第一页的原声', tone: 'default', size: 'medium' }],
+      } };
+    });
+    render(<App client={client} />);
+    const home = await screen.findByRole('heading', { name: '我的曲库主页' });
+    expect(home).toBeVisible();
+    expect(await screen.findByText('另一个曲库暂时不可用')).toBeInTheDocument();
+    const feed = screen.getByRole('region', { name: '推荐预览' });
+    expect(mock.mock.calls.every(([call]) => call.pageId !== 'spotlight')).toBe(true);
+    act(() => observe.get(feed)!([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver));
+    expect(await within(feed).findByText('放映室推荐')).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', { name: '夜行放映室' }));
+    expect(await screen.findByRole('heading', { level: 1, name: '放映室片库' })).toBeVisible();
+    fireEvent.click(await screen.findByRole('button', { name: '原声' }));
+    expect(await screen.findByText('第一页的原声')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
+    expect(await screen.findByText('第二页的原声')).toBeVisible();
+    expect(screen.getByText('第一页的原声')).toBeVisible();
+    expect(mock).toHaveBeenCalledWith(expect.objectContaining({ pageId: 'night-cinema', selection: 'score', cursor: 'page-2' }));
+
+    fireEvent.click(screen.getByRole('button', { name: '返回上一页' }));
+    expect(await screen.findByRole('button', { name: '原声' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '返回上一页' }));
+    expect(await screen.findByRole('heading', { name: '我的曲库主页' })).toBeVisible();
   });
 
   it('renders Discover, supports search without focus-jump, and shows partial catalog failure with retry (F01)', async () => {

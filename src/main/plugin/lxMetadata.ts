@@ -2,7 +2,6 @@ import { basename, extname } from 'node:path';
 import type { PluginImportPreflight, Quality } from '../../shared';
 import { HostError } from '../runtime/hostError';
 import { sha256 } from './artifact';
-import { normalizeOrigin } from './manifest';
 
 export const QUALITIES = ['flac24bit', 'flac', '320k', '128k'] as const satisfies readonly Quality[];
 const PLATFORMS = new Set(['kw', 'kg', 'tx', 'wy', 'mg', 'qs']);
@@ -26,11 +25,6 @@ export function inspectLx(bytes: Buffer, fileName: string): LxArtifact | { kind:
   const header = /^\s*\/\*[*!]?([\s\S]{0,8000}?)\*\//.exec(script)?.[1] ?? '';
   const read = (tag: string, max: number) => new RegExp(`(?:^|\\n)\\s*\\*?\\s*@${tag}\\s+([^\\r\\n]+)`, 'i')
     .exec(header)?.[1].trim().slice(0, max);
-  const origins = new Set<string>();
-  for (const [match] of script.matchAll(/https:\/\/[A-Za-z0-9.-]+(?::[0-9]+)?/g)) {
-    const normalized = normalizeOrigin(match);
-    if (normalized && origins.size < 32) origins.add(normalized);
-  }
   return {
     kind: 'lx', script,
     dto: {
@@ -38,7 +32,7 @@ export function inspectLx(bytes: Buffer, fileName: string): LxArtifact | { kind:
       version: read('version', 80) ?? '未标注',
       author: read('author', 120) ?? '未标注',
       description: read('description', 1000) ?? '',
-      scriptDigest: sha256(bytes), pendingOrigins: [...origins].sort(), platforms: [], qualities: [],
+      scriptDigest: sha256(bytes), pendingOrigins: [], platforms: [], qualities: [],
     },
   };
 }

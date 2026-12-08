@@ -89,7 +89,6 @@ void app.whenReady().then(async () => {
         ...verify, audible: async () => audio.webContents.isCurrentlyAudible(),
       }, { preview, restarting: officialRestore });
       if (preview && officialRestore) assert.equal(preview.indexReads, 0, 'The restored store should reuse its cached index');
-      live?.assertRange();
     } else if (soakMinutes > 0) {
       // Counts are read only by the test app, keeping the production IPC surface unchanged.
       type Probe = {

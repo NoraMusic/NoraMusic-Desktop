@@ -4,6 +4,7 @@ import type {
   DesktopClient,
   DesktopSettings,
   DiscoverSnapshot,
+  HomePageDTO,
   LibrarySnapshot,
   LyricTimeline,
   MusicSourceDTO,
@@ -90,6 +91,7 @@ export class PreloadDesktopClient implements DesktopClient {
   catalog: DesktopClient['catalog'] = {
     search: (input) => this.bridge.invoke<CatalogSearchState>('catalog:search', input),
     cancelSearch: (input) => this.bridge.invoke<void>('catalog:cancelSearch', input),
+    getHome: (input) => this.bridge.invoke<HomePageDTO>('catalog:getHome', input),
     getDiscover: (input) => this.bridge.invoke<DiscoverSnapshot>('catalog:getDiscover', input),
     getPlaylist: (input) => this.bridge.invoke<PlaylistDetail>('catalog:getPlaylist', input),
     getLyricsTimeline: (input) => this.bridge.invoke<LyricTimeline>('lyrics:getTimeline', input),

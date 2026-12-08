@@ -5,6 +5,7 @@ import {
   useLibrarySnapshot,
   usePlaybackPosition,
   usePlayerSnapshot,
+  useSourcesSnapshot,
   useWindowState,
 } from '../client';
 import { useNavigation } from '../state/NavigationContext';
@@ -35,6 +36,7 @@ export const PlayerDock: React.FC = () => {
   const player = usePlayerSnapshot();
   const position = usePlaybackPosition();
   const library = useLibrarySnapshot();
+  const { sources } = useSourcesSnapshot();
   const winState = useWindowState();
   const nav = useNavigation();
   const ui = useUI();
@@ -48,6 +50,9 @@ export const PlayerDock: React.FC = () => {
   }, [player.playId]);
 
   const track = player.track;
+  const permissionSource = player.error?.action === 'grantPermission'
+    ? sources.find((source) => source.id === player.error?.targetId && source.pendingOrigins.length > 0)
+    : undefined;
   const isPlaying = player.status === 'playing';
   const isFav = track ? library.favoriteTrackIds.includes(track.id) : false;
   const durationMs = position.durationMs ?? player.durationMs;
@@ -135,6 +140,15 @@ export const PlayerDock: React.FC = () => {
             <span className="ellipsis">{player.error.message}</span>
           </div>
           <div className="err-actions">
+            {permissionSource && (
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => ui.openModal({ kind: 'sourcePermission', sourceId: permissionSource.id })}
+              >
+                确认音源域名
+              </button>
+            )}
             {player.error.action === 'chooseSource' && (
               <button type="button" className="btn primary" onClick={handleErrorAction}>
                 选择 / 导入音源
