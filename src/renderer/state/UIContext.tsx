@@ -22,9 +22,12 @@ export interface SelectMenuItem {
   value: string;
   label: string;
   sub?: string;
+  leading?: React.ReactNode;
+  dividerBefore?: boolean;
 }
 
 export interface SelectMenuState {
+  anchorEl: HTMLElement;
   x: number;
   y: number;
   width: number;
@@ -187,15 +190,19 @@ export const UIProvider: React.FC<{ children: React.ReactNode }> = ({ children }
       selectedValue: string,
       onSelect: (value: string) => void
     ) => {
-      const rect = anchorEl.getBoundingClientRect();
       setContextMenu(null);
-      setSelectMenu({
-        x: rect.left,
-        y: rect.bottom + 6,
-        width: Math.max(176, rect.width),
-        items,
-        selectedValue,
-        onSelect,
+      setSelectMenu((prev) => {
+        if (prev?.anchorEl === anchorEl) return null;
+        const rect = anchorEl.getBoundingClientRect();
+        return {
+          anchorEl,
+          x: rect.left,
+          y: rect.bottom + 6,
+          width: Math.max(156, Math.round(rect.width)),
+          items,
+          selectedValue,
+          onSelect,
+        };
       });
     },
     []

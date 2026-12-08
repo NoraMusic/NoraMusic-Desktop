@@ -513,7 +513,7 @@ const MainShell: React.FC = () => {
       </div>
 
       <MiniWindow />
-      <DesktopLyric />
+      {!winState.isElectron && <DesktopLyric />}
       <ContextMenu />
       <GlassSelectMenu />
       <Toast />
@@ -526,24 +526,18 @@ export interface AppProps {
   role?: WindowRole;
 }
 
-export const App: React.FC<AppProps> = ({ client, role }) => {
-  const resolvedRole: WindowRole =
-    role ||
-    (typeof window !== 'undefined'
-      ? ((new URLSearchParams(window.location.search).get('role') as WindowRole | null) || 'main')
-      : 'main');
-
+export const App: React.FC<AppProps> = ({ client, role = 'main' }) => {
   return (
-    <DesktopProvider client={client} role={resolvedRole}>
+    <DesktopProvider client={client} role={role}>
       <PreferencesProvider>
         <NavigationProvider>
           <UIProvider>
-            {resolvedRole === 'mini' ? (
+            {role === 'mini' ? (
               <div className="standalone-role-root">
                 <LiquidRefractFilter />
                 <MiniWindow standalone />
               </div>
-            ) : resolvedRole === 'lyric' ? (
+            ) : role === 'lyric' ? (
               <div className="standalone-role-root">
                 <LiquidRefractFilter />
                 <DesktopLyric standalone />

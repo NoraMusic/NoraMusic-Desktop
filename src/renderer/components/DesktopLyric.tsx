@@ -194,17 +194,19 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
       role="region"
       aria-label="桌面歌词"
     >
-      <button
-        type="button"
-        className="dl-unlock-pill"
-        onClick={() => void client.app.setDesktopLyricLocked(false)}
-        aria-label="解锁桌面歌词"
-      >
-        <UnlockIcon size={12} />
-        <span>解锁</span>
-      </button>
+      {!standalone && (
+        <button
+          type="button"
+          className="dl-unlock-pill"
+          onClick={() => void client.app.setDesktopLyricLocked(false)}
+          aria-label="解锁桌面歌词"
+        >
+          <UnlockIcon size={12} />
+          <span>解锁</span>
+        </button>
+      )}
 
-      <div className="dl-toolbar lg-surface">
+      <div className="dl-toolbar lg-surface" inert={locked}>
         <button
           type="button"
           className="dl-tbtn"

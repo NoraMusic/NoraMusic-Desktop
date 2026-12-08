@@ -94,7 +94,10 @@ export class DesktopRuntime {
     if (role === 'main') return clone(settings);
     const defaults = createEmptyBootstrapSnapshot(role).settings;
     const { themeMode, accentIdx, osStyle, glassLevel, dlStyle, dlSubMode, dlFontSize, dlAlign, dlUseCustomStyle } = settings;
-    return { ...defaults, globalShortcuts: [], themeMode, accentIdx, osStyle, glassLevel, dlStyle, dlSubMode, dlFontSize, dlAlign, dlUseCustomStyle };
+    const appearance = { ...defaults, globalShortcuts: [], themeMode, accentIdx, osStyle, glassLevel, dlStyle, dlSubMode, dlFontSize, dlAlign, dlUseCustomStyle };
+    if (role === 'mini') return appearance;
+    const { lrcFonts, lrcWeight, lrcColor, lrcShadow, lrcMaskOn, lrcMaskColor, lrcAlwaysSongInfo } = settings;
+    return { ...appearance, lrcFonts: [...lrcFonts], lrcWeight, lrcColor, lrcShadow, lrcMaskOn, lrcMaskColor, lrcAlwaysSongInfo };
   }
 
   topicForRole<K extends TopicName>(role: WindowRole, topic: K, payload: TopicPayloadMap[K]): TopicPayloadMap[K] {

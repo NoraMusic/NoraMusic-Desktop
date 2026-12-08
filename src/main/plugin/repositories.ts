@@ -4,7 +4,7 @@ import type { HostPluginKind } from '../contracts/plugin';
 import type { DesktopStorage } from '../library/storage';
 import { HostError, record, text } from '../runtime/hostError';
 import { isDigest, MAX_ARTIFACT, sha256, type PublisherKey } from './artifact';
-import { compareVersions, isStableVersion, isVersion } from './manifest';
+import { compareVersions, isSafePluginIconUrl, isStableVersion, isVersion } from './manifest';
 import { boundedBody, httpsUrl, type NetworkBroker } from './network';
 
 export interface RegistryEntry {
@@ -18,6 +18,7 @@ export interface RegistryEntry {
   sizeBytes: number;
   apiVersion: number;
   name: string;
+  icon?: string;
   description: string;
   kind: HostPluginKind;
   repoId: string;
@@ -278,10 +279,13 @@ export function parseIndex(value: unknown, repoId: string): RegistryEntry[] {
       || typeof sizeBytes !== 'number' || !Number.isSafeInteger(sizeBytes) || sizeBytes < 1 || sizeBytes > MAX_ARTIFACT
       || seen.has(unique)) throw new HostError('UNKNOWN', '商店索引条目无效。');
     seen.add(unique);
+    const rawIcon = typeof entry.icon === 'string' ? entry.icon.trim() : '';
+    const icon = rawIcon && isSafePluginIconUrl(rawIcon) ? rawIcon : undefined;
     return {
       id, publisherId, keyId, version, minAppVersion, sha256, apiVersion, sizeBytes, repoId,
       url: httpsUrl(text(entry.url, 4096)).href,
       name: typeof entry.name === 'string' ? entry.name.trim().slice(0, 120) || id : id,
+      ...(icon ? { icon } : {}),
       description: typeof entry.description === 'string' ? entry.description.slice(0, 1000) : '',
       kind: entry.kind === 'source' || entry.kind === 'lyrics' || entry.kind === 'tool' || entry.kind === 'sync' ? entry.kind : 'catalog',
     };

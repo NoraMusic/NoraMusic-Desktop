@@ -335,6 +335,7 @@ export interface PluginDTO {
   id: string;
   name: string;
   short: string;
+  icon?: string;
   publisherId: string;
   publisherName: string;
   repoId: string;

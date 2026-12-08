@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { app, BrowserWindow, Menu } from 'electron';
+import { app, BrowserWindow, Menu, screen } from 'electron';
 import type { LibrarySnapshot, PlayerSnapshot, PlaylistSummary, Result, TrackSummary } from '../src/shared';
 import type { HostBootstrapSnapshot as BootstrapSnapshot } from '../src/main/contracts/plugin';
 import { DesktopHost, registerDesktopSchemes } from '../src/main/desktopHost';
@@ -25,6 +25,7 @@ const officialPreview = process.argv.includes('--official-store-preview');
 const officialRestore = process.argv.includes('--restore-official-store');
 const officialLive = process.argv.includes('--live-official-store');
 const preparingPerformance = process.argv.includes('--prepare-performance');
+const desktopLyric = process.argv.includes('--desktop-lyric');
 const soakMinutes = Number(process.argv.find((arg) => arg.startsWith('--soak-minutes='))?.split('=')[1] ?? 0);
 const pluginFixtures = process.env.NORA_SMOKE_FIXTURES!;
 const desktopRoot = process.env.NORA_SMOKE_DESKTOP!;
@@ -47,9 +48,11 @@ void app.whenReady().then(async () => {
   await mkdir(library, { recursive: true });
   const dataDir = join(profile, 'desktop');
   if (!officialPreview && !officialRestore && !officialLive) {
-    const pluginDir = join(dataDir, 'plugins');
-    await mkdir(pluginDir, { recursive: true });
-    await writeFile(join(pluginDir, 'trusted-publishers.json'), await readFile(join(pluginFixtures, 'trusted-publishers.json')));
+    if (!desktopLyric) {
+      const pluginDir = join(dataDir, 'plugins');
+      await mkdir(pluginDir, { recursive: true });
+      await writeFile(join(pluginDir, 'trusted-publishers.json'), await readFile(join(pluginFixtures, 'trusted-publishers.json')));
+    }
     if (!restoring) {
       await writeFile(join(library, '本地测试.wav'), testTone());
       await writeFile(join(library, '本地测试.lrc'), '[00:00.50]开头\n[00:04.50]跳转');
@@ -84,7 +87,16 @@ void app.whenReady().then(async () => {
     const verify = { invoke, call, renderer, audio, network: fixtureNetwork, read, until };
     await until(async () => await renderer.executeJavaScript('document.querySelector(".app-desktop-root") !== null'), 'React window mount');
 
-    if (preview || live) {
+    if (desktopLyric) {
+      const library = await invoke<LibrarySnapshot>('library:importLocalFolder');
+      const track = library.local.tracks.find(({ title }) => title === '本地测试');
+      assert(track);
+      await invoke('player:setVolume', { volume: 0 });
+      await invoke('player:playTrack', { key: track.key });
+      await until(async () => (await read()).lyrics.lines.length > 0, 'local lyric timeline');
+      await invoke('player:pause');
+      await verifyDesktopLyric(main, read, invoke);
+    } else if (preview || live) {
       await smokeOfficialStore({
         ...verify, audible: async () => audio.webContents.isCurrentlyAudible(),
       }, { preview, restarting: officialRestore });
@@ -206,6 +218,65 @@ async function until(predicate: () => Promise<boolean>, expected = 'desktop beha
     await new Promise((resolve) => setTimeout(resolve, 30));
   }
   throw new Error(`Timed out waiting for ${expected}`);
+}
+
+async function verifyDesktopLyric(
+  main: BrowserWindow,
+  read: () => Promise<BootstrapSnapshot>,
+  invoke: (channel: string, payload?: unknown) => Promise<unknown>,
+): Promise<void> {
+  const renderer = main.webContents;
+  await renderer.executeJavaScript('document.querySelector("#nav-settings").click()');
+  await until(() => renderer.executeJavaScript('!!document.querySelector(".set-nav")'), 'settings navigation');
+  await renderer.executeJavaScript(`
+    [...document.querySelectorAll('.set-nav button')].find((button) => button.textContent.trim() === '歌词').click()
+  `);
+  const lyricSwitch = '[role="switch"][aria-label="开启桌面歌词"]';
+  await until(() => renderer.executeJavaScript(`!!document.querySelector('${lyricSwitch}')`), 'lyric settings');
+  await renderer.executeJavaScript(`document.querySelector('${lyricSwitch}').click()`);
+  await until(() => renderer.executeJavaScript(`document.querySelector('${lyricSwitch}').getAttribute('aria-checked') === 'true'`), 'lyric switch on');
+  assert.equal(await renderer.executeJavaScript('document.querySelectorAll("#desktop-lyric").length'), 0);
+  assert(await renderer.executeJavaScript('!!document.querySelector(".lrc-preview-stage")'));
+
+  const lyricWindows = () => BrowserWindow.getAllWindows()
+    .filter((win) => win.webContents.getURL().endsWith('?role=lyric'));
+  await until(async () => lyricWindows().length > 0, 'standalone lyric navigation');
+  const [lyric, duplicate] = lyricWindows();
+  assert(lyric && !duplicate, 'Expected exactly one standalone lyric window');
+  assert(lyric.isAlwaysOnTop());
+  const workArea = screen.getDisplayMatching(main.getBounds()).workArea;
+  const bounds = lyric.getBounds();
+  assert(bounds.y + bounds.height <= workArea.y + workArea.height);
+  assert(bounds.y + bounds.height / 2 > workArea.y + workArea.height / 2);
+  const view = lyric.webContents;
+  await until(() => view.executeJavaScript('!!document.querySelector(".dl-main")'), 'standalone lyric render');
+  for (const themeMode of ['light', 'dark'] as const) {
+    await invoke('settings:patch', { themeMode });
+    await until(() => view.executeJavaScript(`document.documentElement.dataset.theme === '${themeMode}'`), `${themeMode} lyric theme`);
+    const corner = await lyric.capturePage({ x: 0, y: 0, width: 8, height: 8 }, { stayHidden: true });
+    assert(!corner.isEmpty(), 'Expected a captured lyric frame');
+    assert(corner.toBitmap().every((byte, index) => index % 4 !== 3 || byte === 0), `${themeMode} lyric window should have a transparent corner`);
+  }
+
+  await invoke('settings:patch', { lrcColor: '#335577', lrcWeight: '800', lrcAlwaysSongInfo: false });
+  await renderer.executeJavaScript(`
+    [...document.querySelectorAll('.set-card button')].find((button) => button.textContent.trim() === '应用到桌面歌词').click()
+  `);
+  await until(() => view.executeJavaScript(`
+    getComputedStyle(document.querySelector('.dl-main')).color === 'rgb(51, 85, 119)'
+      && getComputedStyle(document.querySelector('.dl-main')).fontWeight === '800'
+      && !document.querySelector('.dl-song-info')
+  `), 'custom style in the standalone lyric window');
+
+  await view.executeJavaScript(`document.querySelector('[aria-label="锁定桌面歌词"]').click()`);
+  await until(async () => (await read()).windowState.desktopLyricLocked, 'lyric lock');
+  await until(() => renderer.executeJavaScript('document.querySelector("#pb-dlyric").getAttribute("aria-label") === "解锁桌面歌词"'), 'playback dock unlock button');
+  await renderer.executeJavaScript('document.querySelector("#pb-dlyric").click()');
+  await until(async () => !(await read()).windowState.desktopLyricLocked, 'lyric unlock from the playback dock');
+  assert((await read()).windowState.desktopLyricVisible);
+  await renderer.executeJavaScript(`document.querySelector('${lyricSwitch}').click()`);
+  await until(async () => !(await read()).windowState.desktopLyricVisible, 'lyric switch off');
+  console.log('PASS standalone desktop lyrics, transparent light and dark windows, applied style and dock unlock');
 }
 
 async function verifyAudioCrash({ audio, read, invoke }: Pick<Parameters<typeof smokePlugins>[0], 'audio' | 'read' | 'invoke'>) {

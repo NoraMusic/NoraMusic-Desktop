@@ -33,11 +33,11 @@ import {
   GearIcon,
   LyricLinesIcon,
   PingIcon,
-  PluginTypeIcon,
   PlusIcon,
   SignalIcon,
   TrashIcon,
 } from '../components/Icons';
+import { PluginIcon } from '../components/CatalogSourceBadge';
 
 const PLUGIN_CATS: Array<{ id: 'all' | PluginKind; label: string }> = [
   { id: 'all', label: '全部' },
@@ -730,6 +730,7 @@ export const SettingsPage: React.FC = () => {
                 <button
                   type="button"
                   role="switch"
+                  aria-label="开启桌面歌词"
                   aria-checked={winState.desktopLyricVisible}
                   className={`switch ${winState.desktopLyricVisible ? 'on' : ''}`}
                   onClick={() => void client.app.toggleDesktopLyric()}
@@ -750,15 +751,20 @@ export const SettingsPage: React.FC = () => {
                 type="button"
                 className="btn primary"
                 onClick={async () => {
-                  await client.settings.patch({
+                  const result = await client.settings.patch({
                     dlFontSize: settings.lrcSize,
                     dlAlign: settings.lrcAlign,
+                    dlSubMode: settings.lrcShowTrans ? 'trans' : settings.lrcDoubleLine ? 'next' : 'none',
                     dlUseCustomStyle: true,
                     lrcShadow: shadowVal,
                     lrcMaskColor: maskColorVal,
                   });
-                  await client.app.toggleDesktopLyric(true);
-                  ui.showToast('已将自定义样式同步至桌面歌词窗口');
+                  if (!result.ok) {
+                    ui.showToast(result.error.message);
+                    return;
+                  }
+                  const opened = await client.app.toggleDesktopLyric(true);
+                  ui.showToast(opened.ok ? '已将自定义样式同步至桌面歌词窗口' : opened.error.message);
                 }}
               >
                 应用到桌面歌词
@@ -1754,9 +1760,7 @@ export const SettingsPage: React.FC = () => {
                     >
                       <div className="p-card-top">
                         <div className="p-card-id">
-                          <div className={`p-icon ${p.kind}`}>
-                            <PluginTypeIcon kind={p.kind} size={18} />
-                          </div>
+                          <PluginIcon plugin={p} size={18} />
                           <div style={{ minWidth: 0 }}>
                             <div className="p-title-line">
                               <span className="p-name ellipsis">{p.name}</span>

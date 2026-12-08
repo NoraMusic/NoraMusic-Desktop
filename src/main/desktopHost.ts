@@ -27,6 +27,7 @@ import { APP_ORIGIN, AUDIO_PAGE, createAudioProtocol, createRendererProtocol } f
 import { WindowManager, type WindowAdapter } from './windows/windowManager';
 
 const PRESERVE_BOUNDS = { main: { width: 1240, height: 820 }, mini: { width: 410, height: 156 }, lyric: { width: 680, height: 190 } };
+const LYRIC_BOTTOM_GAP = 80;
 const FILE_SELECTION_TTL = 10 * 60_000;
 
 export function registerDesktopSchemes(): void {
@@ -199,8 +200,10 @@ export class DesktopHost {
 
   private createWindow(role: WindowRole): WindowAdapter {
     const desired = PRESERVE_BOUNDS[role];
+    const saved = this.bounds.get(role);
+    const bounds = saved ? clamp(saved, desired) : role === 'lyric' ? this.defaultLyricBounds() : desired;
     const win = new BrowserWindow({
-      ...desired, ...(this.bounds.has(role) ? clamp(this.bounds.get(role)!, desired) : {}),
+      ...bounds,
       show: false, frame: false, title: 'NoraMusic',
       ...(role !== 'lyric' ? { icon: loadBrandIcon(this.desktop) } : {}),
       minWidth: role === 'main' ? 720 : role === 'mini' ? 380 : 240,
@@ -260,6 +263,22 @@ export class DesktopHost {
       toggleMaximize: () => win.isMaximized() ? win.unmaximize() : win.maximize(),
       setAlwaysOnTop: (value) => win.setAlwaysOnTop(value),
       setIgnoreMouseEvents: (value, options) => win.setIgnoreMouseEvents(value, options),
+    };
+  }
+
+  private defaultLyricBounds(): Rectangle {
+    const main = this.roleWindows.get('main');
+    const display = main && !main.isDestroyed()
+      ? screen.getDisplayMatching(main.getBounds())
+      : screen.getPrimaryDisplay();
+    const work = display.workArea;
+    const width = Math.min(PRESERVE_BOUNDS.lyric.width, work.width);
+    const height = Math.min(PRESERVE_BOUNDS.lyric.height, work.height);
+    return {
+      width, height,
+      x: work.x + Math.round((work.width - width) / 2),
+      // Leave room for the playback dock when the main window is maximized.
+      y: work.y + Math.max(0, work.height - height - LYRIC_BOTTOM_GAP),
     };
   }
 

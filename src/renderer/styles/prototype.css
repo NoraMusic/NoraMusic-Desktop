@@ -122,11 +122,9 @@
       padding: 0;
       min-height: 100vh;
       color: var(--text-1);
-      background: var(--stage-bg);
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI Variable", "PingFang SC", "Helvetica Neue", sans-serif;
       font-weight: 400;
       -webkit-font-smoothing: antialiased;
-      transition: background 0.22s ease;
     }
     svg { display: block; flex-shrink: 0; }
     button, input { font-family: inherit; }
@@ -3210,7 +3208,8 @@
     .desktop-lyric-wrap { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 70; display: flex; flex-direction: column; align-items: center; gap: 8px; user-select: none; }
     .desktop-lyric-wrap.hidden { display: none; }
     .dl-toolbar { display: inline-flex; align-items: center; gap: 3px; padding: 4px 7px; border-radius: 999px; background: var(--glass-modal); opacity: 0; transform: translateY(6px); pointer-events: none; transition: opacity 0.2s ease, transform 0.2s ease; }
-    .desktop-lyric-wrap:hover .dl-toolbar { opacity: 1; transform: translateY(0); pointer-events: auto; }
+    .desktop-lyric-wrap:hover .dl-toolbar,
+    .desktop-lyric-wrap:not(.locked):focus-within .dl-toolbar { opacity: 1; transform: translateY(0); pointer-events: auto; }
     .desktop-lyric-wrap.locked .dl-toolbar { opacity: 0; pointer-events: none; }
     .desktop-lyric-wrap.locked:hover .dl-unlock-pill,
     .desktop-lyric-wrap.locked:focus-within .dl-unlock-pill { opacity: 1; pointer-events: auto; }

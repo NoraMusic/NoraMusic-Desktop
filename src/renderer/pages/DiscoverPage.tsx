@@ -5,6 +5,7 @@ import { useNavigation } from '../state/NavigationContext';
 import { useUI } from '../state/UIContext';
 import { PlaylistCard } from '../components/PlaylistCard';
 import { ChevDownIcon } from '../components/Icons';
+import { CatalogSourceLogo, getCatalogSourceVisual } from '../components/CatalogSourceBadge';
 import { PluginHomePage } from './PluginHomePage';
 
 export function DiscoverPage() {
@@ -24,9 +25,21 @@ export function DiscoverPage() {
 
   const openFilterMenu = (event: React.MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
+    const allVisual = getCatalogSourceVisual();
     const items = [
-      { value: 'all', label: '全部曲库', sub: `${catalogs.length} 家已启用` },
-      ...catalogs.map((p) => ({ value: p.id, label: p.name, sub: p.short })),
+      {
+        value: 'all',
+        label: allVisual.label,
+        leading: <CatalogSourceLogo visual={allVisual} size={18} />,
+      },
+      ...catalogs.map((p) => {
+        const visual = getCatalogSourceVisual(p);
+        return {
+          value: p.id,
+          label: visual.label,
+          leading: <CatalogSourceLogo visual={visual} size={18} />,
+        };
+      }),
     ];
     ui.openSelectMenu(event.currentTarget, items, selected?.id ?? 'all', (value) => {
       if (homeRoute) nav.go('discover');
@@ -34,9 +47,11 @@ export function DiscoverPage() {
     });
   };
 
+  const selectedVisual = getCatalogSourceVisual(selected);
   const sourcePicker = catalogs.length > 0 && (
-    <button type="button" className="text-link" onClick={openFilterMenu} aria-label="筛选发现页曲库来源">
-      <span>{selected?.short ?? '全部曲库'}</span>
+    <button type="button" className="text-link discover-src-picker" onClick={openFilterMenu} aria-label="筛选发现页曲库来源">
+      <CatalogSourceLogo visual={selectedVisual} size={16} />
+      <span>{selectedVisual.label}</span>
       <ChevDownIcon size={12} />
     </button>
   );

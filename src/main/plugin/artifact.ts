@@ -1,12 +1,13 @@
 import { createHash, createPublicKey, verify, type KeyObject } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { fromBuffer, type Entry, type ZipFile } from 'yauzl';
-import { compareVersions, validateNmpManifest, type NmpManifest } from './manifest';
+import { compareVersions, iconMimeForPath, isSafeSvgMarkup, validateNmpManifest, type NmpManifest } from './manifest';
 import { HostError } from '../runtime/hostError';
 
 const MiB = 1024 * 1024;
 export const MAX_ARTIFACT = 10 * MiB;
 export const MAX_SCRIPT = 4 * MiB;
+export const MAX_ICON = 128 * 1024;
 const DISK_NAME = /^[A-Za-z0-9_.-]{1,128}$/;
 const RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -18,6 +19,7 @@ export interface PublisherKey { publisherId: string; name: string; publicKey: Ke
 export interface NmpArtifact {
   manifest: NmpManifest;
   source: string;
+  icon?: string;
   digest: string;
   principal: string;
   publisher?: PublisherKey;
@@ -68,6 +70,24 @@ export async function inspectArtifact(bytes: Buffer, version: string, keys: Read
   if (!script?.length || script.length > MAX_SCRIPT) throw invalidArchive();
   let source: string;
   try { source = decoder.decode(script); } catch { throw invalidArchive(); }
+  let icon: string | undefined;
+  if (manifest.icon) {
+    const mime = iconMimeForPath(manifest.icon);
+    if (mime) {
+      const iconBytes = files.get(manifest.icon);
+      if (!iconBytes?.length || iconBytes.length > MAX_ICON) {
+        throw new HostError('UNKNOWN', `插件图标无效或缺失（${manifest.icon}）。`);
+      }
+      if (mime === 'image/svg+xml') {
+        let svgText: string;
+        try { svgText = decoder.decode(iconBytes); } catch { throw new HostError('UNKNOWN', '插件 SVG 图标编码无效。'); }
+        if (!isSafeSvgMarkup(svgText)) throw new HostError('UNKNOWN', '插件 SVG 图标包含不安全内容。');
+      }
+      icon = `data:${mime};base64,${iconBytes.toString('base64')}`;
+    } else {
+      icon = manifest.icon;
+    }
+  }
   const signature = files.get('signature.json');
   let publisher: PublisherKey | undefined;
   if (signature) {
@@ -82,7 +102,7 @@ export async function inspectArtifact(bytes: Buffer, version: string, keys: Read
       throw new HostError('PLUGIN_SIGNATURE_INVALID', '插件的发布者未受信任，或签名校验失败。');
     }
   }
-  return { manifest, source, digest, principal: publisher ? `ed25519:${publisher.keyId}` : `local:${digest}`, publisher };
+  return { manifest, source, ...(icon ? { icon } : {}), digest, principal: publisher ? `ed25519:${publisher.keyId}` : `local:${digest}`, publisher };
 }
 
 /** The fixed schema contains only ASCII paths and safe integers, so key order suffices for JCS. */

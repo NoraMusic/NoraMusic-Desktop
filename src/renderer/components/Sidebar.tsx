@@ -8,7 +8,8 @@ import {
 } from '../client';
 import { useNavigation } from '../state/NavigationContext';
 import { useUI } from '../state/UIContext';
-import { ChevRightIcon, CloseIcon, GearIcon, PlusIcon } from './Icons';
+import { ChevDownIcon, ChevRightIcon, CloseIcon, GearIcon, PlusIcon } from './Icons';
+import { CatalogSourceLogo, getCatalogSourceVisual } from './CatalogSourceBadge';
 
 export const Sidebar: React.FC = () => {
   const client = useDesktopClient();
@@ -34,6 +35,9 @@ export const Sidebar: React.FC = () => {
   const activeCatalogPlugins = pluginsSnap.plugins.filter(
     (p) => p.kind === 'catalog' && p.installed && p.desiredEnabled && p.state === 'ready'
   );
+  const selectedSearchPlugin =
+    nav.searchSource === 'all' ? undefined : activeCatalogPlugins.find((p) => p.id === nav.searchSource);
+  const searchSourceVisual = getCatalogSourceVisual(selectedSearchPlugin);
   const activeSource = sourcesSnap.sources.find((s) => s.active && s.supportedInV1);
   const updateCount = pluginsSnap.plugins.filter((p) => p.installed && p.hasUpdate).length;
   const localTrackCount = library.local.tracks.length;
@@ -83,21 +87,30 @@ export const Sidebar: React.FC = () => {
 
   const handleSearchSourceMenu = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
+    const anchor = (e.currentTarget.closest('.sb-search') as HTMLElement | null) ?? e.currentTarget;
+    const allVisual = getCatalogSourceVisual();
     const items = [
-      { value: 'all', label: '全部已启用曲库', sub: `${activeCatalogPlugins.length} 家` },
-      ...activeCatalogPlugins.map((p) => ({
-        value: p.id,
-        label: p.name,
-        sub: p.short,
-      })),
+      {
+        value: 'all',
+        label: allVisual.label,
+        leading: <CatalogSourceLogo visual={allVisual} size={18} />,
+      },
+      ...activeCatalogPlugins.map((p) => {
+        const visual = getCatalogSourceVisual(p);
+        return {
+          value: p.id,
+          label: visual.label,
+          leading: <CatalogSourceLogo visual={visual} size={18} />,
+        };
+      }),
     ];
-    ui.openSelectMenu(e.currentTarget, items, nav.searchSource, (chosen) => {
+    ui.openSelectMenu(anchor, items, nav.searchSource, (chosen) => {
       nav.setSearchSource(chosen);
       if (nav.view === 'search' || localInput.trim()) {
         triggerCatalogSearch(localInput, chosen);
       } else {
-        const label = chosen === 'all' ? '全部曲库' : activeCatalogPlugins.find((p) => p.id === chosen)?.short || '指定曲库';
-        ui.showToast(`搜索范围已切换为：${label}`);
+        const chosenPlugin = chosen === 'all' ? undefined : activeCatalogPlugins.find((p) => p.id === chosen);
+        ui.showToast(`搜索范围已切换为：${getCatalogSourceVisual(chosenPlugin).label}`);
       }
     });
   };
@@ -232,6 +245,7 @@ export const Sidebar: React.FC = () => {
           title="搜索歌曲、歌手或歌单"
         >
           <svg
+            className="sb-search-ic"
             width="14"
             height="14"
             viewBox="0 0 24 24"
@@ -246,6 +260,19 @@ export const Sidebar: React.FC = () => {
             <circle cx="11" cy="11" r="7" />
             <path d="M20 20l-3.5-3.5" />
           </svg>
+          <button
+            id="search-src-btn"
+            className={`sb-src-inline ${nav.searchSource !== 'all' ? 'filtered' : ''}`}
+            type="button"
+            onClick={handleSearchSourceMenu}
+            title="切换搜索曲库"
+            aria-label="筛选搜索曲库源"
+          >
+            <CatalogSourceLogo visual={searchSourceVisual} size={16} />
+            <span className="sb-src-inline-label">{searchSourceVisual.label}</span>
+            <ChevDownIcon size={10} />
+          </button>
+          <span className="sb-src-divider" aria-hidden="true" />
           <input
             ref={ui.searchInputRef}
             id="q-input"
@@ -279,29 +306,6 @@ export const Sidebar: React.FC = () => {
               <CloseIcon size={10} />
             </button>
           )}
-          <button
-            id="search-src-btn"
-            className={`sb-src-btn ${nav.searchSource !== 'all' ? 'filtered' : ''}`}
-            type="button"
-            onClick={handleSearchSourceMenu}
-            title="筛选搜索曲库源"
-            aria-label="筛选搜索曲库源"
-          >
-            <svg
-              width="13"
-              height="13"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.9"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <line x1="4" y1="7" x2="20" y2="7" />
-              <line x1="7" y1="12" x2="17" y2="12" />
-              <line x1="10" y1="17" x2="14" y2="17" />
-            </svg>
-          </button>
         </div>
       </div>
 

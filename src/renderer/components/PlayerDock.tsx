@@ -21,6 +21,7 @@ import {
   PrevSolidIcon,
   qualityDisplayLabel,
   QueueIcon,
+  UnlockIcon,
   VolumeIcon,
 } from './Icons';
 
@@ -38,6 +39,7 @@ export const PlayerDock: React.FC = () => {
   const library = useLibrarySnapshot();
   const { sources } = useSourcesSnapshot();
   const winState = useWindowState();
+  const canUnlockLyrics = winState.isElectron && winState.desktopLyricLocked;
   const nav = useNavigation();
   const ui = useUI();
 
@@ -408,16 +410,15 @@ export const PlayerDock: React.FC = () => {
               type="button"
               className={`ic-btn ${winState.desktopLyricVisible ? 'on' : ''}`}
               id="pb-dlyric"
-              onClick={() => void client.app.toggleDesktopLyric()}
-              title={
-                winState.desktopLyricLocked
-                  ? '桌面歌词已锁定（点击切换或解锁）'
-                  : '桌面歌词'
-              }
-              aria-label="桌面歌词"
-              aria-pressed={winState.desktopLyricVisible}
+              onClick={() => {
+                if (canUnlockLyrics) void client.app.setDesktopLyricLocked(false);
+                else void client.app.toggleDesktopLyric();
+              }}
+              title={canUnlockLyrics ? '解锁桌面歌词' : '桌面歌词'}
+              aria-label={canUnlockLyrics ? '解锁桌面歌词' : '桌面歌词'}
+              aria-pressed={canUnlockLyrics ? undefined : winState.desktopLyricVisible}
             >
-              <LyricLinesIcon size={15} />
+              {canUnlockLyrics ? <UnlockIcon size={15} /> : <LyricLinesIcon size={15} />}
             </button>
 
             <button

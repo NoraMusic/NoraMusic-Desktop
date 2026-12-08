@@ -37,6 +37,7 @@ export interface NmpManifest {
   id: string;
   publisherId: string;
   name: string;
+  icon?: string;
   description?: string;
   version: string;
   minAppVersion: string;
@@ -65,6 +66,16 @@ export type ManifestValidationResult =
 const idPattern = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/;
 const versionPattern = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})(?:-(?:0|[1-9]\d*|[0-9]*[A-Za-z-][\w-]*)(?:\.(?:0|[1-9]\d*|[0-9]*[A-Za-z-][\w-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const safeRelativePath = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9._/-]+$/;
+const iconExtensions: Record<string, string> = {
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+};
+const dataIconPattern = /^data:image\/(svg\+xml|png|webp|jpeg);base64,[A-Za-z0-9+/=]+$/;
+const MAX_INLINE_ICON = 24 * 1024;
+const unsafeSvgPattern = /<\s*script\b|javascript:|on[a-z]+\s*=/i;
 const supportedMethods = new Set<string>(['search', 'home', 'discover', 'getPlaylist', 'getLyrics']);
 const supportedKinds = new Set<HostPluginKind>(['catalog', 'lyrics', 'tool', 'sync', 'source']);
 const supportedPermissionNames = new Set(['net.https']);
@@ -106,6 +117,10 @@ export function validateNmpManifest(input: unknown): ManifestValidationResult {
   if (!entry || !safeRelativePath.test(entry) || !entry.endsWith('.js')) {
     errors.push({ path: 'entry', message: 'must be a safe relative JavaScript path' });
   }
+  const rawIcon = input.icon === undefined ? undefined : string(input.icon);
+  if (input.icon !== undefined && (!rawIcon || !isSafePluginIconRef(rawIcon))) {
+    errors.push({ path: 'icon', message: 'must be a safe relative image path, base64 image data URI, or HTTPS URL' });
+  }
 
   const providers = parseProviders(input.providers, errors);
   const permissions = parsePermissions(input.permissions, errors);
@@ -126,6 +141,7 @@ export function validateNmpManifest(input: unknown): ManifestValidationResult {
     id,
     publisherId,
     name,
+    ...(rawIcon ? { icon: rawIcon } : {}),
     description: string(input.description).slice(0, 1000) || undefined,
     version,
     minAppVersion,
@@ -354,4 +370,44 @@ function stringArray(value: unknown): string[] {
 
 function integer(value: unknown): number | null {
   return typeof value === 'number' && Number.isInteger(value) ? value : null;
+}
+
+export function iconMimeForPath(path: string): string | undefined {
+  if (!path || path.length > 240 || !safeRelativePath.test(path)) return undefined;
+  const lower = path.toLowerCase();
+  for (const [ext, mime] of Object.entries(iconExtensions)) {
+    if (lower.endsWith(ext)) return mime;
+  }
+  return undefined;
+}
+
+export function isSafeSvgMarkup(svg: string): boolean {
+  return svg.includes('<svg') && !unsafeSvgPattern.test(svg);
+}
+
+export function isSafePluginIconUrl(value: string): boolean {
+  if (!value) return false;
+  if (value.startsWith('data:image/')) {
+    if (value.length > MAX_INLINE_ICON || !dataIconPattern.test(value)) return false;
+    if (value.startsWith('data:image/svg+xml;base64,')) {
+      try {
+        const decoded = Buffer.from(value.slice('data:image/svg+xml;base64,'.length), 'base64').toString('utf8');
+        return isSafeSvgMarkup(decoded);
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (value.length > 1024 || !value.startsWith('https://')) return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' && !parsed.username && !parsed.password && !parsed.port && !parsed.hash;
+  } catch {
+    return false;
+  }
+}
+
+export function isSafePluginIconRef(value: string): boolean {
+  return Boolean(iconMimeForPath(value)) || isSafePluginIconUrl(value);
 }

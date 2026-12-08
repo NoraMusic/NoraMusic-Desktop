@@ -4,8 +4,12 @@ import './styles/prototype.css';
 import './styles/app-overrides.css';
 import { App } from './App';
 
+const requestedRole = new URLSearchParams(window.location.search).get('role');
+const role = requestedRole === 'mini' || requestedRole === 'lyric' ? requestedRole : 'main';
+document.documentElement.dataset.windowRole = role;
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <App />
+    <App role={role} />
   </React.StrictMode>
 );

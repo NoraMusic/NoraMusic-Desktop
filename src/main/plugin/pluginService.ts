@@ -21,6 +21,7 @@ import type { RemoteMedia } from '../playback/mediaBroker';
 
 interface Version {
   manifest: NmpManifest;
+  icon?: string;
   digest: string;
   principal: string;
   keyId?: string;
@@ -136,7 +137,7 @@ export class PluginService {
         const item = this.repos.find(id);
         if (!item) continue;
         plugins.push({
-          id, name: item.name, short: item.name.slice(0, 12), publisherId: item.publisherId,
+          id, name: item.name, short: shortPluginName(item.name, item.kind), ...(item.icon ? { icon: item.icon } : {}), publisherId: item.publisherId,
           publisherName: this.keys.get(item.keyId)?.name ?? item.publisherId, repoId: item.repoId,
           official: this.repos.isOfficial(item.repoId, item.keyId, item.publisherId),
           kind: item.kind, version: item.version, hasUpdate: false, installed: false,
@@ -147,7 +148,7 @@ export class PluginService {
       } catch (error) {
         const item = this.repos.entries().find((candidate) => candidate.id === id)!;
         plugins.push({
-          id, name: item.name, short: item.name.slice(0, 12), publisherId: item.publisherId, publisherName: item.publisherId,
+          id, name: item.name, short: shortPluginName(item.name, item.kind), ...(item.icon ? { icon: item.icon } : {}), publisherId: item.publisherId, publisherName: item.publisherId,
           repoId: item.repoId, official: false, kind: item.kind, version: item.version, installed: false,
           hasUpdate: false, desiredEnabled: false, state: 'invalid', installSource: 'store',
           artifactSha256: item.sha256, apiVersion: item.apiVersion, minAppVersion: item.minAppVersion,
@@ -183,7 +184,7 @@ export class PluginService {
       const handshakeStatus = state === 'faulted' || state === 'invalid' ? 'failed'
         : pendingOrigins.size ? 'needsPermission' : state === 'ready' ? 'ready' : 'untested';
       return [{
-        id: manifest.id, pluginId: manifest.id, pluginState: state, name: manifest.name, short: manifest.name.slice(0, 12),
+        id: manifest.id, pluginId: manifest.id, pluginState: state, name: manifest.name, short: shortPluginName(manifest.name, manifest.kind),
         protocol: source.protocol === 'lx' ? 'lx' : 'ceru', supportedInV1: true, version: manifest.version,
         author: installation.active.publisherName, description: manifest.description ?? '', originType: 'plugin', scriptDigest: digest,
         active: false, handshakeStatus, approvedOrigins: [...approvedOrigins].sort(), pendingOrigins: [...pendingOrigins].sort(),
@@ -817,8 +818,13 @@ export class PluginService {
         }
       }
     }
+    let repoIcon: string | undefined;
+    if (!active.icon && !candidate?.icon) {
+      try { repoIcon = this.repos.find(manifest.id)?.icon; } catch {}
+    }
+    const resolvedIcon = active.icon ?? candidate?.icon ?? repoIcon;
     return {
-      id: manifest.id, name: manifest.name, short: manifest.name.slice(0, 12), kind: manifest.kind,
+      id: manifest.id, name: manifest.name, short: shortPluginName(manifest.name, manifest.kind), ...(resolvedIcon ? { icon: resolvedIcon } : {}), kind: manifest.kind,
       publisherId: manifest.publisherId, publisherName: active.publisherName, repoId,
       official: this.repos.isOfficial(repoId, active.keyId, manifest.publisherId),
       version: manifest.version, previousVersion: previous?.manifest.version,
@@ -991,7 +997,7 @@ export async function timer(value: unknown, signal: AbortSignal): Promise<void> 
 }
 
 function versionOf(artifact: NmpArtifact, origin: Version['origin']): Version {
-  return { manifest: artifact.manifest, digest: artifact.digest, principal: artifact.principal,
+  return { manifest: artifact.manifest, ...(artifact.icon ? { icon: artifact.icon } : {}), digest: artifact.digest, principal: artifact.principal,
     keyId: artifact.publisher?.keyId, publisherName: artifact.publisher?.name ?? artifact.manifest.publisherId, origin };
 }
 
@@ -1021,4 +1027,13 @@ function kvEntry(version: Version, value: Record<string, unknown>): StorageEntry
 }
 function requiredPermission(pluginId: string): HostError {
   return new HostError('PLUGIN_PERMISSION_REQUIRED', '请先确认插件需要的网络权限。', true, 'grantPermission', pluginId);
+}
+
+function shortPluginName(name: string, kind: NmpManifest['kind']): string {
+  const trimmed = name.trim();
+  if (kind === 'catalog') {
+    const compact = trimmed.replace(/\s*(?:音乐)?曲库$/, '').trim();
+    if (compact) return compact.slice(0, 12);
+  }
+  return trimmed.slice(0, 12);
 }
