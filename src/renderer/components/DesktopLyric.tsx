@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { DesktopLyricStyle } from '../../shared';
+import type { DesktopLyricSubMode } from '../../shared';
 import {
   useDesktopClient,
   useDesktopSettings,
@@ -21,7 +21,12 @@ import {
   UnlockIcon,
 } from './Icons';
 
-const STYLE_ORDER: DesktopLyricStyle[] = ['glass', 'float', 'compact'];
+const SUB_MODE_ORDER: DesktopLyricSubMode[] = ['next', 'trans', 'none'];
+const SUB_MODE_LABEL: Record<DesktopLyricSubMode, string> = {
+  next: '双行',
+  trans: '译文',
+  none: '单行',
+};
 
 export interface DesktopLyricProps {
   standalone?: boolean;
@@ -49,8 +54,8 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
     if (standalone || !pos) return;
     const onResize = () => {
       const box = wrapRef.current;
-      const w = box?.offsetWidth || 420;
-      const h = box?.offsetHeight || 86;
+      const w = box?.offsetWidth || 440;
+      const h = box?.offsetHeight || 96;
       setPos((cur) =>
         cur
           ? {
@@ -65,28 +70,37 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
   }, [standalone, pos]);
 
   const lyricPosition = position.positionMs + lyrics.offsetMs;
-  const activeIdx = useMemo(() => lyrics.playId === position.playId ? activeLyricIndex(lyrics.lines, lyricPosition) : -1,
-    [lyrics.lines, lyrics.playId, position.playId, lyricPosition]);
+  const activeIdx = useMemo(
+    () => (lyrics.playId === position.playId ? activeLyricIndex(lyrics.lines, lyricPosition) : -1),
+    [lyrics.lines, lyrics.playId, position.playId, lyricPosition]
+  );
+
+  const displayIdx = useMemo(() => {
+    if (lyrics.playId !== position.playId || lyrics.lines.length === 0) return -1;
+    if (activeIdx >= 0) return activeIdx;
+    const upcomingIdx = lyrics.lines.findIndex((line) => line.startMs > lyricPosition);
+    return upcomingIdx >= 0 ? upcomingIdx : lyrics.lines.length - 1;
+  }, [activeIdx, lyrics.lines, lyrics.playId, position.playId, lyricPosition]);
 
   if (!visible) return null;
 
-  const currentLine = activeIdx >= 0 ? lyrics.lines[activeIdx] : null;
-  const nextLine = lyrics.lines[activeIdx + 1];
+  const currentLine = displayIdx >= 0 ? lyrics.lines[displayIdx] : null;
+  const nextLine = displayIdx >= 0 ? lyrics.lines[displayIdx + 1] ?? null : null;
 
   const mainText = currentLine
     ? currentLine.text
     : track
-      ? `${track.title} — 暂无时间轴歌词`
+      ? track.title
       : 'NoraMusic 桌面歌词';
 
   const subText =
-    !currentLine
-      ? track?.artistText || ''
-      : settings.dlSubMode === 'trans'
-        ? currentLine.translation || nextLine?.text || ''
-        : settings.dlSubMode === 'next'
-          ? nextLine?.text || ''
-          : '';
+    settings.dlSubMode === 'none'
+      ? ''
+      : !currentLine
+        ? nextLine?.text || (track ? `${track.artistText} · 暂无时间轴歌词` : '')
+        : settings.dlSubMode === 'trans'
+          ? currentLine.translation || nextLine?.text || ''
+          : nextLine?.text || '';
 
   const fontStack =
     settings.lrcFonts
@@ -110,8 +124,8 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
       if (!dragRef.current) return;
       const dx = ev.clientX - dragRef.current.startX;
       const dy = ev.clientY - dragRef.current.startY;
-      const w = box.offsetWidth || 420;
-      const h = box.offsetHeight || 86;
+      const w = box.offsetWidth || 440;
+      const h = box.offsetHeight || 96;
       setPos({
         x: Math.max(12, Math.min(dragRef.current.origX + dx, window.innerWidth - w - 12)),
         y: Math.max(12, Math.min(dragRef.current.origY + dy, window.innerHeight - h - 12)),
@@ -137,19 +151,15 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
 
   const wrapClasses = [
     'desktop-lyric-wrap',
-    `style-${settings.dlStyle}`,
+    'style-float',
     locked ? 'locked' : '',
-    isPlaying ? '' : 'paused',
+    isPlaying ? 'playing' : 'paused',
+    settings.dlUseCustomStyle ? 'custom-style' : '',
     alignCls,
     pos ? 'dragged' : '',
   ]
     .filter(Boolean)
     .join(' ');
-
-  const surfaceStyle: React.CSSProperties =
-    settings.dlUseCustomStyle && settings.lrcMaskOn && !locked
-      ? { background: settings.lrcMaskColor }
-      : {};
 
   const mainStyle: React.CSSProperties = settings.dlUseCustomStyle
     ? {
@@ -157,7 +167,7 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
         fontFamily: fontStack,
         fontWeight: settings.lrcWeight,
         color: settings.lrcColor,
-        textShadow: `0 2px 14px ${settings.lrcShadow}`,
+        filter: `drop-shadow(0 1px 2px ${settings.lrcShadow}) drop-shadow(0 2px 8px ${settings.lrcShadow})`,
       }
     : {
         fontSize: `${settings.dlFontSize}px`,
@@ -165,9 +175,16 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
         fontWeight: settings.lrcWeight,
       };
 
-  const cycleStyle = () => {
-    const next = STYLE_ORDER[(STYLE_ORDER.indexOf(settings.dlStyle) + 1) % STYLE_ORDER.length];
-    void client.settings.patch({ dlStyle: next });
+  const subFontSize = Math.max(13, Math.round(settings.dlFontSize * 0.68));
+  const subStyle: React.CSSProperties = {
+    fontSize: `${subFontSize}px`,
+    fontFamily: fontStack,
+  };
+
+  const cycleSubMode = () => {
+    const idx = SUB_MODE_ORDER.indexOf(settings.dlSubMode);
+    const next = SUB_MODE_ORDER[(idx + 1) % SUB_MODE_ORDER.length];
+    void client.settings.patch({ dlSubMode: next });
   };
 
   const stepFont = (delta: number) => {
@@ -196,54 +213,76 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
         </button>
       )}
 
-      <div className="dl-toolbar lg-surface" inert={locked}>
+      <div className="dl-toolbar" inert={locked}>
         <button
           type="button"
           className="dl-tbtn"
           onClick={() => void client.player.previous()}
+          title="上一首"
           aria-label="上一首"
         >
           <PrevSolidIcon size={12} />
         </button>
         <button
           type="button"
-          className="dl-tbtn"
+          className="dl-tbtn dl-tbtn-play"
           onClick={() => void client.player.togglePlay()}
+          title={isPlaying ? '暂停' : '播放'}
           aria-label={isPlaying ? '暂停' : '播放'}
         >
-          {isPlaying ? <PauseIcon size={12} /> : <PlayIcon size={12} />}
+          {isPlaying ? <PauseIcon size={11} /> : <PlayIcon size={11} />}
         </button>
         <button
           type="button"
           className="dl-tbtn"
           onClick={() => void client.player.next()}
+          title="下一首"
           aria-label="下一首"
         >
           <NextSolidIcon size={12} />
         </button>
-        <span className="dl-tsep" />
-        <button type="button" className="dl-tbtn" onClick={cycleStyle}>
-          外观
+        <span className="dl-tsep" aria-hidden="true" />
+        <button
+          type="button"
+          className="dl-tbtn dl-tbtn-text"
+          onClick={cycleSubMode}
+          title="切换双行 / 译文 / 单行"
+        >
+          {SUB_MODE_LABEL[settings.dlSubMode] ?? '双行'}
         </button>
-        <button type="button" className="dl-tbtn" onClick={() => stepFont(-2)}>
+        <button
+          type="button"
+          className="dl-tbtn dl-tbtn-text mono"
+          onClick={() => stepFont(-2)}
+          title="减小字号"
+          aria-label="减小字号"
+        >
           A-
         </button>
-        <button type="button" className="dl-tbtn" onClick={() => stepFont(2)}>
+        <button
+          type="button"
+          className="dl-tbtn dl-tbtn-text mono"
+          onClick={() => stepFont(2)}
+          title="增大字号"
+          aria-label="增大字号"
+        >
           A+
         </button>
+        <span className="dl-tsep" aria-hidden="true" />
         <button
           type="button"
           className="dl-tbtn"
           onClick={() => void client.app.setDesktopLyricLocked(true)}
-          title="锁定并启用鼠标穿透"
+          title="锁定并启用鼠标穿透 (Ctrl+Alt+U 解锁)"
           aria-label="锁定桌面歌词"
         >
           <LockIcon size={12} />
         </button>
         <button
           type="button"
-          className="dl-tbtn"
+          className="dl-tbtn dl-tbtn-close"
           onClick={() => void client.app.toggleDesktopLyric(false)}
+          title="关闭桌面歌词"
           aria-label="关闭桌面歌词"
         >
           <CloseIcon size={12} />
@@ -251,36 +290,40 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
       </div>
 
       <div
-        className="dl-surface lg-surface"
-        style={surfaceStyle}
+        className="dl-surface"
         onMouseDown={startDrag}
         onDoubleClick={() => {
           if (nextLine && player.playId && position.seekable) {
-            void client.player.seek({ playId: player.playId, positionMs: Math.max(0, nextLine.startMs - lyrics.offsetMs) });
+            void client.player.seek({
+              playId: player.playId,
+              positionMs: Math.max(0, nextLine.startMs - lyrics.offsetMs),
+            });
           }
         }}
       >
-        <div className="dl-cover">
-          <img
-            className="img-fill"
-            src={track?.artwork.url || '/assets/desktop/cover-1.jpg'}
-            alt=""
-          />
-        </div>
         <div className="dl-text-col">
-          {settings.lrcAlwaysSongInfo && track && (
-            <div className="dl-song-info">
-              {track.title} — {track.artistText}
-            </div>
-          )}
           <div
-            key={`${lyrics.playId}-${activeIdx}`}
+            key={`${lyrics.playId}-${displayIdx}`}
             className={`dl-main no-sweep ${settings.lrcAnim ? 'lyric-enter' : ''}`}
             style={mainStyle}
           >
-            {currentLine ? <TimedLyric line={currentLine} positionMs={lyricPosition} enabled={settings.lrcWordByWord} /> : mainText}
+            {currentLine ? (
+              <TimedLyric
+                line={currentLine}
+                nextStartMs={nextLine?.startMs}
+                positionMs={lyricPosition}
+                playing={isPlaying}
+                enabled={settings.lrcWordByWord}
+              />
+            ) : (
+              mainText
+            )}
           </div>
-          {subText && <div className="dl-sub">{subText}</div>}
+          {subText && (
+            <div className="dl-sub" style={subStyle}>
+              {subText}
+            </div>
+          )}
         </div>
       </div>
     </div>

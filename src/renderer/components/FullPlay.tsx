@@ -195,7 +195,7 @@ export const FullPlay: React.FC = () => {
         alt=""
       />
       <div className="fp-bg-vignette" />
-      {settings.visAudioSpectrum && ui.fullPlay && <LiveSpectrum />}
+      {settings.visAudioSpectrum && ui.fullPlay && <LiveSpectrum playing={isPlaying} />}
 
       <div className="fp-top">
         <button
@@ -695,7 +695,13 @@ export const FullPlay: React.FC = () => {
                     }}
                   >
                     <div className={idx === activeLyricIdx ? (settings.visBounceLyric ? 'fp-lyric-bounce' : settings.lrcAnim ? 'lyric-enter' : undefined) : undefined}>
-                      <TimedLyric line={line} positionMs={position.positionMs + lyrics.offsetMs} enabled={idx === activeLyricIdx && settings.lrcWordByWord} />
+                      <TimedLyric
+                        line={line}
+                        nextStartMs={lyrics.lines[idx + 1]?.startMs}
+                        positionMs={position.positionMs + lyrics.offsetMs}
+                        playing={isPlaying}
+                        enabled={idx === activeLyricIdx && settings.lrcWordByWord}
+                      />
                     </div>
                     {ui.fpTrans && line.translation && (
                       <div className="fp-lrc-trans">{line.translation}</div>
@@ -794,25 +800,173 @@ export const FullPlay: React.FC = () => {
   );
 };
 
-function LiveSpectrum() {
+function drawRoundedBar(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  radius: number,
+) {
+  const r = Math.min(radius, width / 2, height);
+  ctx.beginPath();
+  ctx.moveTo(x, y + height);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.lineTo(x + width - r, y);
+  ctx.quadraticCurveTo(x + width, y, x + width, y + r);
+  ctx.lineTo(x + width, y + height);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function LiveSpectrum({ playing }: { playing: boolean }) {
   const client = useDesktopClient();
-  const canvas = useRef<HTMLCanvasElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const playingRef = useRef(playing);
+  const targetRef = useRef<Float32Array>(new Float32Array(32));
+  const currentRef = useRef<Float32Array>(new Float32Array(32));
+  const wakeRef = useRef<() => void>(() => {});
+
   useEffect(() => {
-    const sync = () => void client.audio.setSpectrum(document.visibilityState !== 'hidden');
-    const unsubscribe = client.subscribe('audio.spectrum', (bins) => {
-      const context = canvas.current?.getContext('2d');
-      if (!context) return;
-      const { width, height } = context.canvas;
-      context.clearRect(0, 0, width, height);
-      context.fillStyle = '#ffffff';
-      for (let i = 0; i < bins.length; i++) {
-        const bar = Math.max(1, bins[i] / 255 * height);
-        context.fillRect(i * width / bins.length, height - bar, width / bins.length - 3, bar);
+    playingRef.current = playing;
+    if (!playing) {
+      targetRef.current.fill(0);
+    }
+    wakeRef.current();
+  }, [playing]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    let width = canvas.clientWidth || 640;
+    let height = canvas.clientHeight || 60;
+    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+    let rafId = 0;
+    let alive = true;
+    const reducedMotion = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+
+    const resize = () => {
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      width = canvas.clientWidth || 640;
+      height = canvas.clientHeight || 60;
+      const nextW = Math.max(1, Math.round(width * dpr));
+      const nextH = Math.max(1, Math.round(height * dpr));
+      if (canvas.width !== nextW || canvas.height !== nextH) {
+        canvas.width = nextW;
+        canvas.height = nextH;
       }
+    };
+
+    const draw = () => {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, width, height);
+
+      const bins = currentRef.current;
+      const half = bins.length;
+      const totalBars = half * 2;
+      const step = width / totalBars;
+      const barW = Math.max(2, Math.min(5.5, step * 0.44));
+      const xOffset = (step - barW) / 2;
+      const maxBarH = Math.max(8, height - 4);
+      const radius = barW / 2;
+
+      const grad = ctx.createLinearGradient(0, 0, 0, height);
+      grad.addColorStop(0, 'rgba(255, 255, 255, 0.06)');
+      grad.addColorStop(0.55, 'rgba(255, 255, 255, 0.24)');
+      grad.addColorStop(1, 'rgba(255, 255, 255, 0.44)');
+      ctx.fillStyle = grad;
+
+      for (let i = 0; i < half; i++) {
+        const taper = 1 - (i / half) * 0.28;
+        const level = bins[i] * taper;
+        const barH = Math.max(2, level * maxBarH);
+        const y = height - barH;
+        const leftX = (half - 1 - i) * step + xOffset;
+        const rightX = (half + i) * step + xOffset;
+        drawRoundedBar(ctx, leftX, y, barW, barH, radius);
+        drawRoundedBar(ctx, rightX, y, barW, barH, radius);
+      }
+    };
+
+    const tick = () => {
+      rafId = 0;
+      if (!alive || document.visibilityState === 'hidden') return;
+      const target = targetRef.current;
+      const current = currentRef.current;
+      let active = false;
+      for (let i = 0; i < current.length; i++) {
+        const t = playingRef.current ? target[i] : 0;
+        const diff = t - current[i];
+        if (Math.abs(diff) > 0.002) {
+          current[i] += diff * (diff > 0 ? 0.36 : 0.14);
+          active = true;
+        } else {
+          current[i] = t;
+          if (t > 0.002) active = true;
+        }
+      }
+      draw();
+      if (active || playingRef.current) {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+
+    const wake = () => {
+      if (!alive || document.visibilityState === 'hidden') return;
+      if (reducedMotion) {
+        const target = targetRef.current;
+        const current = currentRef.current;
+        for (let i = 0; i < current.length; i++) {
+          current[i] = playingRef.current ? target[i] : 0;
+        }
+        draw();
+        return;
+      }
+      if (!rafId) rafId = window.requestAnimationFrame(tick);
+    };
+    wakeRef.current = wake;
+
+    resize();
+    const observer = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(() => { resize(); draw(); })
+      : null;
+    observer?.observe(canvas);
+
+    const sync = () => {
+      const visible = document.visibilityState !== 'hidden';
+      void client.audio.setSpectrum(visible);
+      if (visible) wake();
+      else if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    const unsubscribe = client.subscribe('audio.spectrum', (bins) => {
+      const target = targetRef.current;
+      for (let i = 0; i < target.length; i++) {
+        const raw = Math.max(0, Math.min(255, bins[i] ?? 0)) / 255;
+        target[i] = playingRef.current ? Math.pow(raw, 1.15) : 0;
+      }
+      wake();
     });
+
     document.addEventListener('visibilitychange', sync);
     sync();
-    return () => { unsubscribe(); document.removeEventListener('visibilitychange', sync); void client.audio.setSpectrum(false); };
+
+    return () => {
+      alive = false;
+      wakeRef.current = () => {};
+      if (rafId) window.cancelAnimationFrame(rafId);
+      observer?.disconnect();
+      unsubscribe();
+      document.removeEventListener('visibilitychange', sync);
+      void client.audio.setSpectrum(false);
+    };
   }, [client]);
-  return <canvas ref={canvas} className="fp-live-spectrum" width={320} height={66} aria-hidden="true" />;
+
+  return <canvas ref={canvasRef} className="fp-live-spectrum" aria-hidden="true" />;
 }

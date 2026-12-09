@@ -2,14 +2,20 @@ import { createHash, randomUUID } from 'node:crypto';
 import { trackKeyToId, type TrackKey, type TrackSummary } from '../../shared';
 import type { CloudSubscription } from '../../shared/cloud';
 import { NO_ARTWORK, type LibraryService } from '../library/libraryService';
+import { isLibraryPlaylistId } from '../library/playlistId';
+import { readSyncedLxBinding } from '../plugin/lxMetadata';
 import { hostname, httpsUrl } from '../plugin/network';
 import { HostError } from '../runtime/hostError';
 import { badCloudResponse, object } from './cloudApi';
 
 export interface TrackSnapshot {
   schemaVersion: 1; key: string; title: string; artistNames: string[]; albumTitle?: string; durationMs?: number;
+  lxBinding?: Record<string, unknown>;
 }
-export interface RemotePlaylist { title: string; description: string; tracks: TrackSnapshot[] }
+export interface RemotePlaylist {
+  title: string; description: string; tracks: TrackSnapshot[];
+  origins?: string[]; platform?: string; coverUrl?: string;
+}
 export interface SubscriptionData { name: string; url: string }
 export type Entity =
   | { type: 'favorite'; id: string; value: { track: TrackSnapshot } | null }
@@ -22,6 +28,7 @@ export type EntityMap<T = Entity> = Map<string, T>;
 
 const CAP_ID = /^[\w-]{1,128}$/;
 const PLATFORM = /^[a-z0-9_-]{1,32}$/;
+const PLAYLIST_ORIGINS = new Set(['local', 'collected', 'imported', 'jsonImported', 'legacyPlatform']);
 export function entityKey(entity: Pick<Entity, 'type' | 'id'>) { return `${entity.type}/${entity.id}`; }
 export const keyHash = (value: string): string => createHash('sha256').update(value).digest('hex');
 export const legacyLocalId = (id: string): string => `cloud-v1-${id}`;
@@ -39,7 +46,7 @@ export function projectLibrary(library: LibraryService): EntityMap {
   for (const playlist of playlists) {
     const legacy = playlist.id.startsWith('cloud-v1-');
     const id = legacy ? playlist.id.slice('cloud-v1-'.length) : playlist.id;
-    if (!CAP_ID.test(id)) continue;
+    if (legacy ? !CAP_ID.test(id) : !isLibraryPlaylistId(id)) continue;
     const tracks = uniqueTracks(playlist.trackIds.flatMap((id) => projectTrack(library.trackById(id)) ?? []));
     save({ type: legacy ? 'legacy-playlist' : 'library-playlist', id, value: {
       title: truncateBytes(playlist.name, 256) || '未命名歌单', description: truncateBytes(playlist.description ?? '', 2048), tracks,
@@ -80,15 +87,18 @@ export function projectTrack(track: TrackSummary | undefined): TrackSnapshot | u
   };
 }
 
-export function parseTrack(value: unknown): TrackSnapshot | undefined {
+export function parseTrack(value: unknown, bindings?: unknown): TrackSnapshot | undefined {
   const row = object(value);
-  if (!row || row.schemaVersion !== 1 || !remoteKey(row.key) || typeof row.title !== 'string' || !row.title.trim()
+  const key = remoteKey(row?.key);
+  if (!row || row.schemaVersion !== 1 || !key || typeof row.title !== 'string' || !row.title.trim()
     || !Array.isArray(row.artistNames) || !row.artistNames.length || row.artistNames.some((name) => typeof name !== 'string' || !name.trim())) return;
+  const lxBinding = readSyncedLxBinding(key.platform, key.trackId, object(bindings)?.[row.key as string]);
   return {
     schemaVersion: 1, key: row.key as string, title: truncateBytes(row.title, 256),
     artistNames: row.artistNames.slice(0, 20).map((name) => truncateBytes(name, 128)),
     ...(typeof row.albumTitle === 'string' && { albumTitle: truncateBytes(row.albumTitle, 256) }),
     ...(validDuration(row.durationMs) && { durationMs: row.durationMs }),
+    ...(lxBinding && { lxBinding }),
   };
 }
 
@@ -114,13 +124,21 @@ const TYPES = new Set(['favorite', 'library-playlist', 'plugin-subscription', 's
 export function parseSnapshot(raw: unknown): { cursor: number; rows: EntityMap<Row> } {
   const snapshot = object(raw);
   if (!snapshot || snapshot.schemaVersion !== 1 || !isVersion(snapshot.cursor) || !Array.isArray(snapshot.entities) || !Array.isArray(snapshot.tombstones)) throw badCloudResponse();
+  const lxBindings = new Map<string, unknown>();
+  for (const entry of snapshot.entities) {
+    const row = object(entry);
+    if ((row?.entityType === 'favorite-lx' || row?.entityType === 'library-playlist-lx') && typeof row.entityId === 'string') {
+      lxBindings.set(`${row.entityType.slice(0, -3)}/${row.entityId}`, object(row.payload)?.lxBindings);
+    }
+  }
   const rows: EntityMap<Row> = new Map();
   for (const [records, deleted] of [[snapshot.entities, false], [snapshot.tombstones, true]] as const) {
     for (const raw of records) {
       const row = object(raw);
       if (!row || typeof row.entityType !== 'string' || !TYPES.has(row.entityType)) continue;
       if (typeof row.entityId !== 'string' || !isVersion(row.version)) throw badCloudResponse();
-      const entity = parseEntity(row.entityType as Entity['type'], row.entityId, row.payload, deleted);
+      const entity = parseEntity(row.entityType as Entity['type'], row.entityId, row.payload, deleted,
+        lxBindings.get(`${row.entityType}/${row.entityId}`));
       if (!entity) continue;
       const key = entityKey(entity);
       if ((rows.get(key)?.version ?? -1) <= row.version) rows.set(key, { ...entity, version: row.version });
@@ -129,21 +147,27 @@ export function parseSnapshot(raw: unknown): { cursor: number; rows: EntityMap<R
   return { cursor: snapshot.cursor, rows };
 }
 
-function parseEntity(type: Entity['type'], id: string, raw: unknown, deleted: boolean): Entity | undefined {
+function parseEntity(type: Entity['type'], id: string, raw: unknown, deleted: boolean, lxBindings?: unknown): Entity | undefined {
   const payload = object(raw);
   if (type === 'favorite') {
     if (!remoteKey(id) || Buffer.byteLength(id) > 128) return;
     if (deleted || payload?.present === false) return { type, id, value: null };
-    const track = parseTrack(payload?.track ?? payload?.trackSnapshot);
+    const track = parseTrack(payload?.track ?? payload?.trackSnapshot, lxBindings);
     if (!track || track.key !== id) throw badCloudResponse();
     return { type, id, value: { track } };
   }
   if (type === 'library-playlist') {
-    if (!CAP_ID.test(id)) return;
+    if (!isLibraryPlaylistId(id)) return;
     if (deleted) return { type, id, value: null };
     if (!payload || !Array.isArray(payload.tracks) || typeof payload.title !== 'string') throw badCloudResponse();
+    const origins = Array.isArray(payload.origins)
+      ? [...new Set(payload.origins.filter((origin): origin is string => typeof origin === 'string' && PLAYLIST_ORIGINS.has(origin)))]
+      : [];
+    const platform = typeof payload.platform === 'string' && PLATFORM.test(payload.platform) ? payload.platform : undefined;
+    const coverUrl = playlistCoverUrl(payload.coverUrl);
     return { type, id, value: { title: truncateBytes(payload.title, 256) || '未命名歌单', description: truncateBytes(typeof payload.description === 'string' ? payload.description : '', 2048),
-      tracks: uniqueTracks(payload.tracks.flatMap((track) => parseTrack(track) ?? [])) } };
+      ...(origins.length && { origins }), ...(platform && { platform }), ...(coverUrl && { coverUrl }),
+      tracks: uniqueTracks(payload.tracks.flatMap((track) => parseTrack(track, lxBindings) ?? [])) } };
   }
   if (type === 'plugin-subscription' || type === 'source-subscription') {
     if (!/^[a-f0-9]{64}$/.test(id)) return;
@@ -151,6 +175,15 @@ function parseEntity(type: Entity['type'], id: string, raw: unknown, deleted: bo
     const url = publicSubscriptionUrl(payload?.url);
     return url && keyHash(url) === id && typeof payload?.name === 'string' ? { type, id, value: { url, name: truncateBytes(payload.name, 200) || '订阅' } } : undefined;
   }
+}
+
+// Round-trip the playlist cover for mobile without loading it on desktop.
+function playlistCoverUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 2048) return;
+  try {
+    const url = new URL(value);
+    if ((url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password) return url.href;
+  } catch { return; }
 }
 
 export function legacyRows(data: unknown): Row[] {
@@ -205,6 +238,7 @@ function mergePlaylist(base: RemotePlaylist | null, local: RemotePlaylist, remot
   const keptRemote = remote.tracks.filter(({ key }) => localKeys.has(key) || !baseKeys.has(key));
   const localChanged = base && JSON.stringify(base.tracks.map(({ key }) => key)) !== JSON.stringify(local.tracks.map(({ key }) => key));
   return {
+    ...remote,
     title: !base || base.title === local.title ? remote.title : local.title,
     description: !base || base.description === local.description ? remote.description : local.description,
     tracks: uniqueTracks(localChanged ? [...keptLocal, ...keptRemote] : [...keptRemote, ...keptLocal]),
@@ -221,10 +255,15 @@ function signature(entity: Entity | undefined): string | undefined {
 
 export function v2Operations(pending: Pending[]): Record<string, unknown>[] {
   return pending.map(({ id, baseVersion, entity }) => {
-    const value = entity.value;
-    const payload = entity.type === 'library-playlist' && entity.value
-      ? { id: entity.id, title: entity.value.title, description: entity.value.description, origins: ['local'], tracks: entity.value.tracks }
-      : value ?? {};
+    let payload: object = entity.value ?? {};
+    if (entity.type === 'favorite' && entity.value) {
+      const { lxBinding: _binding, ...track } = entity.value.track;
+      payload = { track };
+    } else if (entity.type === 'library-playlist' && entity.value) {
+      const { title, description, origins = ['local'], platform, coverUrl, tracks } = entity.value;
+      payload = { id: entity.id, title, description, origins, ...(platform && { platform }), ...(coverUrl && { coverUrl }),
+        tracks: tracks.map(({ lxBinding: _binding, ...track }) => track) };
+    }
     if (Buffer.byteLength(JSON.stringify(payload)) > 500 * 1024) throw new HostError('UNKNOWN', '一项同步数据超过服务器的 512 KiB 限制。');
     return { operationId: id, baseVersion, entityType: entity.type, entityId: entity.id, operation: entity.value ? 'upsert' : 'delete', payload };
   });

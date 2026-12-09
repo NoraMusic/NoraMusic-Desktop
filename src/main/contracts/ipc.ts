@@ -2,6 +2,7 @@ import type { WindowRole } from '../../shared';
 import type { DesktopError, Result, TopicName } from '../../shared';
 import { QUALITY_ORDER } from '../../shared/storageSettings';
 import { ROOM_TEXT_MAX, roomEntryError, utf8Length } from '../../shared/together';
+import { isLibraryPlaylistId } from '../library/playlistId';
 
 export const IPC_INVOKE = 'nora:invoke';
 export const IPC_TOPIC = 'nora:topic';
@@ -151,6 +152,8 @@ const miniAllowedChannels = new Set<IpcChannel>([
   'player:toggleMute',
   'window:showMain',
   'window:toggleMiniMode',
+  'window:toggleDesktopLyric',
+  'window:setDesktopLyricLocked',
   'library:setFavorite',
 ]);
 
@@ -200,7 +203,7 @@ export function validateIpcRequest(
   }
   if (context.role === 'lyric' && channel === 'settings:patch'
     && (!payload || typeof payload !== 'object'
-      || Object.keys(payload).some((key) => key !== 'dlStyle' && key !== 'dlFontSize'))) {
+      || Object.keys(payload).some((key) => key !== 'dlStyle' && key !== 'dlFontSize' && key !== 'dlSubMode'))) {
     return error('UNKNOWN', 'The lyric window may edit only its appearance');
   }
 
@@ -228,18 +231,18 @@ function validatePayload(channel: IpcChannel, payload: unknown): Result<void> {
       if (!fields(payload, ['keys', 'commandId'], (v) => keyBatch(v.keys) && (v.commandId === undefined || isOpaqueId(v.commandId)))) return badLibraryInput();
       break;
     case 'library:addTracksToPlaylist': case 'library:removeTracksFromPlaylist':
-      if (!hasOnlyFields(payload, ['playlistId', 'keys'], (v) => isOpaqueId(v.playlistId) && keyBatch(v.keys))) return badLibraryInput();
+      if (!hasOnlyFields(payload, ['playlistId', 'keys'], (v) => isLibraryPlaylistId(v.playlistId) && keyBatch(v.keys))) return badLibraryInput();
       break;
     case 'library:pickPlaylistCover':
-      if (!hasOnlyFields(payload, ['playlistId'], (v) => isOpaqueId(v.playlistId))) return badLibraryInput();
+      if (!hasOnlyFields(payload, ['playlistId'], (v) => isLibraryPlaylistId(v.playlistId))) return badLibraryInput();
       break;
     case 'library:reorderPlaylist':
-      if (!hasOnlyFields(payload, ['playlistId', 'trackIds'], (v) => isOpaqueId(v.playlistId) && Array.isArray(v.trackIds)
+      if (!hasOnlyFields(payload, ['playlistId', 'trackIds'], (v) => isLibraryPlaylistId(v.playlistId) && Array.isArray(v.trackIds)
         && v.trackIds.length <= 100_000 && v.trackIds.every((id) => isBoundedString(id, 720) && /^(?:local|remote):[^\\\0]+$/.test(id))
         && new Set(v.trackIds).size === v.trackIds.length)) return badLibraryInput();
       break;
     case 'library:updatePlaylist':
-      if (!hasOnlyFields(payload, ['playlistId', 'patch'], (v) => isOpaqueId(v.playlistId) && fields(v.patch, ['name', 'description', 'coverToken'], (p) =>
+      if (!hasOnlyFields(payload, ['playlistId', 'patch'], (v) => isLibraryPlaylistId(v.playlistId) && fields(v.patch, ['name', 'description', 'coverToken'], (p) =>
         Object.values(p).some((value) => value !== undefined)
         && (p.name === undefined || typeof p.name === 'string' && Boolean(p.name.trim()) && Array.from(p.name).length <= 120 && !p.name.includes('\0'))
         && (p.description === undefined || typeof p.description === 'string' && Array.from(p.description).length <= 2048 && !p.description.includes('\0'))

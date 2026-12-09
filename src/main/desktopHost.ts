@@ -43,8 +43,8 @@ import { SettingsService } from './settings/settingsService';
 import { APP_ORIGIN, AUDIO_ORIGIN, AUDIO_PAGE, audioCoverUrl, createAudioProtocol, createRendererProtocol } from './windows/appResources';
 import { WindowManager, type WindowAdapter } from './windows/windowManager';
 
-const PRESERVE_BOUNDS = { main: { width: 1240, height: 820 }, mini: { width: 410, height: 156 }, lyric: { width: 680, height: 190 } };
-const LYRIC_BOTTOM_GAP = 80;
+const PRESERVE_BOUNDS = { main: { width: 1240, height: 820 }, mini: { width: 410, height: 156 }, lyric: { width: 720, height: 156 } };
+const LYRIC_BOTTOM_GAP = 6;
 const AUDIO_PARTITION = 'persist:nora-audio';
 const FILE_SELECTION_TTL = 10 * 60_000;
 
@@ -175,7 +175,7 @@ export class DesktopHost {
       sourceInvalidated: (id, ready) => this.sources.pluginInvalidated(id, ready),
     });
     this.sources = new LxService({
-      root: join(dataDir, 'sources'), storage: this.storage, library: this.library, transport, network: this.network, plugins: this.plugins,
+      root: join(dataDir, 'sources'), storage: this.storage, library: this.library, catalog: this.catalog, transport, network: this.network, plugins: this.plugins,
       changed: (sources) => { this.runtime.updateSnapshot({ sources }); this.cloud?.subscriptionsChanged(); },
       activeChanged: (change) => {
         if (change.revokedSourceId) {
@@ -339,8 +339,9 @@ export class DesktopHost {
       minWidth: role === 'main' ? 720 : role === 'mini' ? 380 : 240,
       minHeight: role === 'main' ? 480 : role === 'mini' ? 126 : 90,
       resizable: role !== 'mini', maximizable: role === 'main', fullscreenable: role === 'main',
-      skipTaskbar: role !== 'main', alwaysOnTop: role !== 'main', transparent: role === 'lyric',
-      backgroundColor: role === 'lyric' ? '#00000000' : '#18212e',
+      skipTaskbar: role !== 'main', alwaysOnTop: role !== 'main', transparent: role !== 'main',
+      hasShadow: role === 'main',
+      backgroundColor: role === 'main' ? '#18212e' : '#00000000',
       webPreferences: {
         preload: join(this.desktop, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false,
         spellcheck: false, devTools: !app.isPackaged,
@@ -414,7 +415,6 @@ export class DesktopHost {
     return {
       width, height,
       x: work.x + Math.round((work.width - width) / 2),
-      // Leave room for the playback dock when the main window is maximized.
       y: work.y + Math.max(0, work.height - height - LYRIC_BOTTOM_GAP),
     };
   }

@@ -205,6 +205,41 @@ export class CatalogService {
     }
   }
 
+  async recoverLxBinding(track: TrackSummary, cancellation: AbortSignal): Promise<Record<string, unknown> | undefined> {
+    if (track.key.kind !== 'remote') return;
+    const { platform, trackId } = track.key;
+    const providers = this.select({ kind: 'all' }, 'search')
+      .filter(({ api }) => api.registration.platforms.includes(platform));
+    const budget = AbortSignal.any([cancellation, AbortSignal.timeout(4_500)]);
+    for (const provider of providers) {
+      if (budget.aborted) break;
+      const signal = AbortSignal.any([budget, provider.signal]);
+      try {
+        const result = await this.limit.run(signal, () => provider.api.search({
+          query: track.title.slice(0, 256), cursor: null, limit: PAGE_SIZE, signal,
+        }));
+        signal.throwIfAborted();
+        for (const item of readItems(record(result).items)) {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+          const row = item as Record<string, unknown>;
+          if (row.platform !== platform) continue;
+          const binding = catalogLxBinding(platform, row);
+          if (!binding) continue;
+          // Migu's mobile key is its song ID, while the desktop catalog uses its copyright ID.
+          const miguSongIdMatches = platform === 'mg' && typeof binding.copyrightId === 'string'
+            && row.trackId === binding.copyrightId && String(binding.songId ?? '') === trackId;
+          if (row.trackId !== trackId && !miguSongIdMatches) continue;
+          await this.library.rememberTrackSourceBinding(track.key, binding, provider.api.registration.pluginId, signal).catch(() => {});
+          signal.throwIfAborted();
+          return binding;
+        }
+      } catch {
+        cancellation.throwIfAborted();
+      }
+    }
+    cancellation.throwIfAborted();
+  }
+
   async getLyrics(track: TrackSummary, cancellation: AbortSignal): Promise<LyricLine[]> {
     if (track.key.kind !== 'remote') return [];
     const { platform, trackId } = track.key;
@@ -640,15 +675,19 @@ function track(raw: unknown, provider: Provider): RemoteTrack {
     providerId: reg.pluginId, providerName: reg.pluginName, providerIds: [reg.pluginId],
     qualities: Array.isArray(row.qualities) ? QUALITIES.filter((quality) => (row.qualities as unknown[]).includes(quality)) : undefined,
   };
-  const bindings = row.sourceBindings && typeof row.sourceBindings === 'object' ? row.sourceBindings as Record<string, unknown> : undefined;
   const hints = readLyricHints(row.lyricHints);
-  const sourceBinding = readSourceBinding(platform, bindings?.lx ?? bindings);
+  const sourceBinding = catalogLxBinding(platform, row);
   return {
     track: item, lyricText: optional(row.lyricText, 256 * 1024),
     ...(cover && { artworkSource: { ...cover.source, provider: providerKey(reg), principal: provider.api.artworkPrincipal } }),
     ...(hints && { lyricHints: { [providerKey(reg)]: hints } }),
     ...(sourceBinding && { sourceBinding, sourceBindingProviderId: reg.pluginId }),
   };
+}
+
+function catalogLxBinding(platform: string, row: Record<string, unknown>) {
+  const bindings = row.sourceBindings && typeof row.sourceBindings === 'object' ? row.sourceBindings as Record<string, unknown> : undefined;
+  return readSourceBinding(platform, bindings?.lx ?? bindings);
 }
 
 function playlistSummary(row: Record<string, unknown>, provider: Provider): PlaylistSummary {

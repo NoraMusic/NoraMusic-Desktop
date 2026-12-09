@@ -220,6 +220,44 @@ describe('NoraMusic cloud adapter', () => {
     expect([...backend.rows.keys()]).toHaveLength(1);
   });
 
+  it('syncs a mobile Qishui import beside a self-created playlist and preserves its source on edit', async () => {
+    const backend = await startBackend();
+    const { service, library } = await host();
+    const importedId = 'catalog-playlist:qs:7340000000000000000';
+    const customId = 'local-123456';
+    const tracks = Array.from({ length: 437 }, (_, index) => ({
+      schemaVersion: 1, key: `qs:${index + 1}`, title: `曲目 ${index + 1}`, artistNames: ['歌手'],
+    }));
+    const source = { platform: 'qs', origins: ['imported'], coverUrl: 'https://covers.example.com/qishui.jpg' };
+    const importedKey = `library-playlist/${importedId}`;
+    backend.rows.set(importedKey, { entityType: 'library-playlist', entityId: importedId, version: 1,
+      payload: { id: importedId, title: '我喜欢', ...source, tracks } });
+    backend.rows.set(`library-playlist/${customId}`, { entityType: 'library-playlist', entityId: customId, version: 1,
+      payload: { id: customId, title: '自建歌单', origins: ['local'], tracks: [] } });
+    await service.saveServer({ url: backend.base });
+    await service.signIn(auth);
+    await service.syncNow();
+
+    expect(library.snapshot().playlists.filter(({ custom }) => custom)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: importedId, name: '我喜欢', trackCount: 437 }),
+      expect.objectContaining({ id: customId, name: '自建歌单' }),
+    ]));
+    expect(library.playlist(importedId)?.tracks.map(({ key }) => key)).toEqual(
+      tracks.map((_, index) => ({ kind: 'remote', platform: 'qs', trackId: String(index + 1) })),
+    );
+    expect(backend.rows.get(importedKey)?.version).toBe(1);
+
+    await library.updatePlaylist(importedId, { name: '汽水歌单' });
+    await service.syncNow();
+    expect(backend.rows.get(importedKey)).toMatchObject({ version: 2,
+      payload: { id: importedId, title: '汽水歌单', ...source, tracks } });
+
+    backend.rows.set(importedKey, { entityType: 'library-playlist', entityId: importedId, version: 3 });
+    await service.syncNow();
+    expect(library.playlist(importedId)).toBeUndefined();
+    expect(library.playlist(customId)?.playlist.name).toBe('自建歌单');
+  });
+
   it('keeps edits made during an upload and sends them on the next sync', async () => {
     const backend = await startBackend();
     const { service, library } = await host();

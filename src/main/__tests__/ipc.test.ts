@@ -102,11 +102,12 @@ it('restricts legacy preference migration and native playlist import to the main
 
 it('bounds playlist, batch, and authorized-root operations to the main window and rejects path injection', () => {
   const keys = [{ kind: 'local', fileId: 'file-1' }];
+  const catalogPlaylist = 'catalog-playlist:qs:7340000000000000000';
   const valid = {
     'queue:enqueueBatch': { keys, commandId: 'batch-1' },
-    'library:updatePlaylist': { playlistId: 'custom', patch: { name: 'Title', description: '', coverToken: null } },
-    'library:pickPlaylistCover': { playlistId: 'custom' },
-    'library:reorderPlaylist': { playlistId: 'custom', trackIds: ['local:file-1'] },
+    'library:updatePlaylist': { playlistId: catalogPlaylist, patch: { name: 'Title', description: '', coverToken: null } },
+    'library:pickPlaylistCover': { playlistId: `json:${'a'.repeat(64)}` },
+    'library:reorderPlaylist': { playlistId: catalogPlaylist, trackIds: ['local:file-1'] },
     'library:addTracksToPlaylist': { playlistId: 'pl_fav', keys },
     'library:removeTracksFromPlaylist': { playlistId: 'pl_fav', keys },
     'library:rescanRoot': undefined,
@@ -120,6 +121,7 @@ it('bounds playlist, batch, and authorized-root operations to the main window an
     for (const role of ['mini', 'lyric'] as const) expect(validateIpcRequest(channel, input, { ...trusted, role }).ok).toBe(false);
   }
   expect(validateIpcRequest('library:pickPlaylistCover', { playlistId: 'custom', path: '/fake' }, trusted).ok).toBe(false);
+  expect(validateIpcRequest('library:pickPlaylistCover', { playlistId: 'catalog-playlist:qs:../cover' }, trusted).ok).toBe(false);
   expect(validateIpcRequest('library:updatePlaylist', { playlistId: 'custom', patch: { coverToken: '/fake' } }, trusted).ok).toBe(false);
   expect(validateIpcRequest('library:removeRoot', { rootId: '../music' }, trusted).ok).toBe(false);
   expect(validateIpcRequest('queue:enqueueBatch', { keys: [] }, trusted).ok).toBe(false);

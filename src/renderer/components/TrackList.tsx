@@ -15,6 +15,8 @@ export interface TrackListProps {
   canReorder?: boolean;
   showAudioSpecs?: boolean;
   emptyText?: string;
+  selecting?: boolean;
+  onSelectingChange?: (next: boolean) => void;
 }
 
 export const TrackList: React.FC<TrackListProps> = ({
@@ -26,12 +28,20 @@ export const TrackList: React.FC<TrackListProps> = ({
   canReorder,
   showAudioSpecs,
   emptyText = '暂无曲目',
+  selecting: selectingProp,
+  onSelectingChange,
 }) => {
   const client = useDesktopClient();
   const player = usePlayerSnapshot();
   const nav = useNavigation();
   const ui = useUI();
-  const [selecting, setSelecting] = useState(false);
+  const [internalSelecting, setInternalSelecting] = useState(false);
+  const controlledSelect = onSelectingChange !== undefined;
+  const selecting = controlledSelect ? Boolean(selectingProp) : internalSelecting;
+  const setSelecting = (next: boolean) => {
+    if (controlledSelect) onSelectingChange(next);
+    else setInternalSelecting(next);
+  };
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [dropSlot, setDropSlot] = useState<number>();
   const [working, setWorking] = useState(false);
@@ -46,6 +56,13 @@ export const TrackList: React.FC<TrackListProps> = ({
   const clear = () => { setSelectedIds([]); setSelecting(false); anchor.current = null; };
   const selectAll = () => setSelectedIds(tracks.map((track) => track.id));
   const invertSelection = () => setSelectedIds(tracks.filter((track) => !selection.has(track.id)).map((track) => track.id));
+
+  useEffect(() => {
+    if (!selecting) {
+      setSelectedIds([]);
+      anchor.current = null;
+    }
+  }, [selecting]);
 
   useEffect(() => {
     const ids = new Set(tracks.map((track) => track.id));
@@ -167,10 +184,27 @@ export const TrackList: React.FC<TrackListProps> = ({
 
   return (
     <section className="track-list-section">
-      <div className="track-list-tools">
-        <button className={`btn${selecting ? ' tinted' : ''}`} type="button" aria-pressed={selecting}
-          onClick={() => selecting ? clear() : setSelecting(true)}>多选</button>
-      </div>
+      {!controlledSelect && (
+        <div className="track-list-tools">
+          <button className={`btn${selecting ? ' tinted' : ''}`} type="button" aria-pressed={selecting}
+            onClick={() => selecting ? clear() : setSelecting(true)}>多选</button>
+        </div>
+      )}
+      {selection.size > 0 && <div className="track-batch-bar" role="group" aria-label="批量操作">
+        <div className="track-batch-meta">
+          <strong role="status">已选 {selection.size} 首</strong>
+          <button className="btn" type="button" onClick={selectAll} disabled={allSelected}>全选</button>
+          <button className="btn" type="button" onClick={invertSelection}>反选</button>
+          <button className="btn" type="button" onClick={clear}>取消</button>
+        </div>
+        <div className="track-batch-actions">
+          <button className="btn tinted" type="button" disabled={working} onClick={() => void applyBatch('enqueue')}>下一首播放</button>
+          <button className="btn" type="button" onClick={() => ui.openModal({ kind: 'batchPlaylist', keys: selectedKeys })}>添加到歌单</button>
+          <button className="btn" type="button" onClick={() => ui.openModal({ kind: 'batchDownload', keys: selectedKeys })}>批量下载</button>
+          {contextPlaylistId && <button className="danger-btn" type="button" disabled={working} onClick={() => void applyBatch('remove')}>从歌单移除</button>}
+          {localView && <button className="danger-btn" type="button" onClick={removeFiles}>{localView === 'cached' ? '批量清除缓存' : '批量删除下载'}</button>}
+        </div>
+      </div>}
       <div className="t-head">
         <span className="track-row-leading">
           {selecting ? <input ref={selectAllBox} type="checkbox" aria-label="全选曲目" checked={allSelected}
@@ -320,17 +354,6 @@ export const TrackList: React.FC<TrackListProps> = ({
         );
       })}
       </div>
-      {selection.size > 0 && <div className="track-batch-bar lg-surface" role="group" aria-label="批量操作">
-        <strong role="status">已选 {selection.size} 首</strong>
-        <button className="btn" type="button" onClick={selectAll} disabled={allSelected}>全选</button>
-        <button className="btn" type="button" onClick={invertSelection}>反选</button>
-        <button className="btn" type="button" onClick={clear}>取消</button>
-        <button className="btn tinted" type="button" disabled={working} onClick={() => void applyBatch('enqueue')}>下一首播放</button>
-        <button className="btn" type="button" onClick={() => ui.openModal({ kind: 'batchPlaylist', keys: selectedKeys })}>添加到歌单</button>
-        <button className="btn" type="button" onClick={() => ui.openModal({ kind: 'batchDownload', keys: selectedKeys })}>批量下载</button>
-        {contextPlaylistId && <button className="danger-btn" type="button" disabled={working} onClick={() => void applyBatch('remove')}>从歌单移除</button>}
-        {localView && <button className="danger-btn" type="button" onClick={removeFiles}>{localView === 'cached' ? '批量清除缓存' : '批量删除下载'}</button>}
-      </div>}
     </section>
   );
 };

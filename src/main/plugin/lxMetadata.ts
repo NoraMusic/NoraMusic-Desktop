@@ -5,6 +5,7 @@ import { sha256 } from './artifact';
 
 export const QUALITIES = ['flac24bit', 'flac', '320k', '128k'] as const satisfies readonly Quality[];
 const PLATFORMS = new Set(['kw', 'kg', 'tx', 'wy', 'mg', 'qs']);
+const FILE_HASH = /^[a-f0-9]{32}$/i;
 
 interface LxArtifact {
   kind: 'lx';
@@ -60,7 +61,32 @@ export function readSourceBinding(platform: string, input: unknown): Record<stri
     if (typeof value === 'string' && /^[\w.-]{1,200}$/.test(value)) binding[key] = value;
     else if (Number.isSafeInteger(value) && Number(value) >= 0) binding[key] = value;
   }
+  const qualityHashes = input.qualityHashes;
+  if (platform === 'kg' && isRecord(qualityHashes)) {
+    const hashes = Object.fromEntries(QUALITIES.flatMap((quality) => {
+      const hash = qualityHashes[quality];
+      return typeof hash === 'string' && FILE_HASH.test(hash) ? [[quality, hash]] : [];
+    }));
+    if (Object.keys(hashes).length) binding.qualityHashes = hashes;
+  }
   return Object.keys(binding).length ? binding : undefined;
+}
+
+export function readSyncedLxBinding(platform: string, trackId: string, value: unknown): Record<string, unknown> | undefined {
+  const binding = readSourceBinding(platform, value);
+  if (binding?.songmid !== trackId) return;
+  if (platform === 'kg' && (typeof binding.hash !== 'string' || !FILE_HASH.test(binding.hash)
+    || binding.hash.toLowerCase() !== trackId.toLowerCase())) return;
+  return binding;
+}
+
+/** Reuse the IDs that the platform's catalog uses as its canonical track key. */
+export function deriveLxBinding(platform: string, trackId: string): Record<string, unknown> | undefined {
+  if (platform === 'kg' && FILE_HASH.test(trackId)) return { id: trackId, songmid: trackId, hash: trackId };
+  if (platform === 'tx' && /^[a-z0-9]{14}$/i.test(trackId)) return { id: trackId, songmid: trackId, mid: trackId };
+  if (['kw', 'wy', 'qs'].includes(platform) && /^\d{1,32}$/.test(trackId)) {
+    return { id: trackId, musicId: trackId, songmid: trackId, songId: trackId };
+  }
 }
 
 export function buildMusicInfo(
@@ -69,7 +95,23 @@ export function buildMusicInfo(
 ): Record<string, unknown> {
   const ids = readSourceBinding(platform, binding);
   if (!ids) throw new HostError('SOURCE_MISSING_BINDING', '曲库未提供当前平台需要的 LX 曲目字段。', true, 'chooseSource');
-  return { ...ids, id: ids.id ?? trackId, name: title, singer: artists, albumName: album ?? '', source: platform };
+  const { qualityHashes, ...fields } = ids;
+  const hashes = isRecord(qualityHashes) ? qualityHashes : {};
+  const qualitys = QUALITIES.flatMap((type) => {
+    const hash = hashes[type] ?? (platform === 'kg' && type === '128k' ? fields.hash : undefined);
+    return hash ? [{ type, hash }] : [];
+  });
+  const mediaMid = fields.strMediaMid ?? fields.mediaMid;
+  const info = {
+    ...fields,
+    id: fields.id ?? (platform === 'mg' ? fields.copyrightId : undefined) ?? trackId,
+    ...(mediaMid !== undefined && { strMediaMid: mediaMid, mediaMid }),
+    albumName: album ?? '',
+  };
+  return {
+    ...info, name: title, singer: artists, source: platform,
+    meta: { ...info, qualitys, _qualitys: Object.fromEntries(qualitys.map((quality) => [quality.type, quality])) },
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

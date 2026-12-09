@@ -186,9 +186,9 @@ export const Sidebar: React.FC = () => {
           <button
             type="button"
             className="dot dot-y"
-            onClick={() => void client.app.toggleMiniMode()}
-            title="切换迷你模式"
-            aria-label="切换迷你模式"
+            onClick={() => void client.app.minimize()}
+            title="最小化窗口"
+            aria-label="最小化窗口"
           />
           <button
             type="button"

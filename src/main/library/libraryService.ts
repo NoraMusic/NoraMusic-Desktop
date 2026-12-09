@@ -35,6 +35,7 @@ export interface RemoteTrack {
   lyricHints?: Record<string, Record<string, string>>;
   sourceBinding?: Record<string, unknown>;
   sourceBindingProviderId?: string;
+  cloudLxBinding?: Record<string, unknown>;
 }
 
 export interface TrackArtworkSource extends ArtworkSource {
@@ -43,7 +44,7 @@ export interface TrackArtworkSource extends ArtworkSource {
 }
 
 export interface CloudCollectionChanges {
-  tracks: TrackSummary[];
+  tracks: RemoteTrack[];
   favorites: Array<{ id: string; present: boolean }>;
   playlists: Array<{ id: string; value?: PlaylistSummary }>;
   storage: StorageEntry;
@@ -139,8 +140,8 @@ export class LibraryService {
   }
 
   findRemoteTrack(platforms: string[], requiresLxBinding = true): TrackSummary | undefined {
-    for (const { track, sourceBinding } of this.remote.values()) {
-      if (track.key.kind === 'remote' && platforms.includes(track.key.platform) && (!requiresLxBinding || sourceBinding)) return track;
+    for (const { track, sourceBinding, cloudLxBinding } of this.remote.values()) {
+      if (track.key.kind === 'remote' && platforms.includes(track.key.platform) && (!requiresLxBinding || sourceBinding || cloudLxBinding)) return track;
     }
   }
 
@@ -169,6 +170,7 @@ export class LibraryService {
           sourceBindingProviderId: item.sourceBinding
             ? item.sourceBindingProviderId ?? item.track.providerId
             : previous.sourceBindingProviderId ?? previous.track.providerId,
+          cloudLxBinding: previous.cloudLxBinding,
         };
       });
       await this.storeRemote(next);
@@ -182,6 +184,15 @@ export class LibraryService {
       const row = this.remote.get(id);
       if (!row || !hasCatalogTrackArtwork(row.track) || row.artworkSource !== previousSource) return;
       await this.storeRemote([{ ...row, track: { ...row.track, artwork }, artworkSource: source }]);
+    });
+  }
+
+  async rememberTrackSourceBinding(key: TrackKey, binding: Record<string, unknown>, providerId: string, signal: AbortSignal): Promise<void> {
+    await this.serialize(async () => {
+      signal.throwIfAborted();
+      const row = this.remoteTrack(key);
+      if (!row || row.sourceBinding) return;
+      await this.storeRemote([{ ...row, sourceBinding: binding, sourceBindingProviderId: providerId }]);
     });
   }
 
@@ -549,7 +560,15 @@ export class LibraryService {
   async applyCloudCollections(build: () => CloudCollectionChanges): Promise<void> {
     await this.serialize(async () => {
       const { tracks, favorites, playlists, storage } = build();
-      const remote = new Map(tracks.filter((track) => !this.remote.has(track.id)).map((track) => [track.id, { track }]));
+      const remote = new Map<string, RemoteTrack>();
+      for (const item of tracks) {
+        const id = item.track.id;
+        const previous = remote.get(id) ?? this.remote.get(id);
+        if (!previous) remote.set(id, item);
+        else if (item.cloudLxBinding && JSON.stringify(item.cloudLxBinding) !== JSON.stringify(previous.cloudLxBinding)) {
+          remote.set(id, { ...previous, cloudLxBinding: item.cloudLxBinding });
+        }
+      }
       const updatedPlaylists = playlists.map(({ id, value }) => ({
         id, value: value && updatePlaylistTracks(value, value.trackIds, (trackId) =>
           this.rawTrackById(trackId)?.artwork ?? remote.get(trackId)?.track.artwork),

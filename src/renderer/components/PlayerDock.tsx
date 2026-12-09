@@ -5,16 +5,18 @@ import {
   useLibrarySnapshot,
   usePlaybackPosition,
   usePlayerSnapshot,
+  useQueueSnapshot,
   useSourcesSnapshot,
   useWindowState,
 } from '../client';
 import { useNavigation } from '../state/NavigationContext';
 import { useUI } from '../state/UIContext';
 import {
+  ExpandIcon,
   formatDurationMs,
   HeartIcon,
-  LyricLinesIcon,
   ModeIcon,
+  MoreIcon,
   NextSolidIcon,
   PauseIcon,
   PlayIcon,
@@ -32,10 +34,28 @@ const MODE_LABEL: Record<PlayMode, string> = {
   repeatOne: '单曲循环',
 };
 
+const MiniPipIcon: React.FC<{ size?: number }> = ({ size = 14 }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.9"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <rect x="3" y="4" width="18" height="15" rx="3" />
+    <rect x="11.5" y="10.5" width="7" height="5.5" rx="1.4" fill="currentColor" stroke="none" />
+  </svg>
+);
+
 export const PlayerDock: React.FC = () => {
   const client = useDesktopClient();
   const player = usePlayerSnapshot();
   const position = usePlaybackPosition();
+  const queue = useQueueSnapshot();
   const library = useLibrarySnapshot();
   const { sources } = useSourcesSnapshot();
   const winState = useWindowState();
@@ -44,11 +64,13 @@ export const PlayerDock: React.FC = () => {
   const ui = useUI();
 
   const [draggingPct, setDraggingPct] = useState<number | null>(null);
+  const [hoverPct, setHoverPct] = useState<number | null>(null);
   const [volDragging, setVolDragging] = useState(false);
 
   // Clear local drag preview if track switches mid-drag
   useEffect(() => {
     setDraggingPct(null);
+    setHoverPct(null);
   }, [player.playId]);
 
   const track = player.track;
@@ -56,17 +78,24 @@ export const PlayerDock: React.FC = () => {
     ? sources.find((source) => source.id === player.error?.targetId && source.pendingOrigins.length > 0)
     : undefined;
   const isPlaying = player.status === 'playing';
+  const isBusy =
+    player.status === 'resolving' || player.status === 'loading' || player.status === 'buffering';
   const isFav = track ? library.favoriteTrackIds.includes(track.id) : false;
   const durationMs = position.durationMs ?? player.durationMs;
   const seekable = position.seekable && durationMs !== null && durationMs > 0;
+  const upcomingCount = queue.upcoming.length;
 
   const actualPct =
     durationMs && durationMs > 0
       ? Math.max(0, Math.min(100, (position.positionMs / durationMs) * 100))
       : 0;
   const displayPct = draggingPct !== null ? draggingPct : actualPct;
+  const previewPct = draggingPct !== null ? draggingPct : hoverPct;
+  const isPreviewingTime = previewPct !== null && seekable && durationMs !== null && durationMs > 0;
   const displayPosMs =
-    draggingPct !== null && durationMs ? Math.round((draggingPct / 100) * durationMs) : position.positionMs;
+    isPreviewingTime && durationMs
+      ? Math.round((previewPct / 100) * durationMs)
+      : position.positionMs;
 
   const handleCycleMode = async () => {
     const idx = MODE_ORDER.indexOf(player.mode);
@@ -181,52 +210,12 @@ export const PlayerDock: React.FC = () => {
 
       <div className="player-dock-wrap">
         <footer className="player-dock lg-surface" aria-label="正在播放控制栏">
-          <div className="pb-transport">
-            <button
-              type="button"
-              className="ic-btn"
-              id="pb-mode"
-              onClick={() => void handleCycleMode()}
-              title={`切换播放模式（当前：${MODE_LABEL[player.mode]}）`}
-              aria-label={`切换播放模式，当前${MODE_LABEL[player.mode]}`}
-            >
-              <ModeIcon mode={player.mode} size={14} />
-            </button>
-            <button
-              type="button"
-              className="ic-btn"
-              onClick={() => void client.player.previous()}
-              title="上一首"
-              aria-label="上一首"
-            >
-              <PrevSolidIcon size={15} />
-            </button>
-            <button
-              type="button"
-              className="pb-play-btn"
-              id="pb-play"
-              onClick={() => void handleTogglePlay()}
-              title={isPlaying ? '暂停' : '播放'}
-              aria-label={isPlaying ? '暂停' : '播放'}
-            >
-              {isPlaying ? <PauseIcon size={17} /> : <PlayIcon size={17} />}
-            </button>
-            <button
-              type="button"
-              className="ic-btn"
-              onClick={() => void client.player.next()}
-              title="下一首"
-              aria-label="下一首"
-            >
-              <NextSolidIcon size={15} />
-            </button>
-          </div>
-
-          <div className="pb-core">
+          {/* Left: Track Identity + Quick Actions */}
+          <div className="pb-track">
             <button
               id="pb-art"
               type="button"
-              className="pb-art-btn"
+              className={`pb-art-btn ${isPlaying ? 'playing' : ''}`}
               onClick={() => ui.setFullPlay(true)}
               title="展开全屏播放"
               aria-label="展开全屏播放"
@@ -244,7 +233,7 @@ export const PlayerDock: React.FC = () => {
                   viewBox="0 0 24 24"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="2"
+                  strokeWidth="2.2"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 >
@@ -253,47 +242,131 @@ export const PlayerDock: React.FC = () => {
               </span>
             </button>
 
-            <div className="pb-meta-col">
-              <div className="pb-meta-top">
-                <div
-                  className="pb-title-grp"
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => ui.setFullPlay(true)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') ui.setFullPlay(true);
-                  }}
-                >
-                  <span id="pb-title" className="ellipsis pb-title">
-                    {track ? track.title : '未在播放'}
-                  </span>
-                  <span id="pb-artist" className="ellipsis pb-artist">
-                    {track ? track.artistText : '选择本地或曲库曲目开始播放'}
-                  </span>
-                  {track && (
-                    <span id="pb-q" className="pb-lossless mono">
-                      {qualityDisplayLabel(player.quality || track.qualityBadge)}
-                    </span>
-                  )}
-                  {pendingStatusLabel && (
-                    <span className="unseekable-tag" role="status">
-                      {pendingStatusLabel}
-                    </span>
-                  )}
-                  {track && !position.seekable && !pendingStatusLabel && (
-                    <span
-                      className="unseekable-tag"
-                      title={player.unseekableReason || '当前流不支持拖动进度'}
-                    >
-                      不可拖动
-                    </span>
-                  )}
-                </div>
-                <span className="pb-time-pair mono">
-                  <span id="pb-cur">{formatDurationMs(displayPosMs)}</span> /{' '}
-                  <span id="pb-dur">{formatDurationMs(durationMs)}</span>
+            <div
+              className="pb-track-meta"
+              role="button"
+              tabIndex={0}
+              onClick={() => ui.setFullPlay(true)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') ui.setFullPlay(true);
+              }}
+            >
+              <div className="pb-title-row">
+                <span id="pb-title" className="ellipsis pb-title">
+                  {track ? track.title : '未在播放'}
                 </span>
+                {track && (
+                  <span id="pb-q" className="pb-lossless mono">
+                    {qualityDisplayLabel(player.quality || track.qualityBadge)}
+                  </span>
+                )}
               </div>
+              <div className="pb-sub-row">
+                <span id="pb-artist" className="ellipsis pb-artist">
+                  {track ? track.artistText : '选择本地或曲库曲目开始播放'}
+                </span>
+                {pendingStatusLabel && (
+                  <span className="unseekable-tag" role="status">
+                    {pendingStatusLabel}
+                  </span>
+                )}
+                {track && !position.seekable && !pendingStatusLabel && (
+                  <span
+                    className="unseekable-tag"
+                    title={player.unseekableReason || '当前流不支持拖动进度'}
+                  >
+                    不可拖动
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="pb-track-actions">
+              <button
+                type="button"
+                className={`ic-btn pb-fav-btn ${isFav ? 'on' : ''}`}
+                id="pb-fav"
+                onClick={() => void handleToggleFav()}
+                title={isFav ? '取消喜爱' : '喜欢当前歌曲'}
+                aria-label={isFav ? '取消喜爱' : '喜欢当前歌曲'}
+                aria-pressed={isFav}
+              >
+                <HeartIcon size={15} filled={isFav} />
+              </button>
+              {track && (
+                <button
+                  type="button"
+                  className="ic-btn pb-more-btn"
+                  onClick={(e) => ui.openTrackContextMenu(e, track)}
+                  title="更多曲目操作"
+                  aria-label="更多曲目操作"
+                >
+                  <MoreIcon size={15} />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Center: Transport Controls + Scrubber */}
+          <div className="pb-center">
+            <div className="pb-transport">
+              <button
+                type="button"
+                className={`ic-btn pb-mode-btn ${player.mode !== 'sequential' ? 'mode-active' : ''}`}
+                id="pb-mode"
+                onClick={() => void handleCycleMode()}
+                title={`切换播放模式（当前：${MODE_LABEL[player.mode]}）`}
+                aria-label={`切换播放模式，当前${MODE_LABEL[player.mode]}`}
+              >
+                <ModeIcon mode={player.mode} size={14} />
+              </button>
+              <button
+                type="button"
+                className="ic-btn pb-step-btn"
+                onClick={() => void client.player.previous()}
+                title="上一首"
+                aria-label="上一首"
+              >
+                <PrevSolidIcon size={15} />
+              </button>
+              <button
+                type="button"
+                className={`pb-play-btn ${isBusy ? 'is-busy' : ''}`}
+                id="pb-play"
+                onClick={() => void handleTogglePlay()}
+                title={isPlaying ? '暂停' : '播放'}
+                aria-label={isPlaying ? '暂停' : '播放'}
+              >
+                {isPlaying ? <PauseIcon size={15} /> : <PlayIcon size={15} />}
+              </button>
+              <button
+                type="button"
+                className="ic-btn pb-step-btn"
+                onClick={() => void client.player.next()}
+                title="下一首"
+                aria-label="下一首"
+              >
+                <NextSolidIcon size={15} />
+              </button>
+              <button
+                type="button"
+                className={`ic-btn pb-mini-btn ${winState.miniMode ? 'on' : ''}`}
+                onClick={() => void client.app.toggleMiniMode()}
+                title={winState.miniMode ? '关闭迷你播放器' : '迷你播放器'}
+                aria-label={winState.miniMode ? '关闭迷你播放器' : '迷你播放器'}
+                aria-pressed={winState.miniMode}
+              >
+                <MiniPipIcon size={14} />
+              </button>
+            </div>
+
+            <div className="pb-progress-row">
+              <span
+                id="pb-cur"
+                className={`pb-time mono ${isPreviewingTime ? 'previewing' : ''}`}
+              >
+                {formatDurationMs(displayPosMs)}
+              </span>
 
               <div
                 className={`scrub-wrap ${!seekable ? 'unseekable' : ''}`}
@@ -303,8 +376,22 @@ export const PlayerDock: React.FC = () => {
                     ? player.unseekableReason || '当前音频时长未知或不支持随机定位'
                     : undefined
                 }
+                onPointerMove={(e) => {
+                  if (!seekable) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  if (rect.width <= 0) return;
+                  const pct = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
+                  setHoverPct(pct);
+                }}
+                onPointerLeave={() => setHoverPct(null)}
               >
                 <div className="scrub-track">
+                  {hoverPct !== null && seekable && draggingPct === null && (
+                    <div
+                      className="scrub-hover-fill"
+                      style={{ width: `${hoverPct.toFixed(2)}%` }}
+                    />
+                  )}
                   <div
                     id="pb-prog-fill"
                     className="scrub-fill"
@@ -335,7 +422,6 @@ export const PlayerDock: React.FC = () => {
                     if (draggingPct !== null) {
                       setDraggingPct(pct);
                     } else {
-                      // Keyboard arrow adjustment on range input commits immediately
                       void handleCommitSeek(pct);
                     }
                   }}
@@ -347,34 +433,60 @@ export const PlayerDock: React.FC = () => {
                   onPointerCancel={() => setDraggingPct(null)}
                 />
               </div>
+
+              <span id="pb-dur" className="pb-time pb-time-end mono">
+                {formatDurationMs(durationMs)}
+              </span>
             </div>
+          </div>
+
+          {/* Right: Utilities, Volume & Fullscreen */}
+          <div className="pb-right">
+            <button
+              type="button"
+              className={`ic-btn pb-lyric-btn ${winState.desktopLyricVisible ? 'on' : ''}`}
+              id="pb-dlyric"
+              onClick={() => {
+                if (canUnlockLyrics) void client.app.setDesktopLyricLocked(false);
+                else void client.app.toggleDesktopLyric();
+              }}
+              title={canUnlockLyrics ? '解锁桌面歌词' : '桌面歌词'}
+              aria-label={canUnlockLyrics ? '解锁桌面歌词' : '桌面歌词'}
+              aria-pressed={canUnlockLyrics ? undefined : winState.desktopLyricVisible}
+            >
+              {canUnlockLyrics ? <UnlockIcon size={14} /> : <span className="pb-lyric-glyph" aria-hidden="true">词</span>}
+            </button>
 
             <button
               type="button"
-              className={`ic-btn ${isFav ? 'on' : ''}`}
-              id="pb-fav"
-              onClick={() => void handleToggleFav()}
-              title={isFav ? '取消喜爱' : '喜欢当前歌曲'}
-              aria-label={isFav ? '取消喜爱' : '喜欢当前歌曲'}
-              aria-pressed={isFav}
-              style={{ width: 28, height: 28 }}
+              className={`ic-btn pb-queue-btn ${ui.queueOpen ? 'on' : ''}`}
+              id="btn-queue"
+              onClick={(e) => {
+                e.stopPropagation();
+                ui.toggleQueue();
+              }}
+              title={upcomingCount > 0 ? `待播清单（${upcomingCount} 首）` : '待播清单'}
+              aria-label="待播清单"
+              aria-pressed={ui.queueOpen}
             >
-              <HeartIcon size={15} filled={isFav} />
+              <QueueIcon size={15} />
+              {upcomingCount > 0 && (
+                <span className="pb-queue-count mono" aria-hidden="true">
+                  {upcomingCount > 99 ? '99+' : upcomingCount}
+                </span>
+              )}
             </button>
-          </div>
 
-          <div className="pb-right">
             <div className="vol-wrap">
               <button
                 id="pb-vol-btn"
                 type="button"
                 className="ic-btn"
-                style={{ width: 24, height: 24 }}
                 onClick={() => void client.player.toggleMute()}
-                title={player.muted ? '取消静音' : '静音'}
+                title={player.muted ? '取消静音' : `静音（当前 ${effectiveVol}%）`}
                 aria-label={player.muted ? '取消静音' : '静音'}
               >
-                <VolumeIcon volume={player.volume} muted={player.muted} size={14} />
+                <VolumeIcon volume={player.volume} muted={player.muted} size={15} />
               </button>
               <div className="vol-scrub" data-active={volDragging ? 'true' : undefined}>
                 <div className="vol-track">
@@ -396,6 +508,7 @@ export const PlayerDock: React.FC = () => {
                   max={100}
                   value={effectiveVol}
                   aria-label="音量"
+                  title={`音量 ${effectiveVol}%`}
                   onPointerDown={() => setVolDragging(true)}
                   onPointerUp={() => setVolDragging(false)}
                   onPointerCancel={() => setVolDragging(false)}
@@ -408,32 +521,12 @@ export const PlayerDock: React.FC = () => {
 
             <button
               type="button"
-              className={`ic-btn ${winState.desktopLyricVisible ? 'on' : ''}`}
-              id="pb-dlyric"
-              onClick={() => {
-                if (canUnlockLyrics) void client.app.setDesktopLyricLocked(false);
-                else void client.app.toggleDesktopLyric();
-              }}
-              title={canUnlockLyrics ? '解锁桌面歌词' : '桌面歌词'}
-              aria-label={canUnlockLyrics ? '解锁桌面歌词' : '桌面歌词'}
-              aria-pressed={canUnlockLyrics ? undefined : winState.desktopLyricVisible}
+              className="ic-btn pb-expand-btn"
+              onClick={() => ui.setFullPlay(true)}
+              title="进入全屏沉浸播放 (F)"
+              aria-label="进入全屏沉浸播放"
             >
-              {canUnlockLyrics ? <UnlockIcon size={15} /> : <LyricLinesIcon size={15} />}
-            </button>
-
-            <button
-              type="button"
-              className={`ic-btn ${ui.queueOpen ? 'on' : ''}`}
-              id="btn-queue"
-              onClick={(e) => {
-                e.stopPropagation();
-                ui.toggleQueue();
-              }}
-              title="待播清单"
-              aria-label="待播清单"
-              aria-pressed={ui.queueOpen}
-            >
-              <QueueIcon size={15} />
+              <ExpandIcon size={14} />
             </button>
           </div>
         </footer>

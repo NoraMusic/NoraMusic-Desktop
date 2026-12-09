@@ -14,6 +14,7 @@ import {
   PauseIcon,
   PlayIcon,
   PrevSolidIcon,
+  UnlockIcon,
 } from './Icons';
 
 export interface MiniWindowProps {
@@ -33,6 +34,7 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({ standalone = false }) =>
   const track = player.track;
   const isPlaying = player.status === 'playing';
   const isFav = track ? library.favoriteTrackIds.includes(track.id) : false;
+  const canUnlockLyrics = winState.isElectron && winState.desktopLyricLocked;
   const durationMs = position.durationMs ?? player.durationMs;
   const seekable = position.seekable && durationMs !== null && durationMs > 0;
   const pct =
@@ -41,7 +43,7 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({ standalone = false }) =>
       : 0;
 
   const content = (
-    <div id="mini-win" className="mini-window lg-surface" role="region" aria-label="迷你播放器">
+    <div id="mini-win" className="mini-window" role="region" aria-label="迷你播放器">
       <div
         className="mini-art"
         role="button"
@@ -141,6 +143,19 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({ standalone = false }) =>
             aria-pressed={isFav}
           >
             <HeartIcon size={14} filled={isFav} />
+          </button>
+          <button
+            type="button"
+            className={`ic-btn pb-lyric-btn ${winState.desktopLyricVisible ? 'on' : ''}`}
+            onClick={() => {
+              if (canUnlockLyrics) void client.app.setDesktopLyricLocked(false);
+              else void client.app.toggleDesktopLyric();
+            }}
+            title={canUnlockLyrics ? '解锁桌面歌词' : '桌面歌词'}
+            aria-label={canUnlockLyrics ? '解锁桌面歌词' : '桌面歌词'}
+            aria-pressed={canUnlockLyrics ? undefined : winState.desktopLyricVisible}
+          >
+            {canUnlockLyrics ? <UnlockIcon size={13} /> : <span className="pb-lyric-glyph" aria-hidden="true">词</span>}
           </button>
         </div>
       </div>

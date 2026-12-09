@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
 import type { MusicSourceDTO, Quality, TrackSummary } from '../../shared';
+import type { CatalogService } from '../catalog/catalogService';
 import type { HostMusicSourceDTO, HostSourcesSnapshot, SourceInstallHint } from '../contracts/plugin';
 import type { LibraryService } from '../library/libraryService';
 import type { DesktopStorage } from '../library/storage';
@@ -10,7 +11,7 @@ import type { ResolveRemote, SourceChange } from '../playback/playbackCoordinato
 import { SourceEpochController } from '../playback/sourceEpoch';
 import { HostError, record, text } from '../runtime/hostError';
 import { MAX_SCRIPT, readBoundedFile, sha256 } from './artifact';
-import { buildMusicInfo, inspectLx, QUALITIES, readHandshake } from './lxMetadata';
+import { buildMusicInfo, deriveLxBinding, inspectLx, QUALITIES, readHandshake, readSourceBinding, readSyncedLxBinding } from './lxMetadata';
 import { normalizeOrigin } from './manifest';
 import { boundedBody, httpsUrl, lxMediaUrl, requestHeaders, type NetworkBroker } from './network';
 import { guestHttp, timer, type PluginService } from './pluginService';
@@ -33,6 +34,7 @@ interface Runtime {
 interface Options {
   storage: DesktopStorage;
   library: LibraryService;
+  catalog?: Pick<CatalogService, 'recoverLxBinding'>;
   network: NetworkBroker;
   root: string;
   transport: GuestTransportFactory;
@@ -367,9 +369,14 @@ export class LxService {
     const activeSourceId = this.requireActiveSource();
     const plugin = this.plugin(activeSourceId);
     const { platform, trackId } = track.key;
-    const binding = this.options.library.remoteTrack(track.key)?.sourceBinding;
+    const signal = this.stopping.signal;
     if (plugin) {
-      this.options.plugins.preflightPlaybackSource(activeSourceId, track, preferred, binding);
+      try {
+        this.options.plugins.preflightPlaybackSource(activeSourceId, track, preferred, this.savedLxBinding(track));
+      } catch (error) {
+        if (!(error instanceof HostError) || error.code !== 'SOURCE_MISSING_BINDING' || plugin.protocol !== 'lx') throw error;
+        this.options.plugins.preflightPlaybackSource(activeSourceId, track, preferred, await this.prepareLxBinding(track, signal));
+      }
     } else {
       this.requireLegacyAdapter();
       const row = this.require(activeSourceId);
@@ -377,7 +384,7 @@ export class LxService {
       if (!row.dto.supportedInV1 || !row.dto.platforms.includes(platform)) {
         throw new HostError('SOURCE_UNSUPPORTED_PLATFORM', '当前音源未声明这首歌的平台。', true, 'chooseSource', activeSourceId);
       }
-      buildMusicInfo(platform, trackId, track.title, track.artistText, track.album, binding);
+      buildMusicInfo(platform, trackId, track.title, track.artistText, track.album, await this.prepareLxBinding(track, signal));
     }
     // Single downloads can also discover permissions that a script requests only during resolution.
     if (verifyUrl) await this.resolve(track, preferred, this.stopping.signal);
@@ -398,7 +405,8 @@ export class LxService {
       this.cache.delete(key);
       let result: Awaited<ReturnType<ResolveRemote>>;
       if (plugin) {
-        const binding = track.key.kind === 'remote' ? this.options.library.remoteTrack(track.key)?.sourceBinding : undefined;
+        const binding = plugin.protocol === 'lx' && track.key.kind === 'remote' && plugin.platforms.includes(track.key.platform)
+          ? await this.prepareLxBinding(track, cancel) : undefined;
         result = await this.options.plugins.resolvePlaybackSource(activeSourceId, track, preferred, binding, cancel);
       } else {
         result = await this.resolveLegacy(row!, track, preferred, lease.signal, cancel);
@@ -410,6 +418,30 @@ export class LxService {
       return result;
     } finally { this.epoch.finish(lease.requestId); }
   };
+
+  private savedLxBinding(track: TrackSummary): Record<string, unknown> | undefined {
+    if (track.key.kind !== 'remote') return;
+    const { platform, trackId } = track.key;
+    const saved = this.options.library.remoteTrack(track.key);
+    const synced = readSyncedLxBinding(platform, trackId, saved?.cloudLxBinding);
+    const catalog = readSourceBinding(platform, saved?.sourceBinding);
+    return synced && catalog ? { ...synced, ...catalog } : synced ?? catalog;
+  }
+
+  private async prepareLxBinding(track: TrackSummary, signal: AbortSignal): Promise<Record<string, unknown> | undefined> {
+    if (track.key.kind !== 'remote') return;
+    const saved = this.savedLxBinding(track);
+    const { platform, trackId } = track.key;
+    const derived = deriveLxBinding(platform, trackId);
+    const binding = derived && saved ? { ...derived, ...saved } : saved ?? derived;
+    // These platforms can require a separate identifier beyond the sync key.
+    const needsLookup = !binding
+      || platform === 'tx' && !(binding.strMediaMid ?? binding.mediaMid)
+      || platform === 'mg' && !binding.copyrightId;
+    if (!needsLookup) return binding;
+    const recovered = await this.options.catalog?.recoverLxBinding(track, signal);
+    return recovered ? { ...binding, ...recovered } : this.savedLxBinding(track) ?? binding;
+  }
 
   private async resolveLegacy(row: Source, track: TrackSummary, preferred: Quality, leaseSignal: AbortSignal, cancel: AbortSignal) {
     if (!this.runtime?.runner.alive) {
@@ -461,7 +493,7 @@ export class LxService {
     const choices = QUALITIES.slice(QUALITIES.indexOf(preferred)).filter((quality) => available.includes(quality)
       && (!track.qualities?.length || track.qualities.includes(quality)));
     if (!choices.length) throw new HostError('SOURCE_RESOLVE_FAILED', '当前音质设置与该曲目可用音质不匹配。', true, 'chooseSource', row.dto.id);
-    const binding = this.options.library.remoteTrack(track.key)?.sourceBinding;
+    const binding = await this.prepareLxBinding(track, signal);
     const musicInfo = buildMusicInfo(platform, trackId, track.title, track.artistText, track.album, binding);
     for (const quality of choices) {
       try {
@@ -609,7 +641,7 @@ export class LxService {
     let message = '音源握手可用。';
     try {
       const sample = this.options.library.findRemoteTrack(source.platforms, source.protocol === 'lx');
-      const binding = sample && this.options.library.remoteTrack(sample.key)?.sourceBinding;
+      const binding = sample && this.savedLxBinding(sample);
       const quality = await this.options.plugins.testPlaybackSource(source.id, sample, binding, signal);
       if (quality) {
         status = 'sample_ok';
