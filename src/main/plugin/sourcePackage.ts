@@ -2,7 +2,7 @@ import type { Quality, TrackSummary } from '../../shared';
 import { HostError, record, text } from '../runtime/hostError';
 import { buildMusicInfo, QUALITIES, readHandshake } from './lxMetadata';
 import type { NmpPlaybackSourceDeclaration } from './manifest';
-import { httpsUrl, lxMediaUrl, requestHeaders } from './network';
+import { lxMediaUrl, mediaUrl, requestHeaders } from './network';
 import type { GuestRunner } from './runnerClient';
 
 export { LUOXUE_SOURCE_ID } from './manifest';
@@ -59,7 +59,7 @@ export async function resolveSourcePackage(
       const expiresAt = Number.isSafeInteger(descriptor.expiresAt) && Number(descriptor.expiresAt) > 0
         ? Number(descriptor.expiresAt) : undefined;
       if (expiresAt !== undefined && expiresAt <= Date.now()) continue;
-      const parseUrl = source.protocol === 'lx' ? lxMediaUrl : httpsUrl;
+      const parseUrl = source.protocol === 'lx' ? lxMediaUrl : mediaUrl;
       return { url: parseUrl(text(descriptor.url, 4096)), headers: requestHeaders(descriptor.headers), expiresAt, quality: actual as Quality };
     } catch (error) {
       signal.throwIfAborted();

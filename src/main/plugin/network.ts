@@ -24,8 +24,8 @@ export type RequestOptions = {
   body?: string;
   signal?: AbortSignal;
   authorize: OriginPolicy;
-  // Reserved for explicit application settings. Plugin callers always use the public policy.
-  endpoint?: 'configured';
+  // Media playback has a separate URL shape while retaining the public network policy.
+  endpoint?: 'configured' | 'media';
   followRedirects?: false;
   timeoutMs?: number;
   routing?: NetworkRouting;
@@ -67,7 +67,8 @@ export class NetworkBroker {
     this.active++;
     let releaseByStream = false;
     try {
-      const parseUrl = options.endpoint === 'configured' ? configuredUrl : httpsUrl;
+      const parseUrl = options.endpoint === 'configured' ? configuredUrl
+        : options.endpoint === 'media' ? mediaUrl : httpsUrl;
       let url = parseUrl(options.url);
       let headers = requestHeaders(options.headers, options.headerPolicy);
       let method = options.method ?? 'GET';
@@ -235,9 +236,20 @@ export function httpsUrl(value: string): URL {
   return url;
 }
 
+export function mediaUrl(value: string): URL {
+  let url: URL;
+  try { url = new URL(value.replace(/^http:\/\//i, 'https://')); }
+  catch { throw new HostError('UNKNOWN', '请输入有效的 HTTPS 音频地址。'); }
+  if (url.protocol !== 'https:' || url.username || url.password || url.hash || url.href.length > 4096
+    || url.hostname.endsWith('.') || url.hostname.includes('*')) {
+    throw new HostError('UNKNOWN', '请输入有效的 HTTPS 音频地址。');
+  }
+  return url;
+}
+
 export function lxMediaUrl(value: string): URL {
   // Some LX sources return an HTTP URL for a CDN that also serves HTTPS.
-  return httpsUrl(value.replace(/^http:\/\//i, 'https://'));
+  return mediaUrl(value);
 }
 
 function isPublicAddress(address: string): boolean {

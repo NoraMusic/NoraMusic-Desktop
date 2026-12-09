@@ -511,6 +511,7 @@ export class LxService {
           open: ({ method, range, signal }) => this.options.network.request({
             url: url.href, method, signal: AbortSignal.any([signal, lifetime, this.stopping.signal]),
             headers: { ...headers, ...(range ? { range } : {}) },
+            endpoint: 'media',
             // Each CDN hop is validated by NetworkBroker. Its response never goes back to the script.
             authorize: () => this.requireAvailable(row),
           }),

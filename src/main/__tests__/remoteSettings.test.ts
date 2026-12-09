@@ -3,7 +3,7 @@ import { createServer as netServer, type AddressInfo, type Server, type Socket }
 import { once } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AiService } from '../ai/aiService';
-import { NetworkBroker } from '../plugin/network';
+import { httpsUrl, mediaUrl, NetworkBroker } from '../plugin/network';
 import { openTunnel, systemProxyRoutes } from '../plugin/proxyTunnel';
 import { CredentialStore } from '../security/credentialStore';
 import { NetworkSettingsService } from '../settings/networkSettingsService';
@@ -56,6 +56,16 @@ describe('credential storage', () => {
 });
 
 describe('proxy dialing and network policy', () => {
+  it('allows playback media URLs that use an explicit port or IP-form host', () => {
+    expect(() => httpsUrl('https://203.0.113.10:8443/audio.flac')).toThrow(/公开域名/);
+    expect(mediaUrl('https://203.0.113.10:8443/audio.flac')).toMatchObject({
+      protocol: 'https:',
+      hostname: '203.0.113.10',
+      port: '8443',
+    });
+    expect(mediaUrl('http://203.0.113.10:8080/audio.flac').protocol).toBe('https:');
+  });
+
   it('interprets recognized system routes in order', () => {
     expect(systemProxyRoutes('PROXY proxy.lan:8150; HTTPS secure.lan:443; SOCKS5 [::1]:1080; DIRECT')).toEqual([
       { kind: 'http', host: 'proxy.lan', port: 8150 }, { kind: 'https', host: 'secure.lan', port: 443 },

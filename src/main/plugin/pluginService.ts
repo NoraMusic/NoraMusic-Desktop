@@ -273,6 +273,7 @@ export class PluginService {
         open: ({ method, range, signal }) => this.options.network.request({
           url: url.href, method, headers: { ...headers, ...(range ? { range } : {}) },
           signal: AbortSignal.any([signal, lifetime]), authorize,
+          endpoint: 'media',
         }),
       },
       quality,
