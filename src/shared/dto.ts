@@ -376,11 +376,16 @@ export interface PluginPermissionGrant {
   isNewInCandidate?: boolean;
 }
 
+export type PluginCustomUi =
+  | { kind: 'html'; html: string }
+  | { kind: 'url'; url: string };
+
 export interface PluginDTO {
   id: string;
   name: string;
   short: string;
   icon?: string;
+  customUi?: PluginCustomUi;
   publisherId: string;
   publisherName: string;
   repoId: string;

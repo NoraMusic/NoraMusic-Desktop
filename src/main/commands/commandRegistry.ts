@@ -472,6 +472,16 @@ export class CommandRegistry {
         ),
       };
     });
+    this.register('catalog:resolveExternalPlaylist', async (payload) => {
+      const input = record(payload);
+      return {
+        ok: true,
+        data: await this.catalog.resolveExternalPlaylist(
+          text(input.input, 2048),
+          input.pluginId == null ? undefined : optionalText(input.pluginId, 128) ?? invalid(),
+        ),
+      };
+    });
     this.register('lyrics:getTimeline', async (payload) => {
       const playId = optionalText(record(payload).playId);
       const player = this.playback.snapshot();

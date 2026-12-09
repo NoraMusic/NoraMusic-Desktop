@@ -161,19 +161,20 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
     .filter(Boolean)
     .join(' ');
 
-  const mainStyle: React.CSSProperties = settings.dlUseCustomStyle
+  const mainStyle = (settings.dlUseCustomStyle
     ? {
         fontSize: `${settings.dlFontSize}px`,
         fontFamily: fontStack,
         fontWeight: settings.lrcWeight,
         color: settings.lrcColor,
+        '--dl-custom-color': settings.lrcColor,
         filter: `drop-shadow(0 1px 2px ${settings.lrcShadow}) drop-shadow(0 2px 8px ${settings.lrcShadow})`,
       }
     : {
         fontSize: `${settings.dlFontSize}px`,
         fontFamily: fontStack,
         fontWeight: settings.lrcWeight,
-      };
+      }) as React.CSSProperties;
 
   const subFontSize = Math.max(13, Math.round(settings.dlFontSize * 0.68));
   const subStyle: React.CSSProperties = {

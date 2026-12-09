@@ -589,8 +589,8 @@ export const CloudSettingsPanel: React.FC = () => {
           </div>
         </div>
         <div className="set-row">
-          <div><div className="set-row-title">同步歌单与喜爱</div><div className="set-row-sub">同步收藏、自建歌单和远程曲目。切换账号后，本机已有内容不会自动上传到新账号。</div></div>
-          <button type="button" role="switch" aria-label="同步歌单与喜爱" aria-checked={settings.cloudSyncPlaylists}
+          <div><div className="set-row-title">同步歌单、喜爱与最近播放</div><div className="set-row-sub">同步收藏和歌单，并显示当前账号在其他设备上的最近播放。切换账号后，本机已有内容不会自动上传到新账号。</div></div>
+          <button type="button" role="switch" aria-label="同步歌单、喜爱与最近播放" aria-checked={settings.cloudSyncPlaylists}
             className={`switch ${settings.cloudSyncPlaylists ? 'on' : ''}`} onClick={() => void toggle('cloudSyncPlaylists')} />
         </div>
         <div className="set-row">

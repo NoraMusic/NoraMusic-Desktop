@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { trackKeyToId, type TrackKey, type TrackSummary } from '../../shared';
 import type { CloudSubscription } from '../../shared/cloud';
-import { NO_ARTWORK, type LibraryService } from '../library/libraryService';
+import { NO_ARTWORK, RECENT_HISTORY_LIMIT, type LibraryService } from '../library/libraryService';
 import { isLibraryPlaylistId } from '../library/playlistId';
 import { readSyncedLxBinding } from '../plugin/lxMetadata';
 import { hostname, httpsUrl } from '../plugin/network';
@@ -12,6 +12,7 @@ export interface TrackSnapshot {
   schemaVersion: 1; key: string; title: string; artistNames: string[]; albumTitle?: string; durationMs?: number;
   lxBinding?: Record<string, unknown>;
 }
+interface RecentSnapshot { track: TrackSnapshot; playedAtMs: number }
 export interface RemotePlaylist {
   title: string; description: string; tracks: TrackSnapshot[];
   origins?: string[]; platform?: string; coverUrl?: string;
@@ -121,7 +122,7 @@ export function libraryTrack(snapshot: TrackSnapshot): TrackSummary {
 }
 
 const TYPES = new Set(['favorite', 'library-playlist', 'plugin-subscription', 'source-subscription']);
-export function parseSnapshot(raw: unknown): { cursor: number; rows: EntityMap<Row> } {
+export function parseSnapshot(raw: unknown): { cursor: number; rows: EntityMap<Row>; recents: RecentSnapshot[] } {
   const snapshot = object(raw);
   if (!snapshot || snapshot.schemaVersion !== 1 || !isVersion(snapshot.cursor) || !Array.isArray(snapshot.entities) || !Array.isArray(snapshot.tombstones)) throw badCloudResponse();
   const lxBindings = new Map<string, unknown>();
@@ -132,9 +133,25 @@ export function parseSnapshot(raw: unknown): { cursor: number; rows: EntityMap<R
     }
   }
   const rows: EntityMap<Row> = new Map();
+  const recentRows = new Map<string, { version: number; value: RecentSnapshot | null }>();
   for (const [records, deleted] of [[snapshot.entities, false], [snapshot.tombstones, true]] as const) {
     for (const raw of records) {
       const row = object(raw);
+      if (row?.entityType === 'recent') {
+        const { entityId, version } = row;
+        if (typeof entityId !== 'string' || !isVersion(version) || (recentRows.get(entityId)?.version ?? -1) > version) continue;
+        if (deleted) {
+          recentRows.set(entityId, { version, value: null });
+        } else {
+          const payload = object(row.payload);
+          const track = parseTrack(payload?.track);
+          const playedAtMs = typeof payload?.playedAt === 'string' ? Date.parse(payload.playedAt) : NaN;
+          if (track?.key === entityId && Number.isFinite(playedAtMs) && playedAtMs > 0) {
+            recentRows.set(entityId, { version, value: { track, playedAtMs } });
+          }
+        }
+        continue;
+      }
       if (!row || typeof row.entityType !== 'string' || !TYPES.has(row.entityType)) continue;
       if (typeof row.entityId !== 'string' || !isVersion(row.version)) throw badCloudResponse();
       const entity = parseEntity(row.entityType as Entity['type'], row.entityId, row.payload, deleted,
@@ -144,7 +161,10 @@ export function parseSnapshot(raw: unknown): { cursor: number; rows: EntityMap<R
       if ((rows.get(key)?.version ?? -1) <= row.version) rows.set(key, { ...entity, version: row.version });
     }
   }
-  return { cursor: snapshot.cursor, rows };
+  // The desktop only reads recent plays. Keep them out of the collections outbox.
+  const recents = [...recentRows.values()].flatMap(({ value }) => value ?? [])
+    .sort((a, b) => b.playedAtMs - a.playedAtMs).slice(0, RECENT_HISTORY_LIMIT);
+  return { cursor: snapshot.cursor, rows, recents };
 }
 
 function parseEntity(type: Entity['type'], id: string, raw: unknown, deleted: boolean, lxBindings?: unknown): Entity | undefined {

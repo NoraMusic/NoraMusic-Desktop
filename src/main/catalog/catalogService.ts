@@ -34,6 +34,7 @@ export interface CatalogProvider {
   discover(input: DiscoverInput): Promise<unknown>;
   getPlaylist(input: PageInput & { playlistId: string }): Promise<unknown>;
   getLyrics?(input: LyricsInput): Promise<unknown>;
+  resolvePlaylistRef?(input: { input: string; signal: AbortSignal }): Promise<unknown>;
 }
 interface Provider {
   api: CatalogProvider;
@@ -596,7 +597,56 @@ export class CatalogService {
     };
   }
 
-  private select(scope: CatalogScope, method?: 'search' | 'discover' | 'getPlaylist'): Provider[] {
+  async resolveExternalPlaylist(rawInput: string, pluginId?: string): Promise<PlaylistDetail> {
+    const trimmed = rawInput.trim();
+    if (!trimmed) throw new HostError('UNKNOWN', '请输入歌单分享链接或歌单 ID。');
+    const scope: CatalogScope = pluginId ? { kind: 'plugin', pluginId } : { kind: 'all' };
+    const candidates = this.select(scope, 'getPlaylist');
+    if (candidates.length === 0) {
+      throw new HostError('UNKNOWN', pluginId ? '所选曲库插件未启用或不可用。' : '暂无已启用的曲库插件，请先在插件中心启用。', true, 'openPlugins');
+    }
+
+    let resolved: { provider: Provider; playlistId: string } | undefined;
+    let lastError: string | undefined;
+
+    for (const provider of candidates) {
+      const { api } = provider;
+      if (api.registration.methods.includes('resolvePlaylistRef') && api.resolvePlaylistRef) {
+        const signal = AbortSignal.any([provider.signal, AbortSignal.timeout(10_000)]);
+        try {
+          const out = record(await this.limit.run(signal, () => api.resolvePlaylistRef!({ input: trimmed, signal })));
+          const id = optional(out.playlistId, 256)?.trim();
+          if (id) {
+            resolved = { provider, playlistId: id };
+            break;
+          }
+        } catch (err) {
+          lastError = err instanceof Error ? err.message : '链接解析失败';
+          if (pluginId) throw new HostError('UNKNOWN', lastError);
+        }
+      } else if (pluginId && /^(\d{1,100}|gcid_[A-Za-z0-9]{1,100}|collection_[A-Za-z0-9_]{1,100})$/.test(trimmed)) {
+        resolved = { provider, playlistId: trimmed };
+        break;
+      }
+    }
+
+    if (!resolved) {
+      throw new HostError(
+        'UNKNOWN',
+        lastError || '未能识别该链接，请确认已安装对应平台的最新曲库插件，或手动选择曲库后输入歌单 ID。'
+      );
+    }
+
+    const { registration } = resolved.provider.api;
+    const encodedId = `catalog:${registration.pluginId}:${registration.providerKey}:${resolved.playlistId}`;
+    const detail = await this.playlist({ kind: 'plugin', pluginId: registration.pluginId }, encodedId);
+    if (detail.tracks.length === 0) {
+      throw new HostError('UNKNOWN', '该歌单暂无可导入的歌曲，请确认歌单为公开状态。');
+    }
+    return detail;
+  }
+
+  private select(scope: CatalogScope, method?: 'search' | 'discover' | 'getPlaylist' | 'resolvePlaylistRef'): Provider[] {
     return [...this.providers.values()]
       .filter(({ api }) => (scope.kind === 'all' || api.registration.pluginId === scope.pluginId)
         && (!method || api.registration.methods.includes(method)))

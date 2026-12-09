@@ -2,11 +2,13 @@ import { createHash, createPublicKey, verify, type KeyObject } from 'node:crypto
 import { open } from 'node:fs/promises';
 import { fromBuffer, type Entry, type ZipFile } from 'yauzl';
 import { compareVersions, iconMimeForPath, isSafeSvgMarkup, validateNmpManifest, type NmpManifest } from './manifest';
+import type { PluginCustomUi } from '../../shared';
 import { HostError } from '../runtime/hostError';
 
 const MiB = 1024 * 1024;
 export const MAX_ARTIFACT = 10 * MiB;
 export const MAX_SCRIPT = 4 * MiB;
+export const MAX_UI_HTML = 2 * MiB;
 export const MAX_ICON = 128 * 1024;
 const DISK_NAME = /^[A-Za-z0-9_.-]{1,128}$/;
 const RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
@@ -20,6 +22,7 @@ export interface NmpArtifact {
   manifest: NmpManifest;
   source: string;
   icon?: string;
+  customUi?: PluginCustomUi;
   digest: string;
   principal: string;
   publisher?: PublisherKey;
@@ -88,6 +91,22 @@ export async function inspectArtifact(bytes: Buffer, version: string, keys: Read
       icon = manifest.icon;
     }
   }
+  let customUi: PluginCustomUi | undefined;
+  if (manifest.ui?.home) {
+    if (manifest.ui.home.startsWith('https://')) {
+      customUi = { kind: 'url', url: manifest.ui.home };
+    } else {
+      const uiBytes = files.get(manifest.ui.home);
+      if (!uiBytes?.length || uiBytes.length > MAX_UI_HTML) {
+        throw new HostError('UNKNOWN', `插件自定义页面无效或缺失（${manifest.ui.home}）。`);
+      }
+      try {
+        customUi = { kind: 'html', html: decoder.decode(uiBytes) };
+      } catch {
+        throw new HostError('UNKNOWN', '插件自定义 HTML 页面编码无效。');
+      }
+    }
+  }
   const signature = files.get('signature.json');
   let publisher: PublisherKey | undefined;
   if (signature) {
@@ -102,7 +121,15 @@ export async function inspectArtifact(bytes: Buffer, version: string, keys: Read
       throw new HostError('PLUGIN_SIGNATURE_INVALID', '插件的发布者未受信任，或签名校验失败。');
     }
   }
-  return { manifest, source, ...(icon ? { icon } : {}), digest, principal: publisher ? `ed25519:${publisher.keyId}` : `local:${digest}`, publisher };
+  return {
+    manifest,
+    source,
+    ...(icon ? { icon } : {}),
+    ...(customUi ? { customUi } : {}),
+    digest,
+    principal: publisher ? `ed25519:${publisher.keyId}` : `local:${digest}`,
+    publisher,
+  };
 }
 
 /** The fixed schema contains only ASCII paths and safe integers, so key order suffices for JCS. */

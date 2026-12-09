@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, unlink, writeFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { DiscoverSection, Quality, SourcesSnapshot, TrackSummary } from '../../shared';
 import type {
   HostMusicSourceDTO, HostPluginDTO as PluginDTO, HostPluginImportPreflight as PluginImportPreflight,
@@ -22,6 +23,7 @@ import type { RemoteMedia } from '../playback/mediaBroker';
 interface Version {
   manifest: NmpManifest;
   icon?: string;
+  customUi?: PluginDTO['customUi'];
   digest: string;
   principal: string;
   keyId?: string;
@@ -73,6 +75,7 @@ interface Options {
 }
 
 const KV_LIMIT = 2 * 1024 * 1024;
+const MAX_RUNNERS = 4;
 const EMPTY_KV = () => Object.create(null) as Record<string, unknown>;
 
 export class PluginService {
@@ -117,7 +120,7 @@ export class PluginService {
       }
       const live = this.makeLive(installation, artifact, kv.get(kvKey(version)) ?? EMPTY_KV());
       this.live.set(version.manifest.id, live);
-      if (enabled && version.manifest.kind === 'catalog') void this.activateLive(live).catch(() => {});
+      if (enabled && version.manifest.kind === 'catalog') void this.activateLive(live, true).catch(() => {});
       if (enabled && artifact.manifest.source && new PermissionLedger(installation.grants).requiredGranted(
         artifact.manifest.id, artifact.principal, artifact.manifest.permissions ?? [],
       )) live.state = 'ready';
@@ -603,18 +606,20 @@ export class PluginService {
     };
   }
 
-  private async activateLive(live: Live): Promise<void> {
+  private async activateLive(live: Live, waitForSlot = false): Promise<void> {
+    const lifetime = live.playback.signal;
     live.state = 'starting';
     this.changed();
     try {
       if (!new PermissionLedger(live.installation.grants).requiredGranted(
         live.artifact.manifest.id, live.artifact.principal, live.artifact.manifest.permissions ?? [],
       )) throw requiredPermission(live.artifact.manifest.id);
-      if (live.artifact.manifest.source?.mode !== 'import') await this.ensureRunner(live);
+      if (live.artifact.manifest.source?.mode !== 'import') await this.ensureRunner(live, waitForSlot);
+      if (lifetime.aborted || live.state !== 'starting') return;
       this.registerProviders(live);
       this.changed();
     } catch (error) {
-      if (!live.installation.enabled || this.shutdown.signal.aborted) return;
+      if (lifetime.aborted || !live.installation.enabled || this.shutdown.signal.aborted) return;
       live.state = 'faulted';
       live.lastError = errorResult(error);
       this.changed();
@@ -622,22 +627,31 @@ export class PluginService {
     }
   }
 
-  private ensureRunner(live: Live): Promise<GuestRunner> {
+  private ensureRunner(live: Live, waitForSlot = false): Promise<GuestRunner> {
     if (live.runner?.alive && !live.starting) return Promise.resolve(live.runner);
     if (!live.starting) {
-      live.starting = this.prepare(live, live.artifact.manifest.storageSchemaVersion, false)
-        .finally(() => { live.starting = undefined; });
+      const starting = this.prepare(live, live.artifact.manifest.storageSchemaVersion, false, waitForSlot)
+        .finally(() => { if (live.starting === starting) live.starting = undefined; });
+      live.starting = starting;
     }
     return live.starting;
   }
 
-  private async prepare(live: Live, from: number, migrate: boolean): Promise<GuestRunner> {
-    this.shutdown.signal.throwIfAborted();
+  private async prepare(live: Live, from: number, migrate: boolean, waitForSlot = false): Promise<GuestRunner> {
+    const signal = AbortSignal.any([this.shutdown.signal, live.playback.signal]);
+    signal.throwIfAborted();
     const generation = ++live.generation;
-    const runner = this.newRunner(live);
+    let runner = waitForSlot ? this.tryNewRunner(live) : this.newRunner(live);
+    while (!runner) {
+      // Startup may have more enabled plugins than process slots. Recheck for an idle slot while they finish.
+      await delay(50, undefined, { signal, ref: false });
+      signal.throwIfAborted();
+      runner = this.tryNewRunner(live);
+    }
     live.runner = runner;
     try {
-      await this.handshake(live, runner, this.shutdown.signal, migrate ? from : undefined);
+      await this.handshake(live, runner, signal, migrate ? from : undefined);
+      signal.throwIfAborted();
       if (generation !== live.generation) throw new DOMException('Cancelled', 'AbortError');
       return runner;
     } catch (error) {
@@ -709,6 +723,7 @@ export class PluginService {
         discover: ({ signal, ...input }) => call('discover', input, signal),
         getPlaylist: ({ signal, ...input }) => call('getPlaylist', input, signal),
         getLyrics: ({ signal, ...input }) => call('getLyrics', input, signal),
+        resolvePlaylistRef: ({ signal, ...input }) => call('resolvePlaylistRef', input, signal),
       };
       return this.options.catalog.register(provider);
     });
@@ -740,13 +755,21 @@ export class PluginService {
     live.dispose = undefined;
     if (live.runner) { live.runner.close(); this.runners.delete(live.runner); }
     live.runner = undefined;
+    live.starting = undefined;
   }
 
   private newRunner(live: Live): GuestRunner {
+    const runner = this.tryNewRunner(live);
+    if (!runner) throw new HostError('UNKNOWN', '插件进程已满，请稍后重试。', true);
+    return runner;
+  }
+
+  private tryNewRunner(live: Live): GuestRunner | undefined {
     for (const runner of this.runners) if (!runner.alive) this.runners.delete(runner);
-    if (this.runners.size >= 4) {
-      const idle = [...this.live.values()].find((other) => other !== live && other.state === 'ready' && other.runner?.alive && !other.runner.busy);
-      if (!idle?.runner) throw new HostError('UNKNOWN', '插件进程已满，请稍后重试。', true);
+    if (this.runners.size >= MAX_RUNNERS) {
+      const idle = [...this.live.values()].find((other) =>
+        other !== live && other.state === 'ready' && !other.starting && other.runner?.alive && !other.runner.busy);
+      if (!idle?.runner) return;
       idle.runner.close();
       this.runners.delete(idle.runner);
       idle.runner = undefined;
@@ -765,7 +788,7 @@ export class PluginService {
         const lx = method === 'lx.request';
         const source = live.artifact.manifest.source;
         const requestPermission = source?.mode === 'import' ? undefined : source?.requestPermission;
-        if (lx ? !requestPermission || phase !== 'lx.musicUrl' : !['search', 'home', 'discover', 'getPlaylist', 'getLyrics', 'ceru.resolve'].includes(phase)) {
+        if (lx ? !requestPermission || phase !== 'lx.musicUrl' : !['search', 'home', 'discover', 'getPlaylist', 'getLyrics', 'resolvePlaylistRef', 'ceru.resolve'].includes(phase)) {
           throw requiredPermission(live.artifact.manifest.id);
         }
         if (networkRequests >= 2) throw new HostError('UNKNOWN', '插件的并发网络请求达到上限。', true);
@@ -838,7 +861,7 @@ export class PluginService {
     }
     const resolvedIcon = active.icon ?? candidate?.icon ?? repoIcon;
     return {
-      id: manifest.id, name: manifest.name, short: shortPluginName(manifest.name, manifest.kind), ...(resolvedIcon ? { icon: resolvedIcon } : {}), kind: manifest.kind,
+      id: manifest.id, name: manifest.name, short: shortPluginName(manifest.name, manifest.kind), ...(resolvedIcon ? { icon: resolvedIcon } : {}), ...(active.customUi ? { customUi: active.customUi } : {}), kind: manifest.kind,
       publisherId: manifest.publisherId, publisherName: active.publisherName, repoId,
       official: this.repos.isOfficial(repoId, active.keyId, manifest.publisherId),
       version: manifest.version, previousVersion: previous?.manifest.version,
@@ -1001,7 +1024,7 @@ export async function guestHttp(
   if (body && Buffer.byteLength(body) > 128 * 1024) throw new HostError('UNKNOWN', '请求正文过大。');
   const response = await network.request({ method, url: url.href, headers, headerPolicy, body, authorize, signal });
   const bytes = await boundedBody(response, 512 * 1024);
-  return { status: response.status, headers: Object.fromEntries(response.headers), body: bytes.toString(encoding) };
+  return { status: response.status, url: response.url, headers: Object.fromEntries(response.headers), body: bytes.toString(encoding) };
 }
 
 export async function timer(value: unknown, signal: AbortSignal): Promise<void> {
@@ -1011,7 +1034,7 @@ export async function timer(value: unknown, signal: AbortSignal): Promise<void> 
 }
 
 function versionOf(artifact: NmpArtifact, origin: Version['origin']): Version {
-  return { manifest: artifact.manifest, ...(artifact.icon ? { icon: artifact.icon } : {}), digest: artifact.digest, principal: artifact.principal,
+  return { manifest: artifact.manifest, ...(artifact.icon ? { icon: artifact.icon } : {}), ...(artifact.customUi ? { customUi: artifact.customUi } : {}), digest: artifact.digest, principal: artifact.principal,
     keyId: artifact.publisher?.keyId, publisherName: artifact.publisher?.name ?? artifact.manifest.publisherId, origin };
 }
 

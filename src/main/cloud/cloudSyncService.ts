@@ -2,20 +2,22 @@ import { randomUUID } from 'node:crypto';
 import { EMPTY_CLOUD_STATE, type CloudAccount, type CloudConnection, type CloudState, type CloudSubscription } from '../../shared/cloud';
 import type { SettingsService } from '../settings/settingsService';
 import type { DesktopStorage, StorageEntry } from '../library/storage';
-import type { LibraryService } from '../library/libraryService';
+import type { HistoryRecord, LibraryService } from '../library/libraryService';
 import type { CredentialStore } from '../security/credentialStore';
 import { HostError, invalid, record, text } from '../runtime/hostError';
 import { applyCloudCollections } from './applyCloudCollections';
-import { CloudApi, CloudHttpError, CLOUD_ROUTES, badCloudResponse, cloudBase, object, parseAccount, parseTokens, type SessionTokens } from './cloudApi';
+import { CloudApi, CloudHttpError, CLOUD_ROUTES, badCloudResponse, cloudBase, object, parseAccount, parseTokens, type CloudAvatarImage, type SessionTokens } from './cloudApi';
 import {
-  chunks, cloudSubscriptions, entityKey, isSubscription, isVersion, keyHash, legacyRows, parseSnapshot, planSync, projectLibrary, same, v2Operations,
+  chunks, cloudSubscriptions, entityKey, isSubscription, isVersion, keyHash, legacyRows, libraryTrack, parseSnapshot, planSync, projectLibrary, same, v2Operations,
   type Baseline, type EntityMap, type Pending, type Row,
 } from './cloudEntities';
 
 interface SignedIn { account: CloudAccount; tokens: SessionTokens; instance: string; base: string }
+interface CachedAvatar { session: SignedIn; id: string; hash: string; image: CloudAvatarImage }
 interface SyncDocument {
   partition: string; lastSyncedAt: string | null; baseline: Baseline[]; pending: Pending[];
   inheritedKeys?: string[];
+  recentHistory?: HistoryRecord[];
 }
 interface SyncOptions { playlists: boolean; subscriptions: boolean }
 const NAMESPACE = 'cloud-sync';
@@ -25,6 +27,7 @@ const POLL = 5 * 60_000;
 export class CloudSyncService {
   private state: CloudState = { ...EMPTY_CLOUD_STATE };
   private signedIn?: SignedIn;
+  private avatarImage?: CachedAvatar;
   private document?: SyncDocument;
   private deviceId = `dev_${randomUUID()}`;
   private libraryPartition?: string;
@@ -46,6 +49,11 @@ export class CloudSyncService {
   }
 
   snapshot(): CloudState { return structuredClone(this.state); }
+
+  readAccountAvatar(id: string): CloudAvatarImage | undefined {
+    const cached = this.avatarImage;
+    if (cached?.id === id && cached.session === this.signedIn && !this.shutdown.signal.aborted) return cached.image;
+  }
 
   identity(): string | null {
     const session = this.signedIn;
@@ -108,7 +116,8 @@ export class CloudSyncService {
     } catch { return; }
     await this.loadDocument(this.signedIn);
     this.update({ account: this.signedIn.account, sessionPersistent: true });
-    this.schedule(0, true);
+    if (this.enabled()) this.schedule(0, true);
+    else void this.account().catch(() => {});
   }
 
   testServer(input?: unknown): Promise<CloudConnection> {
@@ -138,9 +147,12 @@ export class CloudSyncService {
       const signedIn = { base, instance: connection.serverInstanceId, account: parseAccount(response?.account), tokens: parseTokens(response?.session) };
       await this.saveSession(signedIn);
       this.signedIn = signedIn;
+      this.avatarImage = undefined;
       this.failures = 0;
       await this.loadDocument(signedIn);
-      this.update({ account: signedIn.account, sessionPersistent: this.credentials.isPersistent('cloud', base), phase: 'idle', error: null, entityCount: null });
+      this.update({ account: signedIn.account, avatarUrl: null, sessionPersistent: this.credentials.isPersistent('cloud', base),
+        phase: 'idle', error: null, entityCount: null });
+      await this.refreshAvatar(signedIn, this.shutdown.signal);
       return this.snapshot();
     });
   }
@@ -213,6 +225,7 @@ export class CloudSyncService {
     this.options = next;
     this.syncAbort?.abort();
     this.cancelTimer();
+    this.publishRecentHistory();
     this.publishSubscriptions();
     this.update({ phase: 'idle', error: null });
     this.schedule(250, true);
@@ -241,7 +254,8 @@ export class CloudSyncService {
     if (!isVersion(summary?.serverCursor) || !isVersion(summary.entityCount)) throw badCloudResponse();
     for (let attempt = 0; attempt < 3; attempt++) {
       signal.throwIfAborted();
-      const { rows, cursor } = await this.remoteEntities(signedIn, scope, signal);
+      const remote = await this.remoteEntities(signedIn, scope, signal);
+      const { rows, cursor } = remote;
       this.addLegacyTombstones(rows, baseline, scope);
       const pending = new Map(this.document!.pending.filter(({ entity }) => include(entity.type)).map((entry) => [entityKey(entry.entity), entry]));
       const withheld = doc.pending.filter(({ entity }) => !include(entity.type));
@@ -263,7 +277,12 @@ export class CloudSyncService {
           || error.status === 404 && error.serverCode === 'NOT_FOUND') && attempt < 2) continue;
         throw error;
       }
-      const final = plan.length ? (await this.remoteEntities(signedIn, scope, signal)).rows : rows;
+      const snapshot = plan.length ? await this.remoteEntities(signedIn, scope, signal) : remote;
+      const final = snapshot.rows;
+      const recentTracks = scope.playlists ? snapshot.recents.map(({ track, playedAtMs }) => ({ track: libraryTrack(track), playedAtMs })) : [];
+      const recentHistory = scope.playlists ? recentTracks.map(({ track, playedAtMs }) => ({
+        playId: `cloud-recent:${track.id}:${playedAtMs}`, trackId: track.id, playedAtMs,
+      })) : doc.recentHistory;
       this.addLegacyTombstones(final, baseline, scope);
       // A legacy delete may remove a playlist added in this very snapshot and missing from the old baseline.
       for (const { entity, baseVersion } of plan) {
@@ -282,12 +301,16 @@ export class CloudSyncService {
           if (!include(type)) return true;
           return final.get(key)?.value ? !same(initial.get(key), current.get(key)) : current.has(key);
         });
-        return applyCloudCollections(this.library, initial, current, visible, baseline, (mirror) => {
-          updated = { ...doc, lastSyncedAt: new Date().toISOString(), baseline: mirror, pending: withheld, inheritedKeys: stillInherited };
+        const changes = applyCloudCollections(this.library, initial, current, visible, baseline, (mirror) => {
+          updated = { ...doc, lastSyncedAt: new Date().toISOString(), baseline: mirror, pending: withheld, inheritedKeys: stillInherited, recentHistory };
           return this.entry(updated);
         });
+        changes.tracks.push(...recentTracks.map(({ track }) => ({ track })));
+        return changes;
       });
       this.document = updated;
+      this.publishRecentHistory();
+      signal.throwIfAborted();
       this.failures = 0;
       this.update({ phase: 'synced', lastSyncedAt: updated.lastSyncedAt, pendingCount: withheld.length, entityCount: summary.entityCount });
       this.publishSubscriptions();
@@ -369,27 +392,55 @@ export class CloudSyncService {
     this.update({ subscriptions });
   }
 
+  private publishRecentHistory(): void {
+    this.library.setCloudHistory((this.options.playlists && this.document?.recentHistory) || []);
+  }
+
   private async refreshAccount(signedIn: SignedIn, signal: AbortSignal): Promise<void> {
     const account = parseAccount(await this.protectedCall(signedIn, CLOUD_ROUTES.account, { signal }));
     if (account.id !== signedIn.account.id) throw new HostError('UNKNOWN', '服务器返回了不同的账号。');
-    if (account.nickname !== signedIn.account.nickname || account.email !== signedIn.account.email) {
+    const avatarChanged = JSON.stringify(account.avatar) !== JSON.stringify(signedIn.account.avatar);
+    if (avatarChanged || account.nickname !== signedIn.account.nickname || account.email !== signedIn.account.email) {
+      await this.saveSession({ ...signedIn, account });
       signedIn.account = account;
-      await this.saveSession(signedIn);
-      this.update({ account });
+      if (avatarChanged) this.avatarImage = undefined;
+      this.update({ account, ...(avatarChanged && { avatarUrl: null }) });
+    }
+    await this.refreshAvatar(signedIn, signal);
+  }
+
+  private async refreshAvatar(signedIn: SignedIn, signal: AbortSignal): Promise<void> {
+    const avatar = signedIn.account.avatar;
+    const cached = this.avatarImage;
+    if (avatar?.kind !== 'custom' || (cached?.session === signedIn && cached.hash === avatar.hash)) return;
+    try {
+      const image = await this.protectedRequest(signedIn, signal, (token) =>
+        this.api.downloadAvatar(signedIn.base, token, avatar.hash, signal));
+      if (signal.aborted || this.signedIn !== signedIn) return;
+      const id = randomUUID();
+      this.avatarImage = { id, session: signedIn, hash: avatar.hash, image };
+      this.update({ avatarUrl: `app://noramusic/account-avatar/${id}` });
+    } catch {
+      // Photos can lag behind their metadata or be temporarily unavailable.
+      // Use the default avatar and retry on the next account or sync request.
     }
   }
 
-  private async protectedCall(signedIn: SignedIn, path: string, options: Parameters<CloudApi['call']>[2] = {}): Promise<unknown> {
+  private protectedCall(signedIn: SignedIn, path: string, options: Parameters<CloudApi['call']>[2] = {}): Promise<unknown> {
+    return this.protectedRequest(signedIn, options.signal, (token) => this.api.call(signedIn.base, path, { ...options, token }));
+  }
+
+  private async protectedRequest<T>(signedIn: SignedIn, signal: AbortSignal | undefined, request: (token: string) => Promise<T>): Promise<T> {
     // Never send persisted credentials until the server instance has been checked after startup.
-    const connection = await this.probeSaved(signedIn.base, options.signal);
+    const connection = await this.probeSaved(signedIn.base, signal);
     if (connection.serverInstanceId !== signedIn.instance) throw new HostError('UNKNOWN', '服务器实例已更换，请重新登录。');
     const access = signedIn.tokens.accessToken;
     try {
-      return await this.api.call(signedIn.base, path, { ...options, token: access });
+      return await request(access);
     } catch (error) {
       if (!(error instanceof CloudHttpError && error.status === 401)) throw error;
-      await this.refreshSession(signedIn, access, options.signal);
-      return this.api.call(signedIn.base, path, { ...options, token: signedIn.tokens.accessToken });
+      await this.refreshSession(signedIn, access, signal);
+      return request(signedIn.tokens.accessToken);
     }
   }
 
@@ -418,7 +469,9 @@ export class CloudSyncService {
   private async clearSession(): Promise<void> {
     await this.credentials.set('cloud', '', null);
     this.signedIn = undefined;
+    this.avatarImage = undefined;
     this.document = undefined;
+    this.publishRecentHistory();
     this.update({ ...EMPTY_CLOUD_STATE, connection: this.state.connection, connectionError: this.state.connectionError });
   }
 
@@ -483,6 +536,7 @@ export class CloudSyncService {
       this.libraryPartition = partition;
     }
     this.document = document;
+    this.publishRecentHistory();
     this.update({ pendingCount: document.pending.length, lastSyncedAt: document.lastSyncedAt });
     this.publishSubscriptions();
   }

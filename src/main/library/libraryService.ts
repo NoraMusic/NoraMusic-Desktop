@@ -16,6 +16,7 @@ import { parseLrc } from './lyrics';
 import { readPlaylistCover } from './playlistCover';
 
 export { NO_ARTWORK } from '../../shared/playlistArtwork';
+export const RECENT_HISTORY_LIMIT = 200;
 const FAVORITES = 'pl_fav';
 const SCAN_LIMIT = 20_000;
 
@@ -27,7 +28,7 @@ interface LocalTrack {
   lyrics?: { text: string; source: 'lrc' | 'embedded' };
 }
 interface Root { dto: LibraryRootDTO; path: string }
-interface HistoryRecord { playId: string; trackId: string; playedAtMs: number }
+export interface HistoryRecord { playId: string; trackId: string; playedAtMs: number }
 export interface RemoteTrack {
   track: TrackSummary;
   artworkSource?: TrackArtworkSource;
@@ -57,6 +58,7 @@ export class LibraryService {
   private favorites = new Set<string>();
   private playlists = new Map<string, PlaylistSummary>();
   private history = new Map<string, HistoryRecord>();
+  private cloudHistory: readonly HistoryRecord[] = [];
   private scan: LocalScanProgress | null = null;
   private scanController?: AbortController;
   private writes: Promise<unknown> = Promise.resolve();
@@ -90,7 +92,7 @@ export class LibraryService {
     const counts = new Map<string, number>();
     for (const { rootId } of this.tracks.values()) counts.set(rootId, (counts.get(rootId) ?? 0) + 1);
     const recentHistory: PlayHistoryEntry[] = [];
-    const history = [...this.history.values()].sort((a, b) => b.playedAtMs - a.playedAtMs);
+    const history = [...this.history.values(), ...this.cloudHistory].sort((a, b) => b.playedAtMs - a.playedAtMs);
     const seen = new Set<string>();
     for (const record of history) {
       const track = this.trackById(record.trackId);
@@ -98,9 +100,10 @@ export class LibraryService {
       seen.add(track.id);
       recentHistory.push({
         playId: record.playId, track, playedAtMs: record.playedAtMs,
-        playedAtLabel: new Date(record.playedAtMs).toLocaleString('zh-CN'),
+        // Mobile uses the first second of 1970 to preserve the order of undated legacy plays.
+        playedAtLabel: record.playedAtMs <= 1_000 ? '时间未知' : new Date(record.playedAtMs).toLocaleString('zh-CN'),
       });
-      if (recentHistory.length >= 50) break;
+      if (recentHistory.length >= RECENT_HISTORY_LIMIT) break;
     }
     return {
       favoriteTrackIds: [...this.favorites],
@@ -551,6 +554,12 @@ export class LibraryService {
       if (entries[1]) this.history.delete(entries[1].id);
       this.changed();
     });
+  }
+
+  setCloudHistory(history: readonly HistoryRecord[]): void {
+    if (history.length === this.cloudHistory.length && history.every(({ playId }, index) => playId === this.cloudHistory[index].playId)) return;
+    this.cloudHistory = history;
+    this.changed();
   }
 
   cloudCollections(): Pick<LibrarySnapshot, 'favoriteTrackIds' | 'playlists'> {

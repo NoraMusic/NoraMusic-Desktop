@@ -130,6 +130,7 @@ export class PreloadDesktopClient implements DesktopClient {
     getHome: (input) => this.bridge.invoke<HomePageDTO>('catalog:getHome', input),
     getDiscover: (input) => this.bridge.invoke<DiscoverSnapshot>('catalog:getDiscover', input),
     getPlaylist: (input) => this.bridge.invoke<PlaylistDetail>('catalog:getPlaylist', input),
+    resolveExternalPlaylist: (input) => this.bridge.invoke<PlaylistDetail>('catalog:resolveExternalPlaylist', input),
     getLyricsTimeline: (input) => this.bridge.invoke<LyricTimeline>('lyrics:getTimeline', input),
     refreshLyrics: (input) => this.bridge.invoke<LyricTimeline>('lyrics:refresh', input),
     setLyricOffset: (input) => this.bridge.invoke<LyricTimeline>('lyrics:setOffset', input),

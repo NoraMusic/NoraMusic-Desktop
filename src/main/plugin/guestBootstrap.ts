@@ -44,7 +44,7 @@ export const GUEST_BOOTSTRAP = String.raw`
         if (typeof key !== 'string' || !provider || typeof provider !== 'object' || providers.has(key) || providers.size >= 16)
           throw Error('Invalid provider registration');
         const methods = Object.create(null);
-        for (const method of ['search', 'home', 'discover', 'getPlaylist', 'getLyrics']) {
+        for (const method of ['search', 'home', 'discover', 'getPlaylist', 'getLyrics', 'resolvePlaylistRef']) {
           if (typeof provider[method] === 'function') methods[method] = provider[method].bind(provider);
         }
         providers.set(key, methods);

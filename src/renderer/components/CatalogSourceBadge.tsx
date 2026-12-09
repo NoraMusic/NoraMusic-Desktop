@@ -22,7 +22,7 @@ export function getCatalogSourceVisual(
   plugin?: Pick<PluginDTO, 'name' | 'short' | 'platforms' | 'icon'>
 ): CatalogSourceVisual {
   if (!plugin) {
-    return { label: '聚合', glyph: '聚', color: 'var(--accent-vivid)' };
+    return { label: '无曲库', glyph: '乐', color: 'var(--text-3)' };
   }
   const primaryPlatform = plugin.platforms?.length === 1 ? plugin.platforms[0] : undefined;
   if (primaryPlatform && PLATFORM_VISUALS[primaryPlatform]) {

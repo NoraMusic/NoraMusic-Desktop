@@ -16,7 +16,7 @@ export interface NmpProviderDeclaration {
   discoverSections?: DiscoverSection[];
 }
 
-export type CatalogMethod = 'search' | 'home' | 'discover' | 'getPlaylist' | 'getLyrics';
+export type CatalogMethod = 'search' | 'home' | 'discover' | 'getPlaylist' | 'getLyrics' | 'resolvePlaylistRef';
 
 export const LUOXUE_SOURCE_ID = 'com.noramusic.source.luoxue';
 
@@ -31,6 +31,10 @@ export interface NmpPlaybackSourceDeclaration {
 
 export type NmpSourceDeclaration = NmpPlaybackSourceDeclaration | { protocol: 'lx'; mode: 'import' };
 
+export interface NmpUiDeclaration {
+  home: string;
+}
+
 export interface NmpManifest {
   formatVersion: number;
   apiVersion: number;
@@ -38,6 +42,7 @@ export interface NmpManifest {
   publisherId: string;
   name: string;
   icon?: string;
+  ui?: NmpUiDeclaration;
   description?: string;
   version: string;
   minAppVersion: string;
@@ -76,7 +81,7 @@ const iconExtensions: Record<string, string> = {
 const dataIconPattern = /^data:image\/(svg\+xml|png|webp|jpeg);base64,[A-Za-z0-9+/=]+$/;
 const MAX_INLINE_ICON = 24 * 1024;
 const unsafeSvgPattern = /<\s*script\b|javascript:|on[a-z]+\s*=/i;
-const supportedMethods = new Set<string>(['search', 'home', 'discover', 'getPlaylist', 'getLyrics']);
+const supportedMethods = new Set<string>(['search', 'home', 'discover', 'getPlaylist', 'getLyrics', 'resolvePlaylistRef']);
 const supportedKinds = new Set<HostPluginKind>(['catalog', 'lyrics', 'tool', 'sync', 'source']);
 const supportedPermissionNames = new Set(['net.https']);
 const sourceQualities = new Set<Quality>(['flac24bit', 'flac', '320k', '128k']);
@@ -121,6 +126,7 @@ export function validateNmpManifest(input: unknown): ManifestValidationResult {
   if (input.icon !== undefined && (!rawIcon || !isSafePluginIconRef(rawIcon))) {
     errors.push({ path: 'icon', message: 'must be a safe relative image path, base64 image data URI, or HTTPS URL' });
   }
+  const ui = parseUi(input.ui, errors);
 
   const providers = parseProviders(input.providers, errors);
   const permissions = parsePermissions(input.permissions, errors);
@@ -142,6 +148,7 @@ export function validateNmpManifest(input: unknown): ManifestValidationResult {
     publisherId,
     name,
     ...(rawIcon ? { icon: rawIcon } : {}),
+    ...(ui ? { ui } : {}),
     description: string(input.description).slice(0, 1000) || undefined,
     version,
     minAppVersion,
@@ -159,6 +166,37 @@ export function validateNmpManifest(input: unknown): ManifestValidationResult {
       permissionFingerprint: fingerprintPermissions(permissions),
     },
   };
+}
+
+function parseUi(raw: unknown, errors: ManifestValidationError[]): NmpUiDeclaration | undefined {
+  if (raw === undefined) return undefined;
+  if (!isRecord(raw)) {
+    errors.push({ path: 'ui', message: 'must be an object' });
+    return undefined;
+  }
+  const home = string(raw.home);
+  if (!home || home.length > 2048) {
+    errors.push({ path: 'ui.home', message: 'must be a safe relative .html path or HTTPS URL' });
+    return undefined;
+  }
+  if (home.startsWith('https://')) {
+    try {
+      const url = new URL(home);
+      if (url.protocol !== 'https:' || url.username || url.password) {
+        errors.push({ path: 'ui.home', message: 'must be a valid HTTPS URL without credentials' });
+        return undefined;
+      }
+      return { home };
+    } catch {
+      errors.push({ path: 'ui.home', message: 'must be a valid HTTPS URL' });
+      return undefined;
+    }
+  }
+  if (!safeRelativePath.test(home) || !home.endsWith('.html')) {
+    errors.push({ path: 'ui.home', message: 'must be a safe relative .html path or HTTPS URL' });
+    return undefined;
+  }
+  return { home };
 }
 
 function parseSource(

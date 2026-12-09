@@ -20,7 +20,13 @@ export function usePagePreload(source: string, section: string): void {
   currentSection.current = section;
   const { pagePreload } = useDesktopSettings();
   const { plugins } = usePluginsSnapshot();
-  const revision = JSON.stringify(plugins.filter(({ id, state }) => state === 'ready' && (source === 'all' || source === id))
+  const readyCatalogs = plugins.filter(
+    ({ kind, installed, desiredEnabled, state }) =>
+      kind === 'catalog' && installed && desiredEnabled && state === 'ready'
+  );
+  const effectiveSource =
+    (source && readyCatalogs.some(({ id }) => id === source) ? source : readyCatalogs[0]?.id) ?? '';
+  const revision = JSON.stringify(readyCatalogs.filter(({ id }) => id === effectiveSource)
     .map(({ id, artifactSha256, homeProviders, discoverSections }) => [id, artifactSha256, homeProviders ?? [], discoverSections ?? []]));
   useEffect(() => {
     if (!pagePreload || typeof window.requestIdleCallback !== 'function') return;
@@ -61,10 +67,11 @@ export function usePagePreload(source: string, section: string): void {
       }
     };
     const idle = window.requestIdleCallback(() => {
-      const scope = source === 'all' ? { kind: 'all' } as const : { kind: 'plugin', pluginId: source } as const;
+      if (!effectiveSource) return;
+      const scope = { kind: 'plugin', pluginId: effectiveSource } as const;
       for (const next of ['ranks', 'playlists'] as const) {
         if (currentSection.current === next || !catalogs.some(([, , , supported]) => supported.includes(next))) continue;
-        warm<DiscoverSnapshot>(['discover', next, source, undefined], () => client.catalog.getDiscover({ section: next, scope }), (result) => {
+        warm<DiscoverSnapshot>(['discover', next, effectiveSource, undefined], () => client.catalog.getDiscover({ section: next, scope }), (result) => {
           result.playlists.slice(0, 8).forEach((playlist) => { artwork(playlist.artwork.url); detail(playlist.id); });
           result.ranks.slice(0, 6).forEach((rank) => { artwork(rank.artwork.url); detail(rank.playlistId); });
         });
@@ -78,5 +85,5 @@ export function usePagePreload(source: string, section: string): void {
       }
     });
     return () => { active = false; window.cancelIdleCallback(idle); warming.delete(client); };
-  }, [client, pagePreload, revision, source]);
+  }, [client, effectiveSource, pagePreload, revision]);
 }

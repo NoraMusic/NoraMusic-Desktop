@@ -6,66 +6,33 @@ import { useNavigation } from '../state/NavigationContext';
 import { useUI } from '../state/UIContext';
 import { PlaylistCard } from '../components/PlaylistCard';
 import { ChevDownIcon } from '../components/Icons';
-import { CatalogSourceLogo, getCatalogSourceVisual } from '../components/CatalogSourceBadge';
 import { PluginHomePage } from './PluginHomePage';
 
 export function DiscoverPage() {
   const { plugins } = usePluginsSnapshot();
   const nav = useNavigation();
-  const ui = useUI();
   const { discoverTab, discoverPlugin, homeRoute, setDiscoverPlugin } = nav;
   const catalogs = plugins.filter((plugin) =>
     plugin.kind === 'catalog' && plugin.installed && plugin.desiredEnabled && plugin.state === 'ready');
-  const selected = catalogs.find(({ id }) => id === (homeRoute?.pluginId ?? discoverPlugin));
-  const source = !homeRoute && selected ? selected.id : 'all';
-  const pageTitle = discoverTab === 'ranks' ? '排行榜' : discoverTab === 'playlists' ? '歌单广场' : '主页';
+  const selected = catalogs.find(({ id }) => id === (homeRoute?.pluginId ?? discoverPlugin)) ?? catalogs[0];
+  const source = selected?.id ?? '';
 
   useEffect(() => {
-    if (!homeRoute && discoverPlugin !== 'all' && !selected) setDiscoverPlugin('all');
-  }, [discoverPlugin, homeRoute, selected, setDiscoverPlugin]);
+    if (homeRoute) return;
+    const fallbackId = catalogs[0]?.id ?? '';
+    if (discoverPlugin !== source && fallbackId) {
+      setDiscoverPlugin(fallbackId);
+    } else if (!fallbackId && discoverPlugin) {
+      setDiscoverPlugin('');
+    }
+  }, [catalogs, discoverPlugin, homeRoute, setDiscoverPlugin, source]);
 
-  const openFilterMenu = (event: React.MouseEvent<HTMLButtonElement>) => {
-    event.stopPropagation();
-    const allVisual = getCatalogSourceVisual();
-    const items = [
-      {
-        value: 'all',
-        label: allVisual.label,
-        leading: <CatalogSourceLogo visual={allVisual} size={18} />,
-      },
-      ...catalogs.map((p) => {
-        const visual = getCatalogSourceVisual(p);
-        return {
-          value: p.id,
-          label: visual.label,
-          leading: <CatalogSourceLogo visual={visual} size={18} />,
-        };
-      }),
-    ];
-    ui.openSelectMenu(event.currentTarget, items, selected?.id ?? 'all', (value) => {
-      if (homeRoute) nav.go('discover');
-      setDiscoverPlugin(value);
-    });
-  };
-
-  const selectedVisual = getCatalogSourceVisual(selected);
-  const sourcePicker = catalogs.length > 0 && (
-    <button type="button" className="text-link discover-src-picker" onClick={openFilterMenu} aria-label="筛选发现页曲库来源">
-      <CatalogSourceLogo visual={selectedVisual} size={16} />
-      <span>{selectedVisual.label}</span>
-      <ChevDownIcon size={12} />
-    </button>
-  );
   if (homeRoute && catalogs.length) {
-    return <PluginHomePage catalogs={catalogs} source={source} route={homeRoute} sourcePicker={sourcePicker} />;
+    return <PluginHomePage catalogs={catalogs} source={source} route={homeRoute} />;
   }
 
   return (
-    <>
-      <div className="page-header">
-        <h1 className="h1">{catalogs.length ? pageTitle : '主页'}</h1>
-        {sourcePicker}
-      </div>
+    <div className="home-shell">
       {!catalogs.length ? (
         <div className="plug-empty">
           <strong>暂无已启用的曲库插件</strong>
@@ -82,7 +49,7 @@ export function DiscoverPage() {
       ) : (
         <LegacyDiscovery catalogs={catalogs} source={source} section={discoverTab} />
       )}
-    </>
+    </div>
   );
 }
 
@@ -210,35 +177,42 @@ function PlaylistCategoryFilter({ items, selection, onSelect }: {
   selection?: string;
   onSelect: (id: string | null) => void;
 }) {
-  const quick = items.slice(0, 8);
-  const groups = new Map<string, DiscoverPlaylistCategory[]>();
-  for (const item of items) {
-    const name = item.group || '其他分类';
-    const group = groups.get(name) ?? [];
-    group.push(item);
-    groups.set(name, group);
-  }
+  const ui = useUI();
+  const quick = items.slice(0, 7);
+  const overflow = items.slice(7);
+  const activeOverflow = overflow.find((c) => c.id === selection);
+
   return (
-    <div className="chips" role="group" aria-label="歌单分类筛选">
-      <button type="button" className={`chip ${selection ? '' : 'active'}`} aria-pressed={!selection} onClick={() => onSelect(null)}>
+    <div className="pl-genre-pills" role="group" aria-label="歌单分类筛选">
+      <button type="button" className={`pl-genre-pill ${selection ? '' : 'active'}`} aria-pressed={!selection} onClick={() => onSelect(null)}>
         全部
       </button>
       {quick.map(({ id, name }) => (
-        <button key={id} type="button" className={`chip ${selection === id ? 'active' : ''}`}
+        <button key={id} type="button" className={`pl-genre-pill ${selection === id ? 'active' : ''}`}
           aria-pressed={selection === id} onClick={() => onSelect(id)}>
           {name}
         </button>
       ))}
-      {items.length > quick.length && (
-        <select className="chip discover-filter-select" aria-label="更多歌单分类"
-          value={selection ?? ''} onChange={(e) => onSelect(e.target.value || null)}>
-          <option value="">{selection ? '全部' : '更多分类'}</option>
-          {[...groups].map(([group, categories]) => (
-            <optgroup key={group} label={group}>
-              {categories.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-            </optgroup>
-          ))}
-        </select>
+      {overflow.length > 0 && (
+        <button
+          type="button"
+          className={`pl-genre-pill ${activeOverflow ? 'active' : ''}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            ui.openSelectMenu(
+              e.currentTarget,
+              [
+                { value: '', label: '全部' },
+                ...overflow.map((c) => ({ value: c.id, label: c.name, sub: c.group })),
+              ],
+              selection ?? '',
+              (chosen) => onSelect(chosen || null)
+            );
+          }}
+        >
+          <span>{activeOverflow ? activeOverflow.name : '更多分类'}</span>
+          <ChevDownIcon size={11} />
+        </button>
       )}
     </div>
   );

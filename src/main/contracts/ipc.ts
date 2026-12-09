@@ -77,6 +77,7 @@ export const IPC_CHANNELS = [
   'catalog:getHome',
   'catalog:getDiscover',
   'catalog:getPlaylist',
+  'catalog:resolveExternalPlaylist',
   'lyrics:getTimeline',
   'lyrics:setOffset',
   'lyrics:refresh',

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { once } from 'node:events';
 import type { AddressInfo, Socket } from 'node:net';
@@ -5,12 +6,15 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { CloudApi, CLOUD_ROUTES } from '../cloud/cloudApi';
 import { CloudSyncService } from '../cloud/cloudSyncService';
 import { cloudSubscriptions, entityKey, parseSnapshot, planSync, type Baseline, type Entity, type Row } from '../cloud/cloudEntities';
+import type { RemoteArtwork } from '../catalog/remoteArtwork';
 import { LibraryService, NO_ARTWORK } from '../library/libraryService';
 import { NetworkBroker } from '../plugin/network';
 import { CredentialStore } from '../security/credentialStore';
 import { SettingsService } from '../settings/settingsService';
+import { createRendererProtocol } from '../windows/appResources';
 import { trackKeyToId, type TrackKey } from '../../shared';
 import { remoteTestCipher, remoteTestStorage } from './testStorage';
+import type { CloudAvatar } from '../../shared/cloud';
 
 const firstAccess = 'session-access-before-refresh';
 const secondAccess = 'session-access-after-refresh';
@@ -38,6 +42,8 @@ async function startBackend() {
   const ledger = new Set<string>();
   const legacy = new Map<string, object>([[legacyForm.id, legacyForm]]);
   const sockets = new Set<Socket>();
+  let avatar: CloudAvatar | null = null;
+  let photo: Buffer | undefined;
   let batchesUnavailable = false;
   const revoked = new Set<string>();
   let batchGate: { arrived: () => void; wait: Promise<void> } | undefined;
@@ -56,7 +62,7 @@ async function startBackend() {
         return envelope(response, { account: otherAccount, session: { ...expiry, accessToken: otherAccess, refreshToken: 'reader-session-refresh' } });
       }
       revoked.delete(`Bearer ${secondAccess}`);
-      return envelope(response, { account, session: { ...expiry, accessToken: firstAccess, refreshToken: firstRefresh } }, path === CLOUD_ROUTES.register ? 201 : 200);
+      return envelope(response, { account: { ...account, avatar }, session: { ...expiry, accessToken: firstAccess, refreshToken: firstRefresh } }, path === CLOUD_ROUTES.register ? 201 : 200);
     }
     if (path === CLOUD_ROUTES.refresh) return envelope(response, { accountId: account.id, session: {
       ...expiry, accessToken: secondAccess, refreshToken: 'session-renewal-after-refresh',
@@ -64,7 +70,11 @@ async function startBackend() {
     if (!token || ![`Bearer ${secondAccess}`, `Bearer ${otherAccess}`].includes(token) || revoked.has(token)) return envelope(response, 'AUTH_EXPIRED', 401);
     const isOther = token === `Bearer ${otherAccess}`;
     const entities = isOther ? otherRows : rows;
-    if (path === CLOUD_ROUTES.account) return envelope(response, isOther ? otherAccount : account);
+    if (path === CLOUD_ROUTES.account) return envelope(response, isOther ? otherAccount : { ...account, avatar });
+    if (path === CLOUD_ROUTES.avatar && !isOther && photo) {
+      response.writeHead(200, { 'content-type': 'image/png' }).end(photo);
+      return;
+    }
     if (path === CLOUD_ROUTES.logout) { revoked.add(token); response.writeHead(204).end(); return; }
     const cursor = () => Math.max(0, ...[...entities.values()].map((row) => row.version));
     if (path === CLOUD_ROUTES.summary) return envelope(response, { serverCursor: cursor(), entityCount: entities.size, habitEventCount: 0 });
@@ -109,6 +119,7 @@ async function startBackend() {
   cleanup.push(() => new Promise<void>((done) => { for (const socket of sockets) socket.destroy(); http.close(() => done()); }));
   return {
     base: `http://127.0.0.1:${(http.address() as AddressInfo).port}`, calls, rows, otherRows,
+    setAvatar(value: CloudAvatar, image?: Buffer) { avatar = value; photo = image; },
     failBatches(value: boolean) { batchesUnavailable = value; },
     holdNextBatch() {
       let notify!: () => void;
@@ -141,6 +152,11 @@ const song = { id: trackKeyToId(music), key: music, title: '北方', artists: ['
   artwork: NO_ARTWORK, localDisplayPath: '/private/music/source.mp3' };
 const auth = { email: account.email, password: 'nonproduction-password' };
 
+function mobileRecent(key: string, playedAt: string): ServerRow {
+  return { entityType: 'recent', entityId: key, version: 1,
+    payload: { track: { schemaVersion: 1, key, title: `手机曲目 ${key}`, artistNames: ['歌手'] }, playedAt } };
+}
+
 describe('NoraMusic cloud adapter', () => {
   it('checks both service routes and uses invite registration, 401 rotation, account, and server logout', async () => {
     const backend = await startBackend();
@@ -160,6 +176,36 @@ describe('NoraMusic cloud adapter', () => {
     expect((await service.signOut()).account).toBeNull();
     expect(backend.calls).toContainEqual(expect.objectContaining({ path: CLOUD_ROUTES.logout, method: 'POST' }));
     expect(rows.has('desktop-credentials:cloud')).toBe(false);
+  });
+
+  it('refreshes an avatar-only change, reads the authenticated crop, and drops it when the account changes', async () => {
+    const backend = await startBackend();
+    const { service } = await host();
+    const preset = { kind: 'preset', presetId: 'headphones_sky' } as const;
+    backend.setAvatar(preset);
+    await service.saveServer({ url: backend.base });
+    expect((await service.signIn(auth)).account?.avatar).toEqual(preset);
+
+    const photo = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP1sAAAAASUVORK5CYII=', 'base64');
+    const custom = { kind: 'custom', hash: createHash('sha256').update(photo).digest('hex') } as const;
+    backend.setAvatar(custom, Buffer.from('an earlier image'));
+    expect(await service.syncNow()).toMatchObject({ phase: 'synced', account: { avatar: custom }, avatarUrl: null });
+
+    backend.setAvatar(custom, photo);
+    const { avatarUrl } = await service.account();
+    expect(avatarUrl).toMatch(/^app:\/\/noramusic\/account-avatar\//);
+    const protocol = createRendererProtocol('/unused', '/unused', {} as RemoteArtwork, undefined, undefined,
+      (id) => service.readAccountAvatar(id));
+    const response = await protocol(new Request(avatarUrl!));
+    expect(response.headers.get('content-type')).toBe('image/png');
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(photo);
+    expect(backend.calls).toContainEqual(expect.objectContaining({ path: CLOUD_ROUTES.avatar, token: `Bearer ${secondAccess}` }));
+
+    const avatarRequests = backend.calls.filter(({ path }) => path === CLOUD_ROUTES.avatar).length;
+    expect((await service.syncNow()).avatarUrl).toBe(avatarUrl);
+    expect(backend.calls.filter(({ path }) => path === CLOUD_ROUTES.avatar)).toHaveLength(avatarRequests);
+    expect((await service.signIn({ ...auth, email: otherAccount.email })).avatarUrl).toBeNull();
+    expect((await protocol(new Request(avatarUrl!))).status).toBe(404);
   });
 
   it('retries with the same operation IDs after a restart, applies tombstones, and updates/deletes legacy playlists', async () => {
@@ -218,6 +264,85 @@ describe('NoraMusic cloud adapter', () => {
     await service.syncNow();
     expect(backend.rows.get(`library-playlist/${playlist.id}`)).toMatchObject({ payload: { title: '休息一下' } });
     expect([...backend.rows.keys()]).toHaveLength(1);
+  });
+
+  it('merges mobile recents with desktop plays by their original time and removes cloud tombstones', async () => {
+    const backend = await startBackend();
+    const { service, library } = await host();
+    await library.rememberRemote([{ track: song }]);
+    await library.played('desktop-play', song);
+    const [desktopPlay] = library.snapshot().recentHistory;
+    const older = '2025-03-01T03:04:05.123456Z';
+    backend.rows.set('recent/kw:phone', mobileRecent('kw:phone', older));
+    backend.rows.set('recent/kw:12345', mobileRecent('kw:12345', older));
+    backend.rows.set('recent/kw:legacy', mobileRecent('kw:legacy', '1970-01-01T00:00:01.000Z'));
+    backend.rows.set('recent/kw:invalid', mobileRecent('kw:invalid', 'unknown'));
+    await service.saveServer({ url: backend.base });
+    await service.signIn(auth);
+    await service.syncNow();
+
+    const history = () => library.snapshot().recentHistory;
+    expect(history()).toEqual([
+      desktopPlay,
+      expect.objectContaining({ playedAtMs: Date.parse(older), track: expect.objectContaining({ title: '手机曲目 kw:phone' }) }),
+      expect.objectContaining({ playedAtLabel: '时间未知', track: expect.objectContaining({ title: '手机曲目 kw:legacy' }) }),
+    ]);
+    expect(library.track({ kind: 'remote', platform: 'kw', trackId: 'phone' })?.title).toBe('手机曲目 kw:phone');
+    const first = history();
+    await service.syncNow();
+    expect(history()).toEqual(first);
+    expect(backend.calls.filter(({ path }) => path === CLOUD_ROUTES.batch).flatMap(({ payload }) =>
+      (payload as { operations: SentOperation[] }).operations.map(({ entityType }) => entityType))).not.toContain('recent');
+
+    backend.rows.set('recent/kw:phone', { entityType: 'recent', entityId: 'kw:phone', version: 2 });
+    backend.rows.set('recent/kw:12345', { entityType: 'recent', entityId: 'kw:12345', version: 2 });
+    await service.syncNow();
+    expect(history()).toEqual([desktopPlay, first[2]]);
+  });
+
+  it('keeps the newest 200 synced songs, restores them offline, and hides them outside their account', async () => {
+    const backend = await startBackend();
+    const { service, library, settings, storage, cipher } = await host();
+    for (let index = 0; index < 201; index++) {
+      const key = `kw:phone-${index}`;
+      backend.rows.set(`recent/${key}`, mobileRecent(key, new Date(Date.UTC(2025, 2, 1, 0, index)).toISOString()));
+    }
+    backend.otherRows.set('recent/kw:other', mobileRecent('kw:other', '2025-03-02T00:00:00Z'));
+    await service.saveServer({ url: backend.base });
+    await service.signIn(auth);
+    await service.syncNow();
+
+    const history = library.snapshot().recentHistory;
+    expect(history).toHaveLength(200);
+    expect(history[0].track.title).toBe('手机曲目 kw:phone-200');
+    expect(history.at(-1)?.track.title).toBe('手机曲目 kw:phone-1');
+    await service.close();
+
+    const credentials = new CredentialStore(storage, cipher);
+    const restoredLibrary = new LibraryService(storage, '/unused', () => {});
+    await Promise.all([credentials.restore(), restoredLibrary.restore()]);
+    const restored = new CloudSyncService(new CloudApi(new NetworkBroker()), settings, credentials, storage, restoredLibrary, () => [], () => {});
+    cleanup.push(() => restored.close());
+    const beforeRestore = backend.calls.length;
+    await restored.restore();
+    expect(backend.calls).toHaveLength(beforeRestore);
+    expect(restoredLibrary.snapshot().recentHistory).toEqual(history);
+
+    await settings.patch({ cloudSyncPlaylists: false });
+    restored.settingsChanged();
+    expect(restoredLibrary.snapshot().recentHistory).toEqual([]);
+    await restored.syncNow();
+    expect(restoredLibrary.snapshot().recentHistory).toEqual([]);
+    await settings.patch({ cloudSyncPlaylists: true });
+    restored.settingsChanged();
+    expect(restoredLibrary.snapshot().recentHistory).toEqual(history);
+
+    await restored.signIn({ ...auth, email: otherAccount.email });
+    expect(restoredLibrary.snapshot().recentHistory).toEqual([]);
+    await restored.syncNow();
+    expect(restoredLibrary.snapshot().recentHistory.map(({ track }) => track.title)).toEqual(['手机曲目 kw:other']);
+    await restored.signOut();
+    expect(restoredLibrary.snapshot().recentHistory).toEqual([]);
   });
 
   it('syncs a mobile Qishui import beside a self-created playlist and preserves its source on edit', async () => {

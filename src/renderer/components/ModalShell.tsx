@@ -10,6 +10,7 @@ import { useUI } from '../state/UIContext';
 import { AiAssistant } from './AiAssistant';
 import { CloudAccountDialog } from './CloudAccountDialog';
 import { CloseIcon } from './Icons';
+import { ExternalPlaylistImportPanel } from './ExternalPlaylistImportPanel';
 import { BatchDownloadDialog, BatchPlaylistDialog, ConfirmLibraryDialog, PlaylistEditDialog, TrackInfoDialog } from './LibraryDialogs';
 
 export const ModalShell: React.FC = () => {
@@ -112,7 +113,7 @@ export const ModalShell: React.FC = () => {
           <>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <h3 style={{ margin: 0, fontSize: 16 }}>
-                {playlistTab === 'create' ? '新建自建歌单' : '导入歌单文件'}
+                {playlistTab === 'create' ? '新建自建歌单' : '导入外部歌单'}
               </h3>
               <button type="button" className="ic-btn" disabled={playlistImportBusy || playlistCreateBusy} onClick={ui.closeModal} aria-label="关闭弹窗">
                 <CloseIcon size={14} />
@@ -166,19 +167,11 @@ export const ModalShell: React.FC = () => {
                 </div>
               </>
             ) : (
-              <>
-                <p style={{ margin: '0 0 12px', fontSize: 12.5, color: 'var(--text-3)' }}>
-                  选择 NoraMusic JSON、M3U 或 M3U8 文件。已在曲库中匹配的曲目会加入新歌单。
-                </p>
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
-                  <button type="button" className="btn" disabled={playlistImportBusy} onClick={ui.closeModal}>
-                    取消
-                  </button>
-                  <button type="button" className="btn primary" disabled={playlistImportBusy} onClick={() => void submitImport()}>
-                    {playlistImportBusy ? '导入中…' : '选择歌单文件'}
-                  </button>
-                </div>
-              </>
+              <ExternalPlaylistImportPanel
+                onBusyChange={setPlaylistImportBusy}
+                onImportLocalFile={submitImport}
+                localFileBusy={playlistImportBusy}
+              />
             )}
           </>
         );

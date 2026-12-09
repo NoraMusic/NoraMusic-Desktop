@@ -4,6 +4,7 @@ import { artworkTrackId } from '../catalog/trackArtwork';
 import { backgroundType, BACKGROUND_PREFIX } from '../settings/backgroundService';
 import { openLocal } from '../playback/mediaBroker';
 import type { ArtworkImage, RemoteArtwork } from '../catalog/remoteArtwork';
+import type { CloudAvatarImage } from '../cloud/cloudApi';
 
 export const APP_ORIGIN = 'app://noramusic';
 export const AUDIO_ORIGIN = 'app://audio';
@@ -16,6 +17,7 @@ const UI_POLICY = [
   "img-src 'self' data:",
   "font-src 'self'",
   "media-src 'self'",
+  "frame-src https: data:",
   "connect-src 'none'",
   "base-uri 'none'",
   "form-action 'none'",
@@ -52,6 +54,7 @@ export function createRendererProtocol(
   renderer: string, artwork: string, remoteArtwork: RemoteArtwork,
   background?: { directory: string; current: () => string },
   readTrackArtwork?: (id: string) => Promise<ArtworkImage | undefined>,
+  readAccountAvatar?: (id: string) => CloudAvatarImage | undefined,
 ) {
   return async (request: Request): Promise<Response> => {
     if (!['GET', 'HEAD'].includes(request.method)) return new Response(null, { status: 405 });
@@ -59,6 +62,14 @@ export function createRendererProtocol(
     if (url.protocol !== 'app:' || url.host !== 'noramusic' || url.username || url.password) return missing();
     const path = url.pathname === '/' ? '/index.html' : url.pathname;
     if (path === '/placeholder.svg') return respond(request, PLACEHOLDER, MIME['.svg'], UI_POLICY);
+    const avatar = /^\/account-avatar\/([a-f0-9-]{36})$/.exec(path);
+    if (avatar) {
+      const image = readAccountAvatar?.(avatar[1]);
+      if (!image) return missing();
+      const response = respond(request, new Uint8Array(image.bytes), image.mime, UI_POLICY);
+      response.headers.set('Cross-Origin-Resource-Policy', 'same-origin');
+      return response;
+    }
     if (path.startsWith(BACKGROUND_PREFIX)) {
       const mime = backgroundType(path);
       if (!mime || !background || path !== background.current()) return missing();

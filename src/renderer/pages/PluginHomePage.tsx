@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { HomeActionDTO, HomePageDTO, HomeRoute, PluginDTO } from '../../shared';
 import { useDesktopClient } from '../client';
 import { HomeContent } from '../components/HomeContent';
+import { PluginCustomView } from '../components/PluginCustomView';
 import { useNavigation } from '../state/NavigationContext';
 import { useUI } from '../state/UIContext';
 
@@ -20,14 +21,17 @@ export function PluginHomePage({ catalogs, source, route, sourcePicker }: {
         <div className="plug-empty">该页面的曲库已停用或不可用</div>
       </>;
     }
-    return <ProviderHome key={pageKey(plugin, route)} route={route} pageHeader={{ fallback: plugin.short, sourcePicker }} />;
+    return <ProviderHome key={pageKey(plugin, route)} route={route} pluginName={plugin.name} pageHeader={{ fallback: plugin.short, sourcePicker }} />;
   }
-  const feeds = catalogs.filter(({ id }) => source === 'all' || source === id).flatMap((plugin) =>
-    (plugin.homeProviders ?? []).map((providerKey) => {
+  const feeds = catalogs.filter(({ id }) => source === 'all' || source === id).flatMap((plugin) => {
+    if (plugin.customUi) {
+      return [<PluginCustomView key={`ui:${plugin.id}:${plugin.artifactSha256}`} plugin={plugin} />];
+    }
+    return (plugin.homeProviders ?? []).map((providerKey) => {
       const route = { pluginId: plugin.id, providerKey, pageId: 'home' };
-      return <ProviderHome key={pageKey(plugin, route)} route={route} providerName={source === 'all' ? plugin.name : undefined} />;
-    })
-  );
+      return <ProviderHome key={pageKey(plugin, route)} route={route} pluginName={plugin.name} providerName={source === 'all' ? plugin.name : undefined} />;
+    });
+  });
   return feeds.length ? feeds : <div className="plug-empty">当前曲库未提供主页</div>;
 }
 
@@ -38,8 +42,9 @@ function pageKey(plugin: PluginDTO, route: HomeRoute): string {
 
 type LoadedPage = { page: HomePageDTO; cursor: string | null };
 
-function ProviderHome({ route, providerName, feedLabel, pageHeader }: {
+function ProviderHome({ route, pluginName, providerName, feedLabel, pageHeader }: {
   route: HomeRoute;
+  pluginName?: string;
   providerName?: string;
   feedLabel?: string;
   pageHeader?: { fallback: string; sourcePicker?: ReactNode };
@@ -94,6 +99,9 @@ function ProviderHome({ route, providerName, feedLabel, pageHeader }: {
   const next = pages.at(-1)?.page.nextCursor;
   const canLoadMore = next != null && !pages.some(({ cursor }) => cursor === next);
   const title = pages[0]?.page.title ?? providerName;
+  const hasNavTabs = pages.some(({ page }) =>
+    page.nodes.some((n) => n.type === 'choices' && n.id === 'home-tabs')
+  );
   const run = async (action: HomeActionDTO) => {
     if (action.type === 'openPage') {
       openHomePage({ pluginId, providerKey, pageId: action.pageId, selection: action.selection });
@@ -114,22 +122,27 @@ function ProviderHome({ route, providerName, feedLabel, pageHeader }: {
 
   return (
     <>
-      {pageHeader && <div className="page-header">
+      {pageHeader && !hasNavTabs && <div className="page-header">
         <h1 className="h1">{title ?? pageHeader.fallback}</h1>
         {pageHeader.sourcePicker}
       </div>}
       <section ref={container} className={embedded ? 'home-feed' : 'home-provider'} aria-label={title ?? providerName ?? feedLabel}>
-        {!pageHeader && (providerName || title) && <div className="home-provider-heading">
+        {!pageHeader && !hasNavTabs && (providerName || title) && <div className="home-provider-heading">
           {providerName && title !== providerName && <span className="home-tone-muted">{providerName}</span>}
           {title && <h2 className="h2">{title}</h2>}
         </div>}
         {pages.map(({ page, cursor }) => (
-          <HomeContent key={JSON.stringify(cursor)} nodes={page.nodes} run={(action) => void run(action)}
+          <HomeContent
+            key={JSON.stringify(cursor)}
+            nodes={page.nodes}
+            sourceLabel={!embedded ? pluginName : undefined}
+            run={(action) => void run(action)}
             renderFeed={embedded ? undefined : (feed) => feed.pageId === pageId && feed.selection === selection ? null : (
               <ProviderHome key={JSON.stringify([feed.pageId, feed.selection])}
                 route={{ pluginId, providerKey, pageId: feed.pageId, selection: feed.selection }}
                 feedLabel={feed.label ?? '栏目'} />
-            )} />
+            )}
+          />
         ))}
         {failure ? (
           <div className="plug-empty" role="alert">

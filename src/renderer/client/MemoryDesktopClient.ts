@@ -1443,6 +1443,13 @@ export class MemoryDesktopClient implements DesktopClient {
       });
     },
     getPlaylist: async ({ playlistId }) => this.library.getPlaylistDetail({ playlistId }),
+    resolveExternalPlaylist: async ({ input }) => {
+      const trimmed = input.trim();
+      if (!trimmed) return { ok: false, error: { code: 'UNKNOWN', message: '请输入歌单链接或 ID', retryable: false } };
+      const first = this.playlists.find((p) => !p.systemFavorites) ?? this.playlists[0];
+      if (!first) return { ok: false, error: { code: 'UNKNOWN', message: '暂无可预览歌单', retryable: false } };
+      return this.library.getPlaylistDetail({ playlistId: first.id });
+    },
     getLyricsTimeline: async ({ playId }) => {
       const track = this.playerSnapshot.track;
       return ok(this.buildLyricTimeline(playId, track));

@@ -1,57 +1,173 @@
-import React, { useEffect, useMemo } from 'react';
-import type { DiscoverSection } from '../../shared';
-import { useCapabilities, useDesktopClient, useDesktopSettings, usePluginsSnapshot } from '../client';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  useCapabilities,
+  useDesktopClient,
+  useDesktopSettings,
+  useLibrarySnapshot,
+  usePluginsSnapshot,
+} from '../client';
 import { useNavigation } from '../state/NavigationContext';
 import { useCloud } from '../client/useCloud';
 import { useUI } from '../state/UIContext';
-import { ChevLeftIcon, ChevRightIcon } from './Icons';
-
-const DISCOVER_TABS: Array<{ id: DiscoverSection; label: string }> = [
-  { id: 'recommend', label: '主页' },
-  { id: 'ranks', label: '排行榜' },
-  { id: 'playlists', label: '歌单' },
-];
+import { AccountAvatar } from './AccountAvatar';
+import { ChevDownIcon, ChevLeftIcon, ChevRightIcon, CloseIcon } from './Icons';
+import { CatalogSourceLogo, getCatalogSourceVisual } from './CatalogSourceBadge';
 
 export const Topbar: React.FC = () => {
   const client = useDesktopClient();
   const settings = useDesktopSettings();
+  const library = useLibrarySnapshot();
   const pluginsSnap = usePluginsSnapshot();
   const nav = useNavigation();
   const cloud = useCloud();
   const canSignIn = useCapabilities().cloudSync;
-  const accountName = cloud.account?.nickname || cloud.account?.email;
+  const account = cloud.account;
+  const accountName = account?.nickname || account?.email;
   const ui = useUI();
 
-  const visibleDiscoverTabs = useMemo(() => {
-    const activeCatalogs = pluginsSnap.plugins.filter(
-      (p) => p.kind === 'catalog' && p.installed && p.desiredEnabled && p.state === 'ready'
-    );
-    const scopedCatalogs =
-      nav.discoverPlugin === 'all'
-        ? activeCatalogs
-        : activeCatalogs.filter((p) => p.id === nav.discoverPlugin);
-    if (scopedCatalogs.length === 0) return [];
-    // Only older discovery providers expose these built-in tabs.
-    const supported = new Set(scopedCatalogs.flatMap((p) => p.discoverSections ?? []));
-    supported.add('recommend');
-    if (supported.size === 1) return [];
-    return DISCOVER_TABS.filter((t) => supported.has(t.id));
-  }, [pluginsSnap.plugins, nav.discoverPlugin]);
+  const [composing, setComposing] = useState(false);
+  const [localInput, setLocalInput] = useState(nav.searchQuery);
+  const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchCapsuleRef = useRef<HTMLDivElement | null>(null);
+  const accountWrapRef = useRef<HTMLDivElement | null>(null);
+
+  const cancelSearchDebounce = () => {
+    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+    searchDebounceRef.current = null;
+  };
 
   useEffect(() => {
-    if (
-      nav.view === 'discover' &&
-      nav.discoverTab !== 'recommend' &&
-      !visibleDiscoverTabs.some((t) => t.id === nav.discoverTab)
-    ) {
-      nav.setDiscoverTab('recommend');
-    }
-  }, [nav, visibleDiscoverTabs]);
+    setLocalInput(nav.searchQuery);
+    return cancelSearchDebounce;
+  }, [nav.searchQuery, nav.searchSource, nav.view]);
 
-  const activeDiscoverIdx = Math.max(
-    0,
-    visibleDiscoverTabs.findIndex((t) => t.id === nav.discoverTab)
+  useEffect(() => {
+    if (!sourceMenuOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (!searchCapsuleRef.current?.contains(event.target as Node)) {
+        setSourceMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setSourceMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [sourceMenuOpen]);
+
+  useEffect(() => {
+    const onShortcut = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        ui.searchInputRef.current?.focus();
+        ui.searchInputRef.current?.select();
+      }
+    };
+    window.addEventListener('keydown', onShortcut);
+    return () => window.removeEventListener('keydown', onShortcut);
+  }, [ui.searchInputRef]);
+
+  useEffect(() => {
+    if (!accountOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (!accountWrapRef.current?.contains(event.target as Node)) {
+        setAccountOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setAccountOpen(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [accountOpen]);
+
+  const activeCatalogPlugins = pluginsSnap.plugins.filter(
+    (p) => p.kind === 'catalog' && p.installed && p.desiredEnabled && p.state === 'ready'
   );
+  const requestedSourceId = nav.view === 'discover' ? nav.discoverPlugin : nav.searchSource;
+  const selectedPlugin =
+    activeCatalogPlugins.find((p) => p.id === requestedSourceId) ?? activeCatalogPlugins[0];
+  const effectiveSourceId = selectedPlugin?.id ?? '';
+  const sourceVisual = getCatalogSourceVisual(selectedPlugin);
+
+  const submitSearch = (query: string, source?: string) => {
+    cancelSearchDebounce();
+    nav.openSearch(query, source ?? effectiveSourceId);
+  };
+
+  const handleInputChange = (val: string) => {
+    setLocalInput(val);
+    if (composing) return;
+    cancelSearchDebounce();
+    searchDebounceRef.current = setTimeout(() => submitSearch(val), 120);
+  };
+
+  const handleCompositionEnd = (val: string) => {
+    setComposing(false);
+    setLocalInput(val);
+    submitSearch(val);
+  };
+
+  const handleClearSearch = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    cancelSearchDebounce();
+    setLocalInput('');
+    nav.setSearchQuery('');
+    ui.searchInputRef.current?.focus();
+  };
+
+  const handleSourceMenu = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (!activeCatalogPlugins.length) {
+      ui.showToast('暂无已启用的曲库插件，请先前往插件中心安装或启用');
+      nav.openSettingsTab('plugins', 'installed');
+      return;
+    }
+    setSourceMenuOpen((open) => !open);
+  };
+
+  const handleSelectSource = (chosen: string) => {
+    setSourceMenuOpen(false);
+    nav.setSearchSource(chosen);
+    nav.setDiscoverPlugin(chosen);
+    if (nav.view === 'discover' && nav.homeRoute) {
+      nav.go('discover');
+    } else if (nav.view === 'search' || localInput.trim()) {
+      submitSearch(localInput, chosen);
+    } else {
+      const chosenPlugin = activeCatalogPlugins.find((p) => p.id === chosen);
+      ui.showToast(`当前曲库已切换为：${getCatalogSourceVisual(chosenPlugin).label}`);
+    }
+  };
+
+  const handleSyncNow = async () => {
+    if (syncing) return;
+    setSyncing(true);
+    try {
+      const res = await client.cloud.sync();
+      ui.showToast(res.ok ? '云端数据同步完成' : res.error.message);
+    } finally {
+      setSyncing(false);
+      setAccountOpen(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    setAccountOpen(false);
+    const res = await client.cloud.signOut();
+    ui.showToast(res.ok ? '已退出当前账号' : res.error.message);
+  };
 
   const handleClose = async () => {
     const res = await client.app.closeWindow();
@@ -64,10 +180,16 @@ export const Topbar: React.FC = () => {
     }
   };
 
+  const syncStatusText = syncing || cloud.phase === 'syncing'
+    ? '正在同步云端数据…'
+    : cloud.error
+      ? '同步异常，点击重试'
+      : '歌单已云端同步';
+
   return (
-    <header className="topbar">
-      <div className="tb-cluster">
-        <div className="glass-pill lg-surface">
+    <header className="topbar tb-grid">
+      <div className="tb-cluster tb-left">
+        <div className="glass-pill lg-surface tb-nav-pill">
           <button
             id="btn-back"
             type="button"
@@ -93,89 +215,258 @@ export const Topbar: React.FC = () => {
         </div>
       </div>
 
-      <div className="tb-cluster" id="topbar-context">
-        {nav.view === 'discover' && visibleDiscoverTabs.length > 0 && (
-          <div
-            className="top-seg lg-surface"
-            role="tablist"
-            aria-label="探索分类"
-            style={
-              {
-                '--tab-count': visibleDiscoverTabs.length,
-                '--tab-idx': activeDiscoverIdx,
-              } as React.CSSProperties
-            }
+      <div className="tb-cluster tb-center" id="topbar-context">
+        <div
+          ref={searchCapsuleRef}
+          className={`tb-search-capsule ${localInput ? 'has-val' : ''} ${sourceMenuOpen ? 'menu-open' : ''}`}
+        >
+          <button
+            id="search-src-btn"
+            type="button"
+            className={`tb-src-btn ${sourceMenuOpen ? 'open' : ''}`}
+            onClick={handleSourceMenu}
+            title="切换插件曲库源"
+            aria-label="筛选搜索曲库源"
+            aria-haspopup="listbox"
+            aria-expanded={sourceMenuOpen}
           >
-            <span className="top-seg-droplet" aria-hidden="true" />
-            {visibleDiscoverTabs.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                role="tab"
-                aria-selected={nav.discoverTab === t.id}
-                className={`top-seg-btn ${nav.discoverTab === t.id ? 'active' : ''}`}
-                onClick={() => nav.setDiscoverTab(t.id)}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-        )}
+            <CatalogSourceLogo visual={sourceVisual} size={18} />
+            <span className="tb-src-label">{sourceVisual.label}</span>
+            <span className={`tb-src-chev ${sourceMenuOpen ? 'open' : ''}`} aria-hidden="true">
+              <ChevDownIcon size={10} />
+            </span>
+          </button>
+
+          <span className="tb-src-divider" aria-hidden="true" />
+
+          <svg
+            className="tb-search-ic"
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.9"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="11" cy="11" r="7" />
+            <path d="M20 20l-3.5-3.5" />
+          </svg>
+
+          <input
+            ref={ui.searchInputRef}
+            id="q-input"
+            className="tb-search-input"
+            type="text"
+            placeholder={
+              selectedPlugin
+                ? `在「${sourceVisual.label}」中搜索歌曲、歌单、歌手...`
+                : '请先安装并启用曲库插件...'
+            }
+            aria-label="搜索歌曲、歌手或歌单"
+            value={localInput}
+            onCompositionStart={() => { cancelSearchDebounce(); setComposing(true); }}
+            onCompositionEnd={(e) => handleCompositionEnd(e.currentTarget.value)}
+            onChange={(e) => handleInputChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !composing) {
+                submitSearch(localInput);
+              } else if (e.key === 'Escape') {
+                cancelSearchDebounce();
+                setLocalInput('');
+                nav.setSearchQuery('');
+                e.currentTarget.blur();
+              }
+            }}
+          />
+
+          {localInput ? (
+            <button
+              id="q-clear-btn"
+              className="tb-search-clear"
+              type="button"
+              onClick={handleClearSearch}
+              title="清空搜索"
+              aria-label="清空搜索"
+            >
+              <CloseIcon size={11} />
+            </button>
+          ) : (
+            <kbd className="tb-search-kbd" aria-hidden="true">⌘K</kbd>
+          )}
+
+          {sourceMenuOpen && activeCatalogPlugins.length > 0 && (
+            <div className="tb-src-menu" role="listbox" aria-label="切换曲库源">
+              {activeCatalogPlugins.map((plugin) => {
+                const visual = getCatalogSourceVisual(plugin);
+                const isSelected = plugin.id === effectiveSourceId;
+                return (
+                  <button
+                    key={plugin.id}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    className={`tb-src-opt ${isSelected ? 'selected' : ''}`}
+                    onClick={() => handleSelectSource(plugin.id)}
+                  >
+                    <span className="tb-src-opt-l">
+                      <CatalogSourceLogo visual={visual} size={18} />
+                      <span className="tb-src-opt-label ellipsis">{visual.label}</span>
+                    </span>
+                    {isSelected && (
+                      <svg
+                        className="tb-src-opt-check"
+                        width="13"
+                        height="13"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.4"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <polyline points="20 6 9 17 4 12" />
+                      </svg>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
 
-      <div className="tb-cluster">
-        <div className="glass-pill lg-surface">
-          <button
-            type="button"
-            className="ic-btn"
-            onClick={() => void client.app.toggleMiniMode()}
-            title="切换迷你播放器"
-            aria-label="切换迷你播放器"
-          >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
-              strokeLinecap="round"
-              strokeLinejoin="round"
+      <div className="tb-cluster tb-right">
+        {canSignIn && (
+          <div ref={accountWrapRef} className="tb-user-wrap">
+            <button
+              id="tb-login-btn"
+              type="button"
+              className={`tb-avatar-btn ${accountName ? 'logged' : ''}`}
+              onClick={() => {
+                if (accountName) setAccountOpen((open) => !open);
+                else ui.openModal({ kind: 'login' });
+              }}
+              title={accountName ? accountName : '登录账号与云同步'}
+              aria-label={accountName ? `${accountName} · 账号菜单` : '登录账号与云同步'}
+              aria-expanded={accountName ? accountOpen : undefined}
+              aria-haspopup={accountName ? 'menu' : undefined}
             >
-              <rect x="3" y="4" width="18" height="16" rx="2.5" />
-              <rect x="12" y="12" width="7" height="5" rx="1" fill="currentColor" />
-            </svg>
-          </button>
-          {canSignIn && <button
-            id="tb-login-btn"
-            type="button"
-            className={`tb-login-btn ${accountName ? 'logged' : ''}`}
-            onClick={() => ui.openModal({ kind: 'login' })}
-            title="登录账号与云同步"
-            aria-label="本地资料库与云同步状态"
-          >
-            {accountName ? (
-              <span className="avatar-dot">{accountName.slice(0, 1).toUpperCase()}</span>
-            ) : (
-              <span style={{ display: 'inline-flex', alignItems: 'center' }}>
-                <svg
-                  width="13"
-                  height="13"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <circle cx="12" cy="8" r="4" />
-                  <path d="M4 20c1.6-3.6 4.4-5 8-5s6.4 1.4 8 5" />
-                </svg>
-              </span>
+              {account && accountName ? (
+                <>
+                  <AccountAvatar account={account} avatarUrl={cloud.avatarUrl} />
+                  <span
+                    className={`tb-avatar-status ${cloud.error ? 'error' : 'online'}`}
+                    aria-hidden="true"
+                  />
+                </>
+              ) : (
+                <span className="tb-avatar-guest">
+                  <svg
+                    width="15"
+                    height="15"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.9"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <circle cx="12" cy="8" r="4" />
+                    <path d="M4 20c1.6-3.6 4.4-5 8-5s6.4 1.4 8 5" />
+                  </svg>
+                </span>
+              )}
+            </button>
+
+            {account && accountName && accountOpen && (
+              <div className="tb-user-popover" role="menu" aria-label="账号操作">
+                <div className="tb-user-pop-head">
+                  <AccountAvatar account={account} avatarUrl={cloud.avatarUrl} large />
+                  <div className="tb-user-pop-info">
+                    <div className="ellipsis tb-user-pop-name">{accountName}</div>
+                    <div className={`tb-user-pop-sync ${cloud.error ? 'error' : ''}`}>
+                      <span className="tb-sync-dot" aria-hidden="true" />
+                      <span>{syncStatusText}</span>
+                    </div>
+                  </div>
+                </div>
+                <div className="tb-user-pop-list">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="tb-user-pop-item"
+                    onClick={() => {
+                      setAccountOpen(false);
+                      nav.openPlaylist('pl_fav');
+                    }}
+                  >
+                    <span className="tb-user-pop-item-l">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <circle cx="12" cy="8" r="4" />
+                        <path d="M4 20c1.6-3.6 4.4-5 8-5s6.4 1.4 8 5" />
+                      </svg>
+                      <span>个人主页</span>
+                    </span>
+                    <span className="tb-user-pop-badge mono">{library.favoriteTrackIds.length} 喜爱</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="tb-user-pop-item"
+                    disabled={syncing}
+                    onClick={() => void handleSyncNow()}
+                  >
+                    <span className="tb-user-pop-item-l">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                        <polyline points="21 3 21 9 15 9" />
+                      </svg>
+                      <span>{syncing ? '同步中…' : '立即同步数据'}</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="tb-user-pop-item"
+                    onClick={() => {
+                      setAccountOpen(false);
+                      ui.openModal({ kind: 'login' });
+                    }}
+                  >
+                    <span className="tb-user-pop-item-l">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M12 20h9" />
+                        <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
+                      </svg>
+                      <span>云同步与账号设置</span>
+                    </span>
+                  </button>
+                  <div className="tb-user-pop-sep" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="tb-user-pop-item danger"
+                    onClick={() => void handleSignOut()}
+                  >
+                    <span className="tb-user-pop-item-l">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                        <polyline points="16 17 21 12 16 7" />
+                        <line x1="21" y1="12" x2="9" y2="12" />
+                      </svg>
+                      <span>退出登录</span>
+                    </span>
+                  </button>
+                </div>
+              </div>
             )}
-            <span>{accountName ? accountName : '登录'}</span>
-          </button>}
-        </div>
+          </div>
+        )}
 
         {settings.osStyle === 'windows' && (
           <div className="win-ctrls lg-surface" role="group" aria-label="窗口控制">

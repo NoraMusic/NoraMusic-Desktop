@@ -2,16 +2,16 @@ import { useState, type CSSProperties, type ReactNode } from 'react';
 import type { HomeActionDTO, HomeNodeDTO, TrackSummary } from '../../shared';
 import { usePlayerSnapshot } from '../client';
 import { useUI } from '../state/UIContext';
-import { ChevRightIcon, MoreIcon, formatDurationMs } from './Icons';
+import { ChevDownIcon, ChevRightIcon, MoreIcon, formatDurationMs } from './Icons';
 import { PlaylistCard } from './PlaylistCard';
 
 type RunAction = (action: HomeActionDTO) => void;
 type RenderFeed = (node: Extract<HomeNodeDTO, { type: 'feed' }>) => ReactNode;
-type NodeProps = { node: HomeNodeDTO; run: RunAction; activeTrackId?: string; renderFeed?: RenderFeed };
+type NodeProps = { node: HomeNodeDTO; run: RunAction; activeTrackId?: string; renderFeed?: RenderFeed; sourceLabel?: string };
 
-export function HomeContent({ nodes, run, renderFeed }: { nodes: HomeNodeDTO[]; run: RunAction; renderFeed?: RenderFeed }) {
+export function HomeContent({ nodes, run, renderFeed, sourceLabel }: { nodes: HomeNodeDTO[]; run: RunAction; renderFeed?: RenderFeed; sourceLabel?: string }) {
   const activeTrackId = usePlayerSnapshot().track?.id;
-  return <HomeNodes nodes={nodes} run={run} activeTrackId={activeTrackId} renderFeed={renderFeed} />;
+  return <HomeNodes nodes={nodes} run={run} activeTrackId={activeTrackId} renderFeed={renderFeed} sourceLabel={sourceLabel} />;
 }
 
 function HomeNodes({ nodes, ...props }: Omit<NodeProps, 'node'> & { nodes: HomeNodeDTO[] }) {
@@ -83,42 +83,84 @@ function HomeNode({ node, ...props }: NodeProps) {
     case 'feed':
       return renderFeed?.(node) ?? null;
     case 'choices': {
-      const shortcuts = node.options.slice(0, node.shortcuts);
-      const inShortcuts = shortcuts.some(({ id }) => id === node.selected);
-      const groups = new Map<string, typeof node.options>();
-      for (const option of node.options) {
-        const key = option.group ?? '';
-        const group = groups.get(key) ?? [];
-        group.push(option);
-        groups.set(key, group);
-      }
-      return (
-        <div className="chips" role="group" aria-label={node.label}>
-          {shortcuts.map((option) => (
-            <button key={option.id} type="button" className={`chip ${option.id === node.selected ? 'active' : ''}`}
-              aria-pressed={option.id === node.selected} onClick={() => run(option.action)}>
-              {option.label}
-            </button>
-          ))}
-          {node.options.length > shortcuts.length && (
-            <select className="chip discover-filter-select" aria-label={`更多选项 · ${node.label}`}
-              value={inShortcuts ? '' : node.selected} onChange={(event) => {
-                const option = node.options.find(({ id }) => id === event.target.value);
-                if (option) run(option.action);
-              }}>
-              <option value="" disabled>更多选项</option>
-              {[...groups].map(([group, options]) => {
-                const entries = options.map(({ id, label }) => <option key={id} value={id}>{label}</option>);
-                return group ? <optgroup key={group} label={group}>{entries}</optgroup> : entries;
-              })}
-            </select>
-          )}
-        </div>
-      );
+      return <HomeChoices node={node} run={run} sourceLabel={props.sourceLabel} />;
     }
     case 'button':
       return <button type="button" className="btn home-button" onClick={() => run(node.action)}>{node.label}</button>;
   }
+}
+
+function HomeChoices({ node, run, sourceLabel }: { node: Extract<HomeNodeDTO, { type: 'choices' }>; run: RunAction; sourceLabel?: string }) {
+  const ui = useUI();
+  const isNavTabs = node.id === 'home-tabs';
+  const shortcuts = node.options.slice(0, node.shortcuts);
+  const overflow = node.options.slice(node.shortcuts);
+  const activeOverflow = overflow.find(({ id }) => id === node.selected);
+
+  if (isNavTabs) {
+    return (
+      <div className="home-nav-bar">
+        <div className="home-nav-tabs" role="tablist" aria-label={node.label}>
+          {shortcuts.map((option) => (
+            <button
+              key={option.id}
+              type="button"
+              role="tab"
+              aria-selected={option.id === node.selected}
+              className={`home-nav-tab ${option.id === node.selected ? 'active' : ''}`}
+              onClick={() => run(option.action)}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+        {sourceLabel && (
+          <span className="home-source-pill" title={`当前插件：${sourceLabel}`}>
+            <span className="home-source-dot" aria-hidden="true" />
+            <span>当前插件：{sourceLabel}</span>
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="pl-genre-pills" role="group" aria-label={node.label}>
+      {shortcuts.map((option) => (
+        <button
+          key={option.id}
+          type="button"
+          aria-pressed={option.id === node.selected}
+          className={`pl-genre-pill ${option.id === node.selected ? 'active' : ''}`}
+          onClick={() => run(option.action)}
+        >
+          {option.label}
+        </button>
+      ))}
+      {overflow.length > 0 && (
+        <button
+          type="button"
+          className={`pl-genre-pill ${activeOverflow ? 'active' : ''}`}
+          aria-label={`更多选项 · ${node.label}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            ui.openSelectMenu(
+              e.currentTarget,
+              overflow.map(({ id, label, group }) => ({ value: id, label, sub: group })),
+              node.selected ?? '',
+              (chosen) => {
+                const option = node.options.find(({ id }) => id === chosen);
+                if (option) run(option.action);
+              }
+            );
+          }}
+        >
+          <span>{activeOverflow ? activeOverflow.label : '更多选项'}</span>
+          <ChevDownIcon size={11} />
+        </button>
+      )}
+    </div>
+  );
 }
 
 function HomeGroup({ node, ...props }: Omit<NodeProps, 'node'> & { node: Extract<HomeNodeDTO, { type: 'group' }> }) {

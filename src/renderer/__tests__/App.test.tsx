@@ -44,7 +44,12 @@ describe('NoraMusic Desktop Frontend (F01 / F02 / F03)', () => {
     render(<App client={client} />);
     const home = await screen.findByRole('heading', { name: '我的曲库主页' });
     expect(home).toBeVisible();
-    expect(await screen.findByText('另一个曲库暂时不可用')).toBeInTheDocument();
+    // 默认仅加载当前选中的曲库插件，不再默认聚合全部插件
+    expect(screen.queryByText('另一个曲库暂时不可用')).not.toBeInTheDocument();
+    // 顶部曲库切换菜单不包含内置“聚合”项
+    fireEvent.click(screen.getByRole('button', { name: '筛选搜索曲库源' }));
+    expect(screen.queryByRole('option', { name: '聚合' })).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
     const feed = screen.getByRole('region', { name: '推荐预览' });
     expect(mock.mock.calls.every(([call]) => call.pageId !== 'spotlight')).toBe(true);
     act(() => observe.get(feed)!([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver));
@@ -68,7 +73,7 @@ describe('NoraMusic Desktop Frontend (F01 / F02 / F03)', () => {
   it('renders Discover, supports search without focus-jump, and shows partial catalog failure with retry (F01)', async () => {
     client = new MemoryDesktopClient({
       persist: false,
-      failingSearchPluginIds: ['p_cat_qq'],
+      failingSearchPluginIds: ['p_cat_ncm'],
     });
     render(<App client={client} />);
 

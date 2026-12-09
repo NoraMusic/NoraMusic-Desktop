@@ -37,10 +37,10 @@ export interface RouteEntry {
 }
 
 interface NavigationState extends RouteEntry {
-  discoverPlugin: string; // 'all' or pluginId
+  discoverPlugin: string; // active catalog pluginId (empty when none enabled)
   playlistCategory: string | null;
   searchQuery: string;
-  searchSource: string; // 'all' or pluginId
+  searchSource: string; // active catalog pluginId (empty when none enabled)
   pluginCategory: 'all' | PluginKind;
   pluginQuery: string;
   canGoBack: boolean;
@@ -103,10 +103,10 @@ function sameEntry(a: RouteEntry, b: RouteEntry): boolean {
 export const NavigationProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [history, setHistory] = useState<RouteEntry[]>([DEFAULT_ENTRY]);
   const [historyIdx, setHistoryIdx] = useState(0);
-  const [discoverPlugin, setDiscoverSource] = useState('all');
+  const [discoverPlugin, setDiscoverSource] = useState('');
   const [playlistCategory, setPlaylistCategory] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchSource, setSearchSource] = useState('all');
+  const [searchSource, setSearchSource] = useState('');
   const [pluginCategory, setPluginCategory] = useState<'all' | PluginKind>('all');
   const [pluginQuery, setPluginQuery] = useState('');
   const [transitionDir, setTransitionDir] = useState<'none' | 'left' | 'right'>('none');

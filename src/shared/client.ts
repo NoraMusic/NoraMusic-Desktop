@@ -156,6 +156,7 @@ export interface DesktopClient {
     getHome(input: HomeRoute & { cursor?: string | null }): Promise<Result<HomePageDTO>>;
     getDiscover(input: { section: DiscoverSection; scope: CatalogScope; categoryId?: string }): Promise<Result<DiscoverSnapshot>>;
     getPlaylist(input: { playlistId: string; cursor?: string | null }): Promise<Result<PlaylistDetail>>;
+    resolveExternalPlaylist(input: { input: string; pluginId?: string }): Promise<Result<PlaylistDetail>>;
     getLyricsTimeline(input: { playId: string | null }): Promise<Result<LyricTimeline>>;
     setLyricOffset(input: { offsetMs: number }): Promise<Result<LyricTimeline>>;
     refreshLyrics(input: { playId: string | null }): Promise<Result<LyricTimeline>>;
