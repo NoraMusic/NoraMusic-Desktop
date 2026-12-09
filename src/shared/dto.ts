@@ -1,3 +1,9 @@
+import type { CloudSettings } from './cloud';
+import type { AiSettings, NetworkSettings } from './remoteSettings';
+import type { LyricExportFormat } from './storageSettings';
+import type { AudioEffectsSettings } from './audioSettings';
+export type { CreateRoomInput, JoinRoomInput, RoomAction, RoomSnapshot, TogetherState } from './together';
+
 export type TrackKey =
   | { kind: 'local'; fileId: string }
   | { kind: 'remote'; platform: string; trackId: string };
@@ -88,11 +94,23 @@ export interface TrackSummary {
   localRootId?: string;
   sizeLabel?: string;
   srLabel?: string;
+  audioSpecs?: AudioSpecs;
   downloaded?: boolean;
   cached?: boolean;
   playedAtLabel?: string;
   seekableHint?: boolean;
   unseekableReason?: string;
+}
+
+export interface AudioSpecs {
+  sizeBytes: number;
+  format: string;
+  container?: string;
+  codec?: string;
+  sampleRate?: number;
+  bitsPerSample?: number;
+  bitrate?: number;
+  channels?: number;
 }
 
 export interface PlayerSnapshot {
@@ -132,11 +150,18 @@ export interface QueueSnapshot {
   historyCount: number;
 }
 
+export interface LyricWord {
+  startMs: number;
+  endMs: number;
+  text: string;
+}
+
 export interface LyricLine {
   startMs: number;
   endMs?: number;
   text: string;
   translation?: string;
+  words?: LyricWord[];
 }
 
 export interface LyricTimeline {
@@ -154,12 +179,32 @@ export interface PlaylistSummary {
   description: string;
   curator: string;
   artwork: ArtworkRef;
+  artworkTrackId?: string;
+  customArtwork?: boolean;
   trackIds: string[];
   trackCount: number;
   systemFavorites?: boolean;
   custom?: boolean;
   categoryTags?: string[];
   providerId?: string;
+}
+
+export interface PlaylistPatch {
+  name?: string;
+  description?: string;
+  /** A host-issued preview token, or null to restore automatic artwork. */
+  coverToken?: string | null;
+}
+
+export interface PlaylistCoverDraft {
+  token: string;
+  artwork: ArtworkRef;
+}
+
+export interface PlaylistBatchResult {
+  playlist: PlaylistSummary;
+  changed: number;
+  skipped: number;
 }
 
 export interface PlaylistDetail {
@@ -453,19 +498,82 @@ export type DesktopLyricStyle = 'glass' | 'float' | 'compact';
 export type DesktopLyricAlign = 'left' | 'center' | 'right';
 export type DesktopLyricSubMode = 'trans' | 'next' | 'none';
 
-export interface DesktopSettings {
+export interface AudioOutputDevice { id: string; label: string }
+export interface AudioOutputSnapshot {
+  devices: AudioOutputDevice[];
+  activeDeviceId: string;
+  ready: boolean;
+  canSelect: boolean;
+  error?: string;
+}
+export interface DlnaSnapshot {
+  devices: Array<{ id: string; name: string; address: string }>;
+  scanning: boolean;
+  selected: string | null;
+  error?: string;
+}
+
+export interface DownloadTask {
+  id: string;
+  track: TrackSummary;
+  quality: Quality;
+  requestedQuality: Quality;
+  receivedBytes: number;
+  totalBytes: number | null;
+  status: 'queued' | 'downloading' | 'completed' | 'cancelled' | 'failed';
+  message?: string;
+}
+export interface StorageSnapshot {
+  cacheBytes: number;
+  cacheDir: string;
+  downloadDir: string;
+  cached: TrackSummary[];
+  downloads: DownloadTask[];
+}
+
+export interface DesktopSettings extends AudioEffectsSettings, NetworkSettings, AiSettings, CloudSettings {
   themeMode: ThemeMode;
   accentIdx: number;
   osStyle: OsStyle;
   glassLevel: GlassLevel;
+  bgEnabled: boolean;
+  bgSrc: string;
+  bgFileName: string;
+  bgIsVideo: boolean;
+  bgOpacity: number;
+  bgBlur: number;
+  bgBrightness: number;
+  bgSbBlur: number;
+  bgSbOpacity: number;
+  bgSbColor: string;
   prefQuality: Quality;
   crossfade: boolean;
+  outputDevice: string;
+  abDeviceA: string;
+  abDeviceB: string;
+  abActive: 'A' | 'B';
+  cacheDir: string;
+  downloadDir: string;
+  cacheMaxGb: number;
+  cacheQualityCap: Quality;
+  autoCache: boolean;
+  fileNameTpl: string;
+  tagBasic: boolean;
+  tagCover: boolean;
+  tagLyrics: boolean;
+  downloadLyricFile: boolean;
+  lyricExportFormat: LyricExportFormat;
+  lyricExtMode: 'follow' | 'custom';
+  lyricCustomExt: string;
   lyricOffsetMs: number;
   lrcFonts: string[];
   lrcSize: number;
   lrcWeight: string;
   lrcColor: string;
   lrcShadow: string;
+  lrcAnim: boolean;
+  lrcWordByWord: boolean;
+  lrcStatusBar: boolean;
   lrcAlign: DesktopLyricAlign;
   lrcMaskOn: boolean;
   lrcMaskColor: string;
@@ -503,6 +611,7 @@ export interface WindowStateSnapshot {
   desktopLyricVisible: boolean;
   desktopLyricLocked: boolean;
   isElectron: boolean;
+  platform?: 'macos' | 'windows' | 'other';
 }
 
 export interface BootstrapSnapshot {

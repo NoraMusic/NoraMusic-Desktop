@@ -4,14 +4,17 @@ import type {
   CatalogScope, CatalogSearchState, DesktopError, DiscoverPlaylistCategory, DiscoverSection, DiscoverSnapshot, HomePageDTO,
   HomeRoute, LyricLine, PlaylistDetail, PlaylistSummary, ProviderSearchStatus, TrackSummary,
 } from '../../shared';
+import { isPlaceholderArtwork } from '../../shared/playlistArtwork';
 import { HostError, errorResult, integer, record, text } from '../runtime/hostError';
 import { NO_ARTWORK, type LibraryService, type RemoteTrack } from '../library/libraryService';
 import { QUALITIES, readSourceBinding } from '../plugin/lxMetadata';
 import { homePageId, projectHome } from './homePage';
 import type { CatalogProviderRegistration } from './providerRegistry';
-import type { RemoteArtwork } from './remoteArtwork';
+import type { ArtworkImage, RemoteArtwork } from './remoteArtwork';
+import { catalogArtworkId, hasCatalogTrackArtwork } from './trackArtwork';
 
 type PageInput = { cursor: string | null; limit: number; signal: AbortSignal };
+type SearchInput = PageInput & { query: string };
 type DiscoverInput = PageInput & { section: DiscoverSection; categoryId?: string; includeCategories?: boolean };
 type Registration = CatalogProviderRegistration & { generation: number };
 type LyricsInput = Pick<TrackSummary, 'title' | 'artists' | 'album' | 'durationMs'> & {
@@ -23,8 +26,10 @@ type LyricsInput = Pick<TrackSummary, 'title' | 'artists' | 'album' | 'durationM
 };
 export interface CatalogProvider {
   registration: Registration;
+  artworkPrincipal?: string;
   allowsArtworkOrigin?(origin: string): boolean;
-  search(input: PageInput & { query: string }): Promise<unknown>;
+  search(input: SearchInput): Promise<unknown>;
+  searchArtwork?(input: SearchInput): Promise<unknown>;
   home?(input: PageInput & { pageId: string; selection?: string }): Promise<unknown>;
   discover(input: DiscoverInput): Promise<unknown>;
   getPlaylist(input: PageInput & { playlistId: string }): Promise<unknown>;
@@ -33,6 +38,9 @@ export interface CatalogProvider {
 interface Provider {
   api: CatalogProvider;
   signal: AbortSignal;
+  artworkScope: string;
+  allowsArtwork(origin: string): boolean;
+  cover(value: unknown, lookup?: unknown, lookupOrigins?: unknown): ReturnType<RemoteArtwork['issueWithSource']>;
   artwork(value: unknown, lookup?: unknown, lookupOrigins?: unknown): TrackSummary['artwork'];
   categories?: { items: DiscoverPlaylistCategory[]; expiresAt: number };
   homePages: PageCache<HomePageDTO>;
@@ -62,12 +70,17 @@ const LYRIC_TTL = 30 * 60_000;
 const LYRIC_CACHE_LIMIT = 64;
 const LYRIC_BYTE_LIMIT = 256 * 1024;
 const LYRIC_TIME_LIMIT = 24 * 3600_000;
+const ARTWORK_RETRY_MS = 2 * 60_000;
+const ARTWORK_SEARCH_QUEUE = 96;
 const DISCOVER_SECTIONS: DiscoverSection[] = ['recommend', 'ranks', 'playlists'];
 
 export class CatalogService {
   private readonly providers = new Map<string, Provider>();
   private readonly lyricsCache = new Map<string, { provider: Provider; lines: LyricLine[]; expiresAt: number }>();
   private readonly limit = new WorkLimit(3);
+  private readonly artworkLimit = new WorkLimit(2);
+  private readonly artworkSearches = new Map<string, Promise<ArtworkImage | undefined>>();
+  private readonly artworkMisses = new Map<string, { generation: number; retryAt: number }>();
   private generation = 0;
   private lyricsGeneration = 0;
   private current?: { id: string; controller: AbortController };
@@ -86,15 +99,15 @@ export class CatalogService {
     if (this.providers.has(key)) throw new HostError('UNKNOWN', 'Provider 已经注册。');
     const controller = new AbortController();
     const scope = randomUUID();
+    const allows = (origin: string) => api.allowsArtworkOrigin?.(origin) === true;
+    const cover: Provider['cover'] = (value, lookup, origins) =>
+      this.remoteArtwork?.issueWithSource(value, scope, controller.signal, allows)
+      ?? this.remoteArtwork?.issueWithSource(lookup, scope, controller.signal, allows, true, origins);
     const entry: Provider = {
       api, signal: controller.signal,
+      artworkScope: scope, allowsArtwork: allows, cover,
       homePages: new PageCache(16), playlistPages: new PageCache(8),
-      artwork: (value, lookup, lookupOrigins) => {
-        const allows = (origin: string) => api.allowsArtworkOrigin?.(origin) === true;
-        const direct = this.remoteArtwork?.issue(value, scope, controller.signal, allows);
-        if (direct?.kind === 'remote') return direct;
-        return this.remoteArtwork?.issue(lookup, scope, controller.signal, allows, true, lookupOrigins) ?? NO_ARTWORK;
-      },
+      artwork: (value, lookup, origins) => cover(value, lookup, origins)?.artwork ?? NO_ARTWORK,
     };
     this.providers.set(key, entry);
     this.generation++;
@@ -112,6 +125,84 @@ export class CatalogService {
       }
       controller.abort();
     };
+  }
+
+  async readTrackArtwork(id: string): Promise<ArtworkImage | undefined> {
+    const saved = this.library.remoteTrackById(id);
+    if (!saved || saved.track.key.kind !== 'remote' || !hasCatalogTrackArtwork(saved.track) || !this.remoteArtwork) return;
+
+    const source = saved.artworkSource;
+    if (source) {
+      const provider = this.providers.get(source.provider);
+      if (provider && provider.api.artworkPrincipal === source.principal) {
+        const artwork = this.remoteArtwork.issue(source.url, provider.artworkScope, provider.signal, provider.allowsArtwork,
+          source.lookup, source.lookupOrigins);
+        const key = catalogArtworkId(artwork.url);
+        const image = key && await this.remoteArtwork.read(key);
+        if (image) return image;
+      }
+    } else {
+      const key = catalogArtworkId(saved.track.artwork.url);
+      const image = key && await this.remoteArtwork.read(key);
+      if (image) return image;
+    }
+
+    const running = this.artworkSearches.get(id);
+    if (running) return running;
+    const generation = this.generation;
+    const miss = this.artworkMisses.get(id);
+    if (miss?.generation === generation && miss.retryAt > Date.now()) return;
+    const { platform } = saved.track.key;
+    const providers = this.select({ kind: 'all' }, 'search').filter(({ api }) => api.registration.platforms.includes(platform))
+      .sort((a, b) => Number(b.api.registration.pluginId === saved.track.providerId) - Number(a.api.registration.pluginId === saved.track.providerId));
+    if (!providers.length || this.artworkSearches.size >= ARTWORK_SEARCH_QUEUE) return;
+
+    const search = this.artworkLimit.run(undefined, () => this.findTrackArtwork(saved, providers))
+      .then((image) => {
+        this.artworkMisses.delete(id);
+        if (!image) {
+          this.artworkMisses.set(id, { generation, retryAt: Date.now() + ARTWORK_RETRY_MS });
+          if (this.artworkMisses.size > 2048) this.artworkMisses.delete(this.artworkMisses.keys().next().value!);
+        }
+        return image;
+      }).finally(() => this.artworkSearches.delete(id));
+    this.artworkSearches.set(id, search);
+    return search;
+  }
+
+  private async findTrackArtwork(saved: RemoteTrack, providers: Provider[]): Promise<ArtworkImage | undefined> {
+    const { key, title, artists, id } = saved.track;
+    if (!this.remoteArtwork || key.kind !== 'remote') return;
+    const queries = new Set([[title, artists[0]].filter(Boolean).join(' ').slice(0, 256), title.slice(0, 256)]);
+    const budget = AbortSignal.timeout(12_000);
+    for (const provider of providers) {
+      const signal = AbortSignal.any([budget, provider.signal]);
+      for (const query of queries) {
+        if (signal.aborted) break;
+        try {
+          const input = { query, cursor: null, limit: PAGE_SIZE, signal };
+          const { api } = provider;
+          const raw = record(await (api.searchArtwork ? api.searchArtwork(input) : api.search(input)));
+          signal.throwIfAborted();
+          for (const item of readItems(raw.items)) {
+            if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+            const row = item as Record<string, unknown>;
+            if (row.platform !== key.platform || row.trackId !== key.trackId) continue;
+            const cover = provider.cover(row.artworkUrl, row.artworkLookupUrl, row.artworkLookupOrigins);
+            if (!cover) continue;
+            const artworkId = catalogArtworkId(cover.artwork.url)!;
+            const image = await this.remoteArtwork.read(artworkId);
+            signal.throwIfAborted();
+            if (!image) continue;
+            const { registration, artworkPrincipal } = provider.api;
+            await this.library.rememberTrackArtwork(id, cover.artwork,
+              { ...cover.source, provider: providerKey(registration), principal: artworkPrincipal },
+              saved.artworkSource, signal).catch(() => {});
+            if (image.origins.every(provider.allowsArtwork) && !provider.signal.aborted) return image;
+          }
+        } catch { /* A failed background lookup leaves the cover unavailable. */ }
+      }
+    }
   }
 
   async getLyrics(track: TrackSummary, cancellation: AbortSignal): Promise<LyricLine[]> {
@@ -512,17 +603,17 @@ class WorkLimit {
 
   constructor(private readonly maximum: number) {}
 
-  async run<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
-    signal.throwIfAborted();
+  async run<T>(signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T> {
+    signal?.throwIfAborted();
     if (this.running >= this.maximum) {
       await new Promise<void>((resolve, reject) => {
-        const abort = () => { this.waiters.delete(start); reject(signal.reason); };
-        const start = () => { signal.removeEventListener('abort', abort); this.running++; resolve(); };
+        const abort = () => { this.waiters.delete(start); reject(signal?.reason); };
+        const start = () => { signal?.removeEventListener('abort', abort); this.running++; resolve(); };
         this.waiters.add(start);
-        signal.addEventListener('abort', abort, { once: true });
+        signal?.addEventListener('abort', abort, { once: true });
       });
     } else this.running++;
-    try { signal.throwIfAborted(); return await work(); }
+    try { signal?.throwIfAborted(); return await work(); }
     finally {
       this.running--;
       const first = this.waiters.values().next().value;
@@ -539,11 +630,12 @@ function track(raw: unknown, provider: Provider): RemoteTrack {
   if (!reg.platforms.includes(platform)) throw new HostError('UNKNOWN', '曲库返回了未声明的平台。');
   const key = { kind: 'remote', platform, trackId } as const;
   const artists = Array.isArray(row.artists) ? row.artists.slice(0, 32).map((value) => text(value, 256)) : [];
+  const cover = provider.cover(row.artworkUrl, row.artworkLookupUrl, row.artworkLookupOrigins);
   const item: TrackSummary = {
     key, id: trackKeyToId(key), title: text(row.title, 512), artists, artistText: artists.join('、'),
     album: optional(row.album, 512), durationMs: Number.isSafeInteger(row.durationMs) && Number(row.durationMs) >= 0
       && Number(row.durationMs) <= 24 * 3600_000 ? Number(row.durationMs) : null,
-    artwork: provider.artwork(row.artworkUrl, row.artworkLookupUrl, row.artworkLookupOrigins),
+    artwork: cover?.artwork ?? NO_ARTWORK,
     genres: readGenres(row.genres),
     providerId: reg.pluginId, providerName: reg.pluginName, providerIds: [reg.pluginId],
     qualities: Array.isArray(row.qualities) ? QUALITIES.filter((quality) => (row.qualities as unknown[]).includes(quality)) : undefined,
@@ -553,6 +645,7 @@ function track(raw: unknown, provider: Provider): RemoteTrack {
   const sourceBinding = readSourceBinding(platform, bindings?.lx ?? bindings);
   return {
     track: item, lyricText: optional(row.lyricText, 256 * 1024),
+    ...(cover && { artworkSource: { ...cover.source, provider: providerKey(reg), principal: provider.api.artworkPrincipal } }),
     ...(hints && { lyricHints: { [providerKey(reg)]: hints } }),
     ...(sourceBinding && { sourceBinding, sourceBindingProviderId: reg.pluginId }),
   };
@@ -580,12 +673,14 @@ function catalogError(error: unknown): DesktopError {
   return error instanceof HostError ? mapped : { ...mapped, message: '曲库暂时不可用。', retryable: true };
 }
 function mergeTracks(first: RemoteTrack, second: RemoteTrack): RemoteTrack {
+  const cover = isPlaceholderArtwork(first.track.artwork) ? second : first;
   return {
     track: {
-      ...first.track, providerIds: [...new Set([...(first.track.providerIds ?? []), ...(second.track.providerIds ?? [])])],
+      ...first.track, artwork: cover.track.artwork, providerIds: [...new Set([...(first.track.providerIds ?? []), ...(second.track.providerIds ?? [])])],
       qualities: [...new Set([...(first.track.qualities ?? []), ...(second.track.qualities ?? [])])],
       ...(second.track.genres?.length ? { genres: [...new Set([...(first.track.genres ?? []), ...second.track.genres])] } : {}),
     },
+    artworkSource: cover.artworkSource,
     lyricText: first.lyricText ?? second.lyricText,
     lyricHints: second.lyricHints ? { ...first.lyricHints, ...second.lyricHints } : first.lyricHints,
     sourceBinding: first.sourceBinding ?? second.sourceBinding,

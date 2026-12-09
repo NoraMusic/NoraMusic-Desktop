@@ -188,11 +188,13 @@ export const QueueDrawer: React.FC = () => {
               type="button"
               className="btn"
               onClick={async () => {
-                await client.queue.refillRecommended();
-                ui.showToast('已为你补充推荐待播曲目');
+                const result = await client.queue.refillRecommended();
+                if (!result.ok) ui.showToast(result.error.message);
+                else if (!result.data.upcoming.length) ui.showToast('本地曲库暂无可添加的曲目');
+                else ui.showToast(`待播清单已有 ${result.data.upcoming.length} 首曲目`);
               }}
             >
-              补充推荐
+              从本地曲库补充
             </button>
           </div>
         )}

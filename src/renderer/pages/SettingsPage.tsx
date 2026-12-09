@@ -17,7 +17,8 @@ import {
   type PluginSubTab,
   type SettingsTab,
 } from '../state/NavigationContext';
-import { usePreferences } from '../state/PreferencesContext';
+import { BACKGROUND_PRESETS } from '../../shared/settings';
+import { usePlayerSnapshot } from '../client';
 import { useUI } from '../state/UIContext';
 import { AudioSettingsPanel } from './settings/AudioSettingsPanel';
 import {
@@ -69,12 +70,13 @@ export const SettingsPage: React.FC = () => {
   const sourcesSnap = useSourcesSnapshot();
   const winState = useWindowState();
   const nav = useNavigation();
-  const { prefs, patchPrefs } = usePreferences();
+  const player = usePlayerSnapshot();
+  const [backgroundBusy, setBackgroundBusy] = useState(false);
+  const [previewRevision, setPreviewRevision] = useState(0);
   const ui = useUI();
 
   const [testingAllSources, setTestingAllSources] = useState(false);
-  const [pluginCategory, setPluginCategory] = useState<'all' | PluginKind>('all');
-  const [pluginQuery, setPluginQuery] = useState('');
+  const { pluginCategory, pluginQuery, setPluginCategory, setPluginQuery } = nav;
   const [moreExpanded, setMoreExpanded] = useState(false);
 
   const updateCount = pluginsSnap.plugins.filter((p) => p.installed && p.hasUpdate).length;
@@ -83,7 +85,6 @@ export const SettingsPage: React.FC = () => {
     id: SettingsTab;
     label: string;
     badge?: string;
-    roadmap?: boolean;
     icon: React.ReactNode;
   };
 
@@ -189,7 +190,7 @@ export const SettingsPage: React.FC = () => {
       ],
     },
     {
-      id: 'more_roadmap',
+      id: 'more',
       title: '更多扩展',
       collapsible: true,
       items: [
@@ -234,10 +235,10 @@ export const SettingsPage: React.FC = () => {
 
   const activeGroup = settingGroups.find((g) => g.items.some((i) => i.id === nav.settingsTab));
   const activeItem = activeGroup?.items.find((i) => i.id === nav.settingsTab);
-  const isMoreOpen = moreExpanded || activeGroup?.id === 'more_roadmap';
+  const isMoreOpen = moreExpanded || activeGroup?.id === 'more';
 
   const patchSettings = (patch: Partial<DesktopSettings>) => {
-    void client.settings.patch(patch);
+    void client.settings.patch(patch).then((result) => { if (!result.ok) ui.showToast(result.error.message); });
   };
 
   const renderAppearancePanel = () => {
@@ -247,25 +248,12 @@ export const SettingsPage: React.FC = () => {
         typeof window !== 'undefined' &&
         window.matchMedia?.('(prefers-color-scheme: dark)').matches);
 
-    const bgPresets = [
-      { src: '/assets/desktop/cover-3.jpg', name: '静谧雪山' },
-      { src: '/assets/desktop/cover-1.jpg', name: '晚霞山谷' },
-      { src: '/assets/desktop/cover-2.jpg', name: '海岸公路' },
-      { src: '/assets/desktop/cover-4.jpg', name: '现场舞台' },
-    ];
-
-    const handleBgFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-      const url = URL.createObjectURL(file);
-      const isVideo = file.type.startsWith('video/');
-      patchPrefs({
-        bgEnabled: true,
-        bgSrc: url,
-        bgFileName: file.name,
-        bgIsVideo: isVideo,
-      });
-      ui.showToast(`已应用自定义背景：${file.name}`);
+    const updateBackground = async (change: () => ReturnType<typeof client.settings.importBackground>) => {
+      setBackgroundBusy(true);
+      try {
+        const result = await change();
+        if (!result.ok && result.error.code !== 'CANCELLED') ui.showToast(result.error.message);
+      } finally { setBackgroundBusy(false); }
     };
 
     return (
@@ -407,13 +395,13 @@ export const SettingsPage: React.FC = () => {
               <button
                 type="button"
                 role="switch"
-                aria-checked={prefs.bgEnabled}
-                className={`switch ${prefs.bgEnabled ? 'on' : ''}`}
-                onClick={() => patchPrefs({ bgEnabled: !prefs.bgEnabled })}
+                aria-checked={settings.bgEnabled}
+                className={`switch ${settings.bgEnabled ? 'on' : ''}`}
+                onClick={() => patchSettings({ bgEnabled: !settings.bgEnabled })}
               />
             </div>
 
-            <div style={prefs.bgEnabled ? undefined : { opacity: 0.48 }}>
+            <div style={settings.bgEnabled ? undefined : { opacity: 0.48 }}>
               <div className="dir-box" style={{ gap: 10 }}>
                 <div
                   style={{
@@ -427,42 +415,26 @@ export const SettingsPage: React.FC = () => {
                   <div>
                     <div className="set-row-title">背景文件</div>
                     <div className="set-row-sub ellipsis" style={{ maxWidth: 360 }}>
-                      当前：{prefs.bgFileName}（支持本地图片 / 视频 / GIF）
+                      当前：{settings.bgFileName}（支持本地图片 / 视频 / GIF）
                     </div>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <input
-                      id="bg-file-input"
-                      type="file"
-                      accept="image/*,video/*"
-                      style={{ display: 'none' }}
-                      onChange={handleBgFilePick}
-                    />
-                    <button
-                      type="button"
-                      className="btn primary"
-                      onClick={() => document.getElementById('bg-file-input')?.click()}
-                    >
-                      选择文件
+                    <button type="button" className="btn primary" disabled={backgroundBusy}
+                      onClick={() => void updateBackground(client.settings.importBackground)}>
+                      {backgroundBusy ? '处理中…' : '选择文件'}
                     </button>
+                    <button type="button" className="btn" disabled={backgroundBusy} onClick={() => void updateBackground(client.settings.clearBackground)}>移除背景</button>
                   </div>
                 </div>
                 <div className="bg-presets-row">
                   <span style={{ fontSize: 11.5, color: 'var(--text-3)' }}>快速预览壁纸：</span>
-                  {bgPresets.map((p) => (
+                  {BACKGROUND_PRESETS.map((p) => (
                     <button
                       key={p.src}
                       type="button"
-                      className={`bg-preset-thumb ${prefs.bgSrc === p.src && prefs.bgEnabled ? 'active' : ''}`}
-                      onClick={() => {
-                        patchPrefs({
-                          bgEnabled: true,
-                          bgSrc: p.src,
-                          bgFileName: p.name,
-                          bgIsVideo: false,
-                        });
-                        ui.showToast(`已应用壁纸：${p.name}`);
-                      }}
+                      className={`bg-preset-thumb ${settings.bgSrc === p.src && settings.bgEnabled ? 'active' : ''}`}
+                      disabled={backgroundBusy}
+                      onClick={() => void updateBackground(() => client.settings.useBackgroundPreset({ src: p.src }))}
                       title={p.name}
                     >
                       <img className="img-fill" src={p.src} alt={p.name} />
@@ -475,7 +447,7 @@ export const SettingsPage: React.FC = () => {
                 <div>
                   <div className="set-row-title">不透明度</div>
                   <div className="set-row-sub">
-                    调整背景图片 / 视频的不透明度（<span className="mono">{prefs.bgOpacity}%</span>）
+                    调整背景图片 / 视频的不透明度（<span className="mono">{settings.bgOpacity}%</span>）
                   </div>
                 </div>
                 <input
@@ -483,10 +455,10 @@ export const SettingsPage: React.FC = () => {
                   className="fx-range"
                   min={0}
                   max={100}
-                  value={prefs.bgOpacity}
+                  value={settings.bgOpacity}
                   aria-label="背景不透明度"
                   onChange={(e) =>
-                    patchPrefs({ bgEnabled: true, bgOpacity: Number(e.target.value) })
+                    patchSettings({ bgEnabled: true, bgOpacity: Number(e.target.value) })
                   }
                 />
               </div>
@@ -495,7 +467,7 @@ export const SettingsPage: React.FC = () => {
                 <div>
                   <div className="set-row-title">背景模糊度</div>
                   <div className="set-row-sub">
-                    调整背景的模糊程度（<span className="mono">{prefs.bgBlur}px</span>）
+                    调整背景的模糊程度（<span className="mono">{settings.bgBlur}px</span>）
                   </div>
                 </div>
                 <input
@@ -503,10 +475,10 @@ export const SettingsPage: React.FC = () => {
                   className="fx-range"
                   min={0}
                   max={40}
-                  value={prefs.bgBlur}
+                  value={settings.bgBlur}
                   aria-label="背景模糊度"
                   onChange={(e) =>
-                    patchPrefs({ bgEnabled: true, bgBlur: Number(e.target.value) })
+                    patchSettings({ bgEnabled: true, bgBlur: Number(e.target.value) })
                   }
                 />
               </div>
@@ -515,7 +487,7 @@ export const SettingsPage: React.FC = () => {
                 <div>
                   <div className="set-row-title">亮度</div>
                   <div className="set-row-sub">
-                    调整背景的亮度（<span className="mono">{prefs.bgBrightness}%</span>）
+                    调整背景的亮度（<span className="mono">{settings.bgBrightness}%</span>）
                   </div>
                 </div>
                 <input
@@ -523,10 +495,10 @@ export const SettingsPage: React.FC = () => {
                   className="fx-range"
                   min={20}
                   max={140}
-                  value={prefs.bgBrightness}
+                  value={settings.bgBrightness}
                   aria-label="背景亮度"
                   onChange={(e) =>
-                    patchPrefs({ bgEnabled: true, bgBrightness: Number(e.target.value) })
+                    patchSettings({ bgEnabled: true, bgBrightness: Number(e.target.value) })
                   }
                 />
               </div>
@@ -535,7 +507,7 @@ export const SettingsPage: React.FC = () => {
                 <div>
                   <div className="set-row-title">导航栏模糊度</div>
                   <div className="set-row-sub">
-                    单独调整左侧导航栏的模糊程度（<span className="mono">{prefs.bgSbBlur}px</span>）
+                    单独调整左侧导航栏的模糊程度（<span className="mono">{settings.bgSbBlur}px</span>）
                   </div>
                 </div>
                 <input
@@ -543,10 +515,10 @@ export const SettingsPage: React.FC = () => {
                   className="fx-range"
                   min={0}
                   max={40}
-                  value={prefs.bgSbBlur}
+                  value={settings.bgSbBlur}
                   aria-label="导航栏模糊度"
                   onChange={(e) =>
-                    patchPrefs({ bgEnabled: true, bgSbBlur: Number(e.target.value) })
+                    patchSettings({ bgEnabled: true, bgSbBlur: Number(e.target.value) })
                   }
                 />
               </div>
@@ -555,7 +527,7 @@ export const SettingsPage: React.FC = () => {
                 <div>
                   <div className="set-row-title">导航栏不透明度</div>
                   <div className="set-row-sub">
-                    调整左侧导航栏底色的不透明度（<span className="mono">{prefs.bgSbOpacity}%</span>）
+                    调整左侧导航栏底色的不透明度（<span className="mono">{settings.bgSbOpacity}%</span>）
                   </div>
                 </div>
                 <input
@@ -563,10 +535,10 @@ export const SettingsPage: React.FC = () => {
                   className="fx-range"
                   min={0}
                   max={100}
-                  value={prefs.bgSbOpacity}
+                  value={settings.bgSbOpacity}
                   aria-label="导航栏不透明度"
                   onChange={(e) =>
-                    patchPrefs({ bgEnabled: true, bgSbOpacity: Number(e.target.value) })
+                    patchSettings({ bgEnabled: true, bgSbOpacity: Number(e.target.value) })
                   }
                 />
               </div>
@@ -581,20 +553,20 @@ export const SettingsPage: React.FC = () => {
                     <input
                       type="color"
                       aria-label="导航栏背景颜色"
-                      value={prefs.bgSbColor || (isDark ? '#1c1c20' : '#f7f7f9')}
+                      value={settings.bgSbColor || (isDark ? '#1c1c20' : '#f7f7f9')}
                       onChange={(e) =>
-                        patchPrefs({ bgEnabled: true, bgSbColor: e.target.value })
+                        patchSettings({ bgEnabled: true, bgSbColor: e.target.value })
                       }
                     />
                     <span className="mono" style={{ fontSize: 12, color: 'var(--text-2)', minWidth: 64 }}>
-                      {prefs.bgSbColor || '跟随主题'}
+                      {settings.bgSbColor || '跟随主题'}
                     </span>
                   </div>
-                  {prefs.bgSbColor && (
+                  {settings.bgSbColor && (
                     <button
                       type="button"
                       className="set-text-btn"
-                      onClick={() => patchPrefs({ bgSbColor: '' })}
+                      onClick={() => patchSettings({ bgSbColor: '' })}
                     >
                       清除
                     </button>
@@ -617,8 +589,8 @@ export const SettingsPage: React.FC = () => {
         .filter(Boolean)
         .join(', ') || 'inherit';
 
-    const shadowVal = prefs.lrcShadow || settings.lrcShadow || 'rgba(0,0,0,0.45)';
-    const maskColorVal = prefs.lrcMaskColor || settings.lrcMaskColor || 'rgba(0,0,0,0.32)';
+    const shadowVal = settings.lrcShadow || 'rgba(0,0,0,0.45)';
+    const maskColorVal = settings.lrcMaskColor || 'rgba(0,0,0,0.32)';
     const curWeightLabel =
       LRC_WEIGHTS.find((w) => w.value === settings.lrcWeight)?.label ?? `${settings.lrcWeight}`;
 
@@ -649,7 +621,11 @@ export const SettingsPage: React.FC = () => {
               <button
                 type="button"
                 className="set-text-btn"
-                onClick={() => ui.showToast('已刷新歌词样式预览')}
+                onClick={async () => {
+                  const result = await client.catalog.refreshLyrics({ playId: player.playId });
+                  if (!result.ok) ui.showToast(result.error.message);
+                  else setPreviewRevision((revision) => revision + 1);
+                }}
               >
                 刷新
               </button>
@@ -657,15 +633,9 @@ export const SettingsPage: React.FC = () => {
                 type="button"
                 className="set-text-btn"
                 onClick={async () => {
-                  await client.settings.resetLyrics();
-                  patchPrefs({
-                    lrcShadow: 'rgba(0,0,0,0.45)',
-                    lrcMaskColor: 'rgba(0,0,0,0.32)',
-                    lrcAnim: true,
-                    lrcWordByWord: true,
-                    lrcStatusBar: false,
-                  });
-                  ui.showToast('已恢复歌词默认样式');
+                  const result = await client.settings.resetLyrics();
+                  if (!result.ok) ui.showToast(result.error.message);
+                  else setPreviewRevision((revision) => revision + 1);
                 }}
               >
                 恢复默认
@@ -676,7 +646,8 @@ export const SettingsPage: React.FC = () => {
           <div className="set-card" style={{ padding: 14 }}>
             <div className="lrc-preview-stage" style={{ textAlign: settings.lrcAlign }}>
               <div
-                className="lrc-preview-box"
+                key={previewRevision}
+                className={`lrc-preview-box ${settings.lrcAnim ? 'lyric-enter' : ''}`}
                 style={{
                   background: settings.lrcMaskOn ? maskColorVal : 'transparent',
                   padding: settings.lrcMaskOn ? '10px 18px' : '4px 8px',
@@ -925,7 +896,7 @@ export const SettingsPage: React.FC = () => {
                   aria-label="阴影色板"
                   value={shadowVal.startsWith('#') ? shadowVal : '#000000'}
                   onChange={(e) => {
-                    patchPrefs({ lrcShadow: e.target.value });
+
                     patchSettings({ lrcShadow: e.target.value });
                   }}
                 />
@@ -933,7 +904,7 @@ export const SettingsPage: React.FC = () => {
                   className="mono"
                   value={shadowVal}
                   onChange={(e) => {
-                    patchPrefs({ lrcShadow: e.target.value });
+
                     patchSettings({ lrcShadow: e.target.value });
                   }}
                   style={{ width: 136 }}
@@ -954,7 +925,7 @@ export const SettingsPage: React.FC = () => {
                       aria-label="遮罩色板"
                       value={maskColorVal.startsWith('#') ? maskColorVal : '#000000'}
                       onChange={(e) => {
-                        patchPrefs({ lrcMaskColor: e.target.value });
+
                         patchSettings({ lrcMaskColor: e.target.value });
                       }}
                     />
@@ -962,7 +933,7 @@ export const SettingsPage: React.FC = () => {
                       className="mono"
                       value={maskColorVal}
                       onChange={(e) => {
-                        patchPrefs({ lrcMaskColor: e.target.value });
+
                         patchSettings({ lrcMaskColor: e.target.value });
                       }}
                       style={{ width: 132 }}
@@ -994,9 +965,9 @@ export const SettingsPage: React.FC = () => {
               <button
                 type="button"
                 role="switch"
-                aria-checked={prefs.lrcAnim}
-                className={`switch ${prefs.lrcAnim ? 'on' : ''}`}
-                onClick={() => patchPrefs({ lrcAnim: !prefs.lrcAnim })}
+                aria-checked={settings.lrcAnim}
+                className={`switch ${settings.lrcAnim ? 'on' : ''}`}
+                onClick={() => patchSettings({ lrcAnim: !settings.lrcAnim })}
               />
             </div>
 
@@ -1008,9 +979,9 @@ export const SettingsPage: React.FC = () => {
               <button
                 type="button"
                 role="switch"
-                aria-checked={prefs.lrcWordByWord}
-                className={`switch ${prefs.lrcWordByWord ? 'on' : ''}`}
-                onClick={() => patchPrefs({ lrcWordByWord: !prefs.lrcWordByWord })}
+                aria-checked={settings.lrcWordByWord}
+                className={`switch ${settings.lrcWordByWord ? 'on' : ''}`}
+                onClick={() => patchSettings({ lrcWordByWord: !settings.lrcWordByWord })}
               />
             </div>
 
@@ -1059,17 +1030,18 @@ export const SettingsPage: React.FC = () => {
             <div className="set-row">
               <div>
                 <div className="set-row-title">状态栏歌词</div>
-                <div className="set-row-sub">在系统菜单栏 / 任务栏托盘区域同步滚动单行歌词</div>
+                <div className="set-row-sub">{winState.platform === 'macos' ? '当前歌词显示在 macOS 菜单栏，暂停时清空。'
+                  : winState.platform === 'windows' ? '将鼠标停在 Windows 托盘图标上查看当前歌词。'
+                  : '当前歌词通过桌面系统的托盘提示显示。'}</div>
               </div>
               <button
                 type="button"
                 role="switch"
-                aria-checked={prefs.lrcStatusBar}
-                className={`switch ${prefs.lrcStatusBar ? 'on' : ''}`}
+                aria-checked={settings.lrcStatusBar}
+                className={`switch ${settings.lrcStatusBar ? 'on' : ''}`}
                 onClick={() => {
-                  const next = !prefs.lrcStatusBar;
-                  patchPrefs({ lrcStatusBar: next });
-                  ui.showToast(next ? '已开启状态栏歌词' : '已关闭状态栏歌词');
+                  const next = !settings.lrcStatusBar;
+                  patchSettings({ lrcStatusBar: next });
                 }}
               />
             </div>
@@ -1403,8 +1375,8 @@ export const SettingsPage: React.FC = () => {
       return true;
     });
 
-    const triggerLocalPreflight = async (fileName: string) => {
-      const res = await client.plugins.preflightImport({ fileName });
+    const triggerLocalPreflight = async () => {
+      const res = await client.plugins.preflightImport();
       if (res.ok) {
         ui.openModal({ kind: 'pluginImportPreflight', preflight: res.data });
       } else if (res.error.code !== 'CANCELLED') {
@@ -1477,18 +1449,11 @@ export const SettingsPage: React.FC = () => {
                   if (res.ok) {
                     const { updated, failed } = res.data;
                     if (failed.length > 0) {
-                      ui.showToast(
-                        `已更新 ${updated.length} 项；${failed.length} 项需要确认新增权限`
-                      );
-                      ui.openModal({
-                        kind: 'pluginPermission',
-                        pluginId: failed[0].pluginId,
-                        mode: 'update',
-                      });
+                      ui.showToast(`已更新 ${updated.length} 项，${failed.length} 项失败：${failed[0].error}`);
                     } else {
                       ui.showToast(`全部 ${updated.length} 个插件已更新完成`);
                     }
-                  }
+                  } else ui.showToast(res.error.message);
                 }}
               >
                 全部更新 ({updateCount})
@@ -1497,7 +1462,7 @@ export const SettingsPage: React.FC = () => {
             <button
               type="button"
               className="btn"
-              onClick={() => void triggerLocalPreflight('demo-catalog-v1.nmp')}
+              onClick={() => void triggerLocalPreflight()}
             >
               导入 .nmp / .js
             </button>
@@ -1601,8 +1566,8 @@ export const SettingsPage: React.FC = () => {
                           title="移除商店源"
                           aria-label={`移除商店源：${r.name}`}
                           onClick={async () => {
-                            await client.plugins.removeRepo({ repoId: r.id });
-                            ui.showToast(`已移除商店源「${r.name}」`);
+                            const result = await client.plugins.removeRepo({ repoId: r.id });
+                            ui.showToast(result.ok ? `已移除商店源「${r.name}」` : result.error.message);
                           }}
                         >
                           <TrashIcon size={13} />
@@ -1628,19 +1593,10 @@ export const SettingsPage: React.FC = () => {
                 <button
                   type="button"
                   className="btn"
-                  onClick={() => void triggerLocalPreflight('local-plugin.nmp')}
+                  onClick={() => void triggerLocalPreflight()}
                 >
-                  {client.isElectron ? '选择本地 .nmp / .js 文件' : '模拟 .nmp 安装'}
+                  选择本地 .nmp / .js 文件
                 </button>
-                {!client.isElectron && (
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => void triggerLocalPreflight('bad-signature.nmp')}
-                  >
-                    模拟坏包拦截
-                  </button>
-                )}
               </div>
             </div>
           </>
@@ -1928,8 +1884,11 @@ export const SettingsPage: React.FC = () => {
             type="button"
             className="set-text-btn"
             onClick={async () => {
-              await client.settings.resetShortcuts();
-              ui.showToast('已恢复默认全局快捷键');
+              const result = await client.settings.resetShortcuts();
+              if (!result.ok) ui.showToast(result.error.message);
+              else ui.showToast(result.data.globalShortcuts.some((binding) => binding.conflict)
+                ? '已恢复默认值，部分快捷键无法注册，请查看列表'
+                : '已恢复默认全局快捷键');
             }}
           >
             一键恢复默认
@@ -1954,7 +1913,6 @@ export const SettingsPage: React.FC = () => {
                   ui.setRecordingShortcutId(null);
                 }
                 patchSettings({ globalKeysEnabled: next });
-                ui.showToast(next ? '已启用全局快捷键' : '已暂停全局快捷键');
               }}
             />
           </div>
@@ -2056,11 +2014,7 @@ export const SettingsPage: React.FC = () => {
               role="switch"
               aria-checked={settings.minimizeToTray}
               className={`switch ${settings.minimizeToTray ? 'on' : ''}`}
-              onClick={() => {
-                const next = !settings.minimizeToTray;
-                patchSettings({ minimizeToTray: next });
-                ui.showToast(next ? '关闭主窗口时将最小化到托盘' : '关闭主窗口时将直接退出');
-              }}
+              onClick={() => patchSettings({ minimizeToTray: !settings.minimizeToTray })}
             />
           </div>
         </div>
@@ -2081,11 +2035,7 @@ export const SettingsPage: React.FC = () => {
               role="switch"
               aria-checked={settings.pagePreload}
               className={`switch ${settings.pagePreload ? 'on' : ''}`}
-              onClick={() => {
-                const next = !settings.pagePreload;
-                patchSettings({ pagePreload: next });
-                ui.showToast(next ? '已开启页面与列表预加载' : '已关闭页面与列表预加载');
-              }}
+              onClick={() => patchSettings({ pagePreload: !settings.pagePreload })}
             />
           </div>
           <div className="set-row">
@@ -2098,11 +2048,7 @@ export const SettingsPage: React.FC = () => {
               role="switch"
               aria-checked={settings.hdMediaCover}
               className={`switch ${settings.hdMediaCover ? 'on' : ''}`}
-              onClick={() => {
-                const next = !settings.hdMediaCover;
-                patchSettings({ hdMediaCover: next });
-                ui.showToast(next ? '已启用系统媒体控件高清封面' : '已关闭系统媒体控件高清封面');
-              }}
+              onClick={() => patchSettings({ hdMediaCover: !settings.hdMediaCover })}
             />
           </div>
           <div className="set-row">
@@ -2114,25 +2060,9 @@ export const SettingsPage: React.FC = () => {
               type="button"
               className="btn"
               onClick={async () => {
-                const res = await client.diagnostics.exportSummary();
-                if (res.ok) {
-                  try {
-                    const blob = new Blob([res.data.content], { type: 'application/json;charset=utf-8' });
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = res.data.fileName;
-                    document.body.appendChild(a);
-                    a.click();
-                    a.remove();
-                    URL.revokeObjectURL(url);
-                  } catch {
-                    // fallback toast only
-                  }
-                  ui.showToast(`已导出脱敏诊断报告：${res.data.fileName}`);
-                } else {
-                  ui.showToast(res.error.message);
-                }
+                const res = await client.diagnostics.saveSummary();
+                if (res.ok) ui.showToast(`已导出脱敏诊断报告：${res.data.fileName}`);
+                else if (res.error.code !== 'CANCELLED') ui.showToast(res.error.message);
               }}
             >
               导出诊断
@@ -2141,21 +2071,6 @@ export const SettingsPage: React.FC = () => {
         </div>
       </section>
     </>
-  );
-
-  const renderRoadmapPanel = (title: string, phase: string, desc: string) => (
-    <section>
-      <div className="set-sec-head">
-        <span className="set-group-title">{title}</span>
-        <span className="roadmap-pill">{phase}</span>
-      </div>
-      <div className="plug-empty">
-        <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-1)' }}>
-          {title}已按桌面端开发计划纳入{phase}
-        </div>
-        <div>{desc}</div>
-      </div>
-    </section>
   );
 
   const renderActivePanel = () => {
@@ -2230,11 +2145,6 @@ export const SettingsPage: React.FC = () => {
                             {t.icon}
                             <span className="sb-text">{t.label}</span>
                           </span>
-                          {t.roadmap && (
-                            <span className="roadmap-pill" style={{ fontSize: 10 }}>
-                              后续
-                            </span>
-                          )}
                         </button>
                       ))}
                     </div>

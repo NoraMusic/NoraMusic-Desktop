@@ -1,0 +1,53 @@
+import type { StorageEntry } from '../library/storage';
+import { NO_ARTWORK, type CloudCollectionChanges, type LibraryService } from '../library/libraryService';
+import { isSubscription, legacyLocalId, libraryTrack, same, type Baseline, type EntityMap, type Row } from './cloudEntities';
+
+export function applyCloudCollections(library: LibraryService, start: EntityMap, current: EntityMap, remote: EntityMap<Row>,
+  baseline: EntityMap<Baseline>, save: (baseline: Baseline[]) => StorageEntry): CloudCollectionChanges {
+  const tracks: CloudCollectionChanges['tracks'] = [];
+  const favorites: CloudCollectionChanges['favorites'] = [];
+  const playlists: CloudCollectionChanges['playlists'] = [];
+  const mirror: Baseline[] = [];
+  for (const [key, row] of remote) {
+    const before = start.get(key);
+    const latest = current.get(key);
+    if (isSubscription(row.type)) {
+      mirror.push({ row, local: before });
+      continue;
+    }
+    if (!same(before, latest)) {
+      // A user edit landed during the request. Retain their local edit and compare it to this baseline on the next run.
+      mirror.push({ row, local: before });
+      continue;
+    }
+    mirror.push({ row, local: row.value ? row : undefined });
+    if (same(latest, row)) continue;
+    if (row.type === 'favorite') {
+      if (row.value) {
+        const track = libraryTrack(row.value.track);
+        tracks.push(track);
+        favorites.push({ id: track.id, present: true });
+      } else if (latest?.type === 'favorite' && latest.value) {
+        favorites.push({ id: libraryTrack(latest.value.track).id, present: false });
+      }
+    } else if (row.type === 'library-playlist' || row.type === 'legacy-playlist') {
+      const id = row.type === 'legacy-playlist' ? legacyLocalId(row.id) : row.id;
+      if (!row.value) { playlists.push({ id }); continue; }
+      const previous = library.playlist(id)?.playlist;
+      const remoteTracks = row.value.tracks.map(libraryTrack);
+      tracks.push(...remoteTracks);
+      const ids = remoteTracks.map((track) => track.id);
+      // Keep this device's tracks and insert them at their prior positions when possible.
+      previous?.trackIds.forEach((trackId, index) => { if (trackId.startsWith('local:')) ids.splice(index, 0, trackId); });
+      playlists.push({ id, value: {
+        id, name: row.value.title, description: row.value.description, artwork: previous?.artwork ?? NO_ARTWORK,
+        artworkTrackId: previous?.artworkTrackId,
+        customArtwork: previous?.customArtwork,
+        curator: previous?.curator ?? '云同步', custom: true, trackIds: ids, trackCount: ids.length, subtitle: `${ids.length} 首歌曲`,
+      } });
+    }
+  }
+  // Preserve a paused category's baseline and outbox even when it wasn't read this run.
+  for (const [key, entry] of baseline) if (!remote.has(key)) mirror.push(entry);
+  return { tracks, favorites, playlists, storage: save(mirror) };
+}

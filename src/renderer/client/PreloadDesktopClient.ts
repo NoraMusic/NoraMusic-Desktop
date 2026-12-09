@@ -67,9 +67,26 @@ export class PreloadDesktopClient implements DesktopClient {
     retryCurrent: () => this.bridge.invoke<PlayerSnapshot>('player:retryCurrent'),
   };
 
+  audio: DesktopClient['audio'] = {
+    outputs: () => this.bridge.invoke('audio:outputs'),
+    setOutput: (deviceId) => this.bridge.invoke('audio:setOutput', { deviceId }),
+    assignOutput: (slot, deviceId) => this.bridge.invoke('audio:assignOutput', { slot, deviceId }),
+    toggleAB: () => this.bridge.invoke('audio:toggleAB'),
+    testOutput: (deviceId) => this.bridge.invoke('audio:testOutput', { deviceId }),
+    setSpectrum: (active) => this.bridge.invoke('audio:setSpectrum', { active }),
+    importEq: () => this.bridge.invoke('audio:importEq'),
+    exportEq: () => this.bridge.invoke('audio:exportEq'),
+    dlna: () => this.bridge.invoke('audio:dlna'),
+    scanDlna: () => this.bridge.invoke('audio:scanDlna'),
+    cast: (id) => this.bridge.invoke('audio:cast', { id }),
+  };
+
   queue: DesktopClient['queue'] = {
+    importPlaylist: () => this.bridge.invoke('queue:importPlaylist'),
+    exportPlaylist: () => this.bridge.invoke('queue:exportPlaylist'),
     list: () => this.bridge.invoke<QueueSnapshot>('queue:list'),
     enqueueNext: (input) => this.bridge.invoke<QueueSnapshot>('queue:enqueueNext', input),
+    enqueueBatch: (input) => this.bridge.invoke('queue:enqueueBatch', input),
     moveToTop: (input) => this.bridge.invoke<QueueSnapshot>('queue:moveToTop', input),
     remove: (input) => this.bridge.invoke<QueueSnapshot>('queue:remove', input),
     clearUpcoming: () => this.bridge.invoke<QueueSnapshot>('queue:clearUpcoming'),
@@ -79,13 +96,32 @@ export class PreloadDesktopClient implements DesktopClient {
   library: DesktopClient['library'] = {
     setFavorite: (input) => this.bridge.invoke<LibrarySnapshot>('library:setFavorite', input),
     createPlaylist: (input) => this.bridge.invoke<PlaylistSummary>('library:createPlaylist', input),
+    importPlaylist: () => this.bridge.invoke('library:importPlaylist'),
     deletePlaylist: (input) => this.bridge.invoke<LibrarySnapshot>('library:deletePlaylist', input),
     addToPlaylist: (input) => this.bridge.invoke<PlaylistSummary>('library:addToPlaylist', input),
     removeFromPlaylist: (input) => this.bridge.invoke<PlaylistSummary>('library:removeFromPlaylist', input),
+    pickPlaylistCover: (input) => this.bridge.invoke('library:pickPlaylistCover', input),
+    updatePlaylist: (input) => this.bridge.invoke('library:updatePlaylist', input),
+    reorderPlaylist: (input) => this.bridge.invoke('library:reorderPlaylist', input),
+    addTracksToPlaylist: (input) => this.bridge.invoke('library:addTracksToPlaylist', input),
+    removeTracksFromPlaylist: (input) => this.bridge.invoke('library:removeTracksFromPlaylist', input),
     getPlaylistDetail: (input) => this.bridge.invoke<PlaylistDetail>('library:getPlaylistDetail', input),
     importLocalFolder: (input) => this.bridge.invoke<LibrarySnapshot>('library:importLocalFolder', input),
     cancelLocalScan: () => this.bridge.invoke<void>('library:cancelLocalScan'),
+    rescanRoot: (input) => this.bridge.invoke('library:rescanRoot', input),
+    removeRoot: (input) => this.bridge.invoke('library:removeRoot', input),
     relocateLocalFile: (input) => this.bridge.invoke<LibrarySnapshot>('library:relocateLocalFile', input),
+    revealLocalFile: (key) => this.bridge.invoke('library:revealLocalFile', { key }),
+  };
+
+  together: DesktopClient['together'] = {
+    read: () => this.bridge.invoke('together:read'),
+    create: (input) => this.bridge.invoke('together:create', input),
+    join: (input) => this.bridge.invoke('together:join', input),
+    dispatch: (action) => this.bridge.invoke('together:dispatch', action),
+    align: () => this.bridge.invoke('together:align'),
+    copyRoomId: () => this.bridge.invoke('together:copyRoomId'),
+    leave: () => this.bridge.invoke('together:leave'),
   };
 
   catalog: DesktopClient['catalog'] = {
@@ -95,6 +131,7 @@ export class PreloadDesktopClient implements DesktopClient {
     getDiscover: (input) => this.bridge.invoke<DiscoverSnapshot>('catalog:getDiscover', input),
     getPlaylist: (input) => this.bridge.invoke<PlaylistDetail>('catalog:getPlaylist', input),
     getLyricsTimeline: (input) => this.bridge.invoke<LyricTimeline>('lyrics:getTimeline', input),
+    refreshLyrics: (input) => this.bridge.invoke<LyricTimeline>('lyrics:refresh', input),
     setLyricOffset: (input) => this.bridge.invoke<LyricTimeline>('lyrics:setOffset', input),
   };
 
@@ -129,14 +166,54 @@ export class PreloadDesktopClient implements DesktopClient {
     removeSource: (input) => this.bridge.invoke<SourcesSnapshot>('sources:removeSource', input),
   };
 
+  storage: DesktopClient['storage'] = {
+    read: () => this.bridge.invoke('storage:read'),
+    setDirectory: (kind, path) => this.bridge.invoke('storage:setDirectory', { kind, path }),
+    clearCache: (key) => this.bridge.invoke('storage:clearCache', { key }),
+    clearCacheTracks: (keys) => this.bridge.invoke('storage:clearCacheTracks', { keys }),
+    deleteDownloads: (keys) => this.bridge.invoke('storage:deleteDownloads', { keys }),
+    download: (input) => this.bridge.invoke('storage:download', input),
+    manageDownload: (id, action) => this.bridge.invoke('storage:manageDownload', { id, action }),
+    revealDownload: (taskId) => this.bridge.invoke('storage:revealDownload', { taskId }),
+  };
+
+  network: DesktopClient['network'] = {
+    read: () => this.bridge.invoke('network:read'),
+    save: (draft) => this.bridge.invoke('network:save', draft),
+    test: (draft) => this.bridge.invoke('network:testProxy', draft),
+  };
+
+  ai: DesktopClient['ai'] = {
+    read: () => this.bridge.invoke('ai:read'),
+    save: (draft) => this.bridge.invoke('ai:save', draft),
+    test: (draft) => this.bridge.invoke('ai:test', draft),
+    chat: (messages) => this.bridge.invoke('ai:chat', { messages }),
+  };
+
+  cloud: DesktopClient['cloud'] = {
+    read: () => this.bridge.invoke('cloud:read'),
+    testServer: (url) => this.bridge.invoke('cloud:testServer', url === undefined ? undefined : { url }),
+    saveServer: (url) => this.bridge.invoke('cloud:saveServer', { url }),
+    signIn: (input) => this.bridge.invoke('cloud:signIn', input),
+    register: (input) => this.bridge.invoke('cloud:register', input),
+    signOut: () => this.bridge.invoke('cloud:signOut'),
+    account: () => this.bridge.invoke('cloud:account'),
+    sync: () => this.bridge.invoke('cloud:sync'),
+  };
+
   settings: DesktopClient['settings'] = {
+    migrateLegacy: (patch) => this.bridge.invoke('settings:migrateLegacy', patch),
     read: () => this.bridge.invoke<DesktopSettings>('settings:read'),
     patch: (patch) => this.bridge.invoke<DesktopSettings>('settings:patch', patch),
     resetShortcuts: () => this.bridge.invoke<DesktopSettings>('settings:resetShortcuts'),
     resetLyrics: () => this.bridge.invoke<DesktopSettings>('settings:resetLyrics'),
+    importBackground: () => this.bridge.invoke<DesktopSettings>('settings:importBackground'),
+    useBackgroundPreset: (input) => this.bridge.invoke<DesktopSettings>('settings:useBackgroundPreset', input),
+    clearBackground: () => this.bridge.invoke<DesktopSettings>('settings:clearBackground'),
   };
 
   diagnostics: DesktopClient['diagnostics'] = {
+    saveSummary: () => this.bridge.invoke<{ fileName: string }>('diagnostics:saveSummary'),
     exportSummary: () => this.bridge.invoke<{ fileName: string; content: string }>('diagnostics:exportSummary'),
   };
 }

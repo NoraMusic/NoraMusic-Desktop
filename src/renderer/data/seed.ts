@@ -1,3 +1,8 @@
+import { DEFAULT_CLOUD_SETTINGS } from '../../shared/cloud';
+import { DEFAULT_AI_SETTINGS, DEFAULT_NETWORK_SETTINGS } from '../../shared/remoteSettings';
+import { DEFAULT_STORAGE_SETTINGS } from '../../shared/storageSettings';
+import { DEFAULT_AUDIO_SETTINGS } from '../../shared/audioSettings';
+import { DEFAULT_BACKGROUND, DEFAULT_LYRIC_BEHAVIOR } from '../../shared/settings';
 import mockRaw from './mockTracks.json';
 import {
   trackKeyToId,
@@ -209,6 +214,13 @@ export function createDefaultSettings(): DesktopSettings {
     accentIdx: 0,
     osStyle: typeof navigator !== 'undefined' && /win/i.test(navigator.userAgent) ? 'windows' : 'macos',
     glassLevel: 'standard',
+    ...DEFAULT_BACKGROUND,
+    ...DEFAULT_AUDIO_SETTINGS,
+    ...DEFAULT_NETWORK_SETTINGS,
+    ...DEFAULT_AI_SETTINGS,
+    ...DEFAULT_CLOUD_SETTINGS,
+    ...DEFAULT_STORAGE_SETTINGS,
+    ...DEFAULT_LYRIC_BEHAVIOR,
     prefQuality: 'flac24bit',
     crossfade: true,
     lyricOffsetMs: 0,

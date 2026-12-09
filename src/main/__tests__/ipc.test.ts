@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { validateIpcRequest } from '../contracts/ipc';
+import { canReadTopic, validateIpcRequest } from '../contracts/ipc';
 
 const trusted = {
   role: 'main' as const,
@@ -64,4 +64,103 @@ describe('IPC request policy', () => {
       validateIpcRequest('catalog:search', { requestId: '' }, trusted).ok
     ).toBe(false);
   });
+});
+
+it('only accepts proxy configuration and AI calls from the main window main frame', () => {
+  for (const channel of ['network:read', 'network:save', 'network:testProxy', 'ai:read', 'ai:save', 'ai:test', 'ai:chat']) {
+    expect(validateIpcRequest(channel, {}, trusted).ok).toBe(true);
+    expect(validateIpcRequest(channel, {}, { ...trusted, isMainFrame: false }).ok).toBe(false);
+    for (const role of ['mini', 'lyric'] as const) {
+      expect(validateIpcRequest(channel, {}, { ...trusted, role }).ok).toBe(false);
+    }
+  }
+});
+
+it('only publishes cloud account state and accepts cloud commands for the trusted main window', () => {
+  expect(canReadTopic('main', 'cloud.changed')).toBe(true);
+  for (const role of ['mini', 'lyric'] as const) {
+    expect(canReadTopic(role, 'cloud.changed')).toBe(false);
+  }
+  for (const channel of ['cloud:read', 'cloud:testServer', 'cloud:saveServer', 'cloud:signIn', 'cloud:register', 'cloud:signOut', 'cloud:account', 'cloud:sync']) {
+    expect(validateIpcRequest(channel, {}, trusted).ok).toBe(true);
+    expect(validateIpcRequest(channel, {}, { ...trusted, isMainFrame: false }).ok).toBe(false);
+    for (const role of ['mini', 'lyric'] as const) {
+      expect(validateIpcRequest(channel, {}, { ...trusted, role }).ok).toBe(false);
+    }
+  }
+});
+
+it('restricts legacy preference migration and native playlist import to the main window', () => {
+  for (const channel of ['settings:migrateLegacy', 'library:importPlaylist']) {
+    expect(validateIpcRequest(channel, {}, trusted).ok).toBe(true);
+    expect(validateIpcRequest(channel, {}, { ...trusted, isMainFrame: false }).ok).toBe(false);
+    for (const role of ['mini', 'lyric'] as const) {
+      expect(validateIpcRequest(channel, {}, { ...trusted, role }).ok).toBe(false);
+    }
+  }
+});
+
+it('bounds playlist, batch, and authorized-root operations to the main window and rejects path injection', () => {
+  const keys = [{ kind: 'local', fileId: 'file-1' }];
+  const valid = {
+    'queue:enqueueBatch': { keys, commandId: 'batch-1' },
+    'library:updatePlaylist': { playlistId: 'custom', patch: { name: 'Title', description: '', coverToken: null } },
+    'library:pickPlaylistCover': { playlistId: 'custom' },
+    'library:reorderPlaylist': { playlistId: 'custom', trackIds: ['local:file-1'] },
+    'library:addTracksToPlaylist': { playlistId: 'pl_fav', keys },
+    'library:removeTracksFromPlaylist': { playlistId: 'pl_fav', keys },
+    'library:rescanRoot': undefined,
+    'library:removeRoot': { rootId: 'root-1' },
+    'storage:clearCacheTracks': { keys },
+    'storage:deleteDownloads': { keys },
+    'storage:download': { keys, quality: 'flac' },
+  };
+  for (const [channel, input] of Object.entries(valid)) {
+    expect(validateIpcRequest(channel, input, trusted).ok).toBe(true);
+    for (const role of ['mini', 'lyric'] as const) expect(validateIpcRequest(channel, input, { ...trusted, role }).ok).toBe(false);
+  }
+  expect(validateIpcRequest('library:pickPlaylistCover', { playlistId: 'custom', path: '/fake' }, trusted).ok).toBe(false);
+  expect(validateIpcRequest('library:updatePlaylist', { playlistId: 'custom', patch: { coverToken: '/fake' } }, trusted).ok).toBe(false);
+  expect(validateIpcRequest('library:removeRoot', { rootId: '../music' }, trusted).ok).toBe(false);
+  expect(validateIpcRequest('queue:enqueueBatch', { keys: [] }, trusted).ok).toBe(false);
+  expect(validateIpcRequest('library:reorderPlaylist', { playlistId: 'custom', trackIds: ['local:file-1', 'local:file-1'] }, trusted).ok).toBe(false);
+});
+
+it('keeps room data and operations in the trusted main frame', () => {
+  const create = {
+    name: '一起听歌', type: 'duo', joinPolicy: 'code_required', accessCode: '测试码',
+    playbackPermission: 'all_members', songRequestPolicy: 'direct',
+  };
+  const valid = {
+    'together:read': undefined,
+    'together:create': create,
+    'together:join': { roomId: 'room_example', accessCode: '123456' },
+    'together:dispatch': { kind: 'move', roomItemId: 'item_one', afterItemId: null },
+    'together:align': undefined,
+    'together:copyRoomId': undefined,
+    'together:leave': undefined,
+  };
+  expect(canReadTopic('main', 'together.changed')).toBe(true);
+  for (const role of ['mini', 'lyric'] as const) expect(canReadTopic(role, 'together.changed')).toBe(false);
+  for (const [channel, input] of Object.entries(valid)) {
+    expect(validateIpcRequest(channel, input, trusted).ok).toBe(true);
+    expect(validateIpcRequest(channel, input, { ...trusted, isMainFrame: false }).ok).toBe(false);
+    for (const role of ['mini', 'lyric'] as const) expect(validateIpcRequest(channel, input, { ...trusted, role }).ok).toBe(false);
+  }
+
+  expect(validateIpcRequest('together:join', { roomId: '../rooms' }, trusted).ok).toBe(false);
+  expect(validateIpcRequest('together:join', { roomId: 'room_example', token: 'non-host-token' }, trusted).ok).toBe(false);
+  expect(validateIpcRequest('together:create', { ...create, accessCode: '短' }, trusted).ok).toBe(false);
+  expect(validateIpcRequest('together:create', { ...create, accessCode: '密'.repeat(22) }, trusted).ok).toBe(false);
+  expect(validateIpcRequest('together:align', { roomId: 'room_example' }, trusted).ok).toBe(false);
+  expect(validateIpcRequest('together:copyRoomId', 'arbitrary clipboard text', trusted).ok).toBe(false);
+  for (const input of [
+    { kind: 'seek', roomItemId: 'item_one', positionMs: 1.5 },
+    { kind: 'seek', roomItemId: 'item_one', positionMs: Infinity },
+    { kind: 'move', roomItemId: 'item_one', afterItemId: 'item_one' },
+    { kind: 'review', requestId: 'request_one', approve: 'true' },
+    { kind: 'chat', text: '嗨'.repeat(684) },
+    { kind: 'add', key: { kind: 'remote', platform: 'kw', trackId: 'one', url: 'https://example.test' } },
+    { kind: 'transfer', targetUserId: 'user_one', operationId: 'supplied-by-renderer' },
+  ]) expect(validateIpcRequest('together:dispatch', input, trusted).ok).toBe(false);
 });

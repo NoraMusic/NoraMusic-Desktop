@@ -76,6 +76,7 @@ export class DesktopRuntime {
       ...snapshot.windowState,
       role,
       isElectron: true,
+      platform: createEmptyBootstrapSnapshot(role).windowState.platform,
     };
     return { ok: true, data: snapshot };
   }
@@ -96,8 +97,8 @@ export class DesktopRuntime {
     const { themeMode, accentIdx, osStyle, glassLevel, dlStyle, dlSubMode, dlFontSize, dlAlign, dlUseCustomStyle } = settings;
     const appearance = { ...defaults, globalShortcuts: [], themeMode, accentIdx, osStyle, glassLevel, dlStyle, dlSubMode, dlFontSize, dlAlign, dlUseCustomStyle };
     if (role === 'mini') return appearance;
-    const { lrcFonts, lrcWeight, lrcColor, lrcShadow, lrcMaskOn, lrcMaskColor, lrcAlwaysSongInfo } = settings;
-    return { ...appearance, lrcFonts: [...lrcFonts], lrcWeight, lrcColor, lrcShadow, lrcMaskOn, lrcMaskColor, lrcAlwaysSongInfo };
+    const { lrcFonts, lrcWeight, lrcColor, lrcShadow, lrcMaskOn, lrcMaskColor, lrcAlwaysSongInfo, lrcAnim, lrcWordByWord } = settings;
+    return { ...appearance, lrcFonts: [...lrcFonts], lrcWeight, lrcColor, lrcShadow, lrcMaskOn, lrcMaskColor, lrcAlwaysSongInfo, lrcAnim, lrcWordByWord };
   }
 
   topicForRole<K extends TopicName>(role: WindowRole, topic: K, payload: TopicPayloadMap[K]): TopicPayloadMap[K] {
@@ -105,6 +106,10 @@ export class DesktopRuntime {
     if (topic === 'library.changed') return this.libraryForRole(role) as TopicPayloadMap[K];
     if (topic === 'settings.changed') return this.settingsForRole(role) as TopicPayloadMap[K];
     return payload;
+  }
+
+  lyricPlayback(): Pick<BootstrapSnapshot, 'player' | 'lyrics'> {
+    return { player: this.snapshotState.player, lyrics: this.snapshotState.lyrics };
   }
 
   snapshot(): BootstrapSnapshot {

@@ -1,5 +1,5 @@
 import type { ArtworkRef } from '../../shared';
-import { NO_ARTWORK } from '../library/libraryService';
+import { NO_ARTWORK } from '../../shared/playlistArtwork';
 import { sha256 } from '../plugin/artifact';
 import { boundedBody, hostname, httpsUrl, type NetworkBroker } from '../plugin/network';
 import { ARTWORK_TTL, ArtworkDiskCache, MAX_IMAGE_BYTES, type ArtworkData } from './artworkDiskCache';
@@ -11,17 +11,23 @@ interface ArtworkLease {
   lookupOrigins: Map<string, string>;
   allows: (origin: string) => boolean;
   signal: AbortSignal;
-  request?: Promise<Image | undefined>;
+  request?: Promise<ArtworkImage | undefined>;
   retryAt?: number;
 }
-interface Image extends ArtworkData { mime: string; expiresAt: number }
+export interface ArtworkImage extends ArtworkData { mime: string; expiresAt: number }
+
+export interface ArtworkSource {
+  url: string;
+  lookup: boolean;
+  lookupOrigins?: Record<string, string>;
+}
 
 const ACCEPT = 'image/png,image/jpeg,image/webp';
 const PNG = Buffer.from('89504e470d0a1a0a', 'hex');
 
 export class RemoteArtwork {
   private readonly leases = new Map<string, ArtworkLease>();
-  private readonly images = new Map<string, Image>();
+  private readonly images = new Map<string, ArtworkImage>();
   private readonly pending: Array<() => void> = [];
   private readonly cache?: ArtworkDiskCache;
   private active = 0;
@@ -31,10 +37,15 @@ export class RemoteArtwork {
   }
 
   issue(value: unknown, scope: string, signal: AbortSignal, allows: ArtworkLease['allows'], lookup = false, origins?: unknown): ArtworkRef {
-    if (typeof value !== 'string' || signal.aborted) return NO_ARTWORK;
+    return this.issueWithSource(value, scope, signal, allows, lookup, origins)?.artwork ?? NO_ARTWORK;
+  }
+
+  issueWithSource(value: unknown, scope: string, signal: AbortSignal, allows: ArtworkLease['allows'], lookup = false, origins?: unknown):
+    { artwork: ArtworkRef; source: ArtworkSource } | undefined {
+    if (typeof value !== 'string' || signal.aborted) return;
     let url: URL;
-    try { url = httpsUrl(value); } catch { return NO_ARTWORK; }
-    if (!allows(url.origin)) return NO_ARTWORK;
+    try { url = httpsUrl(value); } catch { return; }
+    if (!allows(url.origin)) return;
     const lookupOrigins = readLookupOrigins(lookup ? origins : undefined, allows);
     const cacheKey = sha256(JSON.stringify(lookupOrigins.size ? [lookup, url.href, [...lookupOrigins].sort()] : [lookup, url.href]));
     const id = sha256(JSON.stringify([scope, cacheKey]));
@@ -46,10 +57,13 @@ export class RemoteArtwork {
       this.leases.delete(earliest);
       this.images.delete(earliest);
     }
-    return { kind: 'remote', url: `app://noramusic/catalog-art/${id}` };
+    return {
+      artwork: { kind: 'remote', url: `app://noramusic/catalog-art/${id}` },
+      source: { url: url.href, lookup, ...(lookupOrigins.size && { lookupOrigins: Object.fromEntries(lookupOrigins) }) },
+    };
   }
 
-  async read(id: string): Promise<Image | undefined> {
+  async read(id: string): Promise<ArtworkImage | undefined> {
     const lease = this.leases.get(id);
     if (!lease || lease.signal.aborted || !lease.allows(lease.url.origin)) return;
     const cached = this.images.get(id);
@@ -72,7 +86,7 @@ export class RemoteArtwork {
     return await lease.request;
   }
 
-  private async load(lease: ArtworkLease): Promise<Image | undefined> {
+  private async load(lease: ArtworkLease): Promise<ArtworkImage | undefined> {
     const stored = await this.cache?.read(lease.cacheKey);
     if (lease.signal.aborted) return;
     if (stored?.origins.every(lease.allows)) {
@@ -87,7 +101,7 @@ export class RemoteArtwork {
     }
   }
 
-  private enqueue(lease: ArtworkLease): Promise<Image | undefined> {
+  private enqueue(lease: ArtworkLease): Promise<ArtworkImage | undefined> {
     return new Promise((resolve) => {
       const run = () => {
         this.active++;
@@ -98,7 +112,7 @@ export class RemoteArtwork {
     });
   }
 
-  private async download(lease: ArtworkLease): Promise<Image | undefined> {
+  private async download(lease: ArtworkLease): Promise<ArtworkImage | undefined> {
     try {
       const signal = AbortSignal.any([lease.signal, AbortSignal.timeout(5000)]);
       const origins = new Set<string>();

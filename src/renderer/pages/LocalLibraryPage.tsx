@@ -1,73 +1,36 @@
-import React, { useMemo, useState } from 'react';
-import type { TrackSummary } from '../../shared';
-import { useDesktopClient, useLibrarySnapshot } from '../client';
-import { usePreferences } from '../state/PreferencesContext';
+import React, { useState } from 'react';
+import { GIB, QUALITY_CHOICES } from '../../shared/storageSettings';
+import { useDesktopClient, useDesktopSettings, useLibrarySnapshot } from '../client';
+import { useStorage } from '../client/useStorage';
 import { useUI } from '../state/UIContext';
+import { useNavigation } from '../state/NavigationContext';
+import { useTrackActions } from '../state/useTrackActions';
 import { TrackList } from '../components/TrackList';
-import { CloseIcon, FolderPlusIcon, PlayIcon } from '../components/Icons';
-
-type LocalSubTab = 'all' | 'downloaded' | 'cached' | 'tasks' | 'missing';
+import { requireResult } from '../components/LibraryDialogs';
+import { FolderPlusIcon, PlayIcon } from '../components/Icons';
 
 export const LocalLibraryPage: React.FC = () => {
   const client = useDesktopClient();
   const library = useLibrarySnapshot();
   const ui = useUI();
-  const { prefs, completeDownloadTask, cancelDownloadTask, clearAllCache } = usePreferences();
-  const [tab, setTab] = useState<LocalSubTab>('all');
+  const storage = useStorage();
+  const settings = useDesktopSettings();
+  const { localTab: tab, setLocalTab: setTab } = useNavigation();
+  const { reportError, revealLabel } = useTrackActions();
+  const [startingScan, setStartingScan] = useState(false);
 
   const localTracks = library.local.tracks;
   const missingTracks = localTracks.filter((t) => t.localFileMissing);
   const playableTracks = localTracks.filter((t) => !t.localFileMissing);
   const scanJob = library.local.scanJob;
+  const scanning = startingScan || Boolean(scanJob?.active);
 
-  // Build lookup of known tracks from local + recent so downloaded/cached IDs resolve cleanly
-  const knownTrackMap = useMemo(() => {
-    const map = new Map<string, TrackSummary>();
-    for (const tr of localTracks) map.set(tr.id, tr);
-    for (const r of library.recentHistory) map.set(r.track.id, r.track);
-    return map;
-  }, [localTracks, library.recentHistory]);
+  const cachedTracks = storage.cached;
+  const downloadedTracks = [...new Map(storage.downloads.filter((task) => task.status === 'completed').map((task) => [task.track.id, task.track])).values()];
+  const activeTasksCount = storage.downloads.filter((task) => task.status === 'queued' || task.status === 'downloading').length;
+  const statusLabels = { queued: '等待下载', downloading: '下载中', completed: '已完成', cancelled: '已取消', failed: '失败' };
+  const bytes = (value: number) => value < 1024 ? `${value} B` : value < 1024 ** 2 ? `${(value / 1024).toFixed(1)} KiB` : `${(value / 1024 ** 2).toFixed(2)} MiB`;
 
-  const downloadedTracks = useMemo<TrackSummary[]>(() => {
-    const fromIds: TrackSummary[] = [];
-    for (const id of prefs.downloadedTrackIds) {
-      const existing = knownTrackMap.get(id);
-      if (existing) {
-        fromIds.push(existing);
-        continue;
-      }
-      const task = prefs.downloadTasks.find((t) => t.trackId === id);
-      if (task) {
-        fromIds.push({
-          key: { kind: 'local', fileId: task.trackId },
-          id: task.trackId,
-          title: task.title,
-          artists: [task.artist],
-          artistText: task.artist,
-          album: '已下载音频',
-          durationMs: 235_000,
-          artwork: { kind: 'asset', url: task.cover || '/assets/desktop/cover-1.jpg' },
-          qualityBadge: task.quality,
-        });
-      }
-    }
-    return fromIds;
-  }, [prefs.downloadedTrackIds, prefs.downloadTasks, knownTrackMap]);
-
-  const cachedTracks = useMemo<TrackSummary[]>(() => {
-    const list: TrackSummary[] = [];
-    for (const id of prefs.cachedTrackIds) {
-      const existing = knownTrackMap.get(id);
-      if (existing) list.push(existing);
-    }
-    // If user hasn't cleared cache and we have recent tracks, surface them as cached items
-    if (list.length === 0 && prefs.cacheUsedGb > 0 && library.recentHistory.length > 0) {
-      return library.recentHistory.slice(0, 6).map((r) => r.track);
-    }
-    return list;
-  }, [prefs.cachedTrackIds, prefs.cacheUsedGb, knownTrackMap, library.recentHistory]);
-
-  const activeTasksCount = prefs.downloadTasks.filter((t) => t.status === 'downloading').length;
 
   const handleImportLocalFolder = async () => {
     if (client.isElectron) {
@@ -92,6 +55,13 @@ export const LocalLibraryPage: React.FC = () => {
       startIndex: 0,
     });
     if (!res.ok) ui.showToast(res.error.message);
+  };
+  const scan = async (rootId?: string) => {
+    setStartingScan(true);
+    try {
+      const result = await client.library.rescanRoot(rootId ? { rootId } : undefined);
+      ui.showToast(result.ok ? '目录扫描已完成' : result.error.code === 'CANCELLED' ? '已取消扫描' : result.error.message);
+    } finally { setStartingScan(false); }
   };
 
   return (
@@ -160,6 +130,7 @@ export const LocalLibraryPage: React.FC = () => {
           <button
             type="button"
             className="btn primary"
+            disabled={scanning}
             onClick={() => void handleImportLocalFolder()}
           >
             <FolderPlusIcon size={14} />
@@ -172,10 +143,23 @@ export const LocalLibraryPage: React.FC = () => {
         <div className="local-roots-bar">
           <div className="local-root-chips">
             <span style={{ fontSize: 12, color: 'var(--text-3)' }}>已授权本地目录：</span>
+            {library.local.roots.length > 0 && <button type="button" className="btn" disabled={scanning}
+              onClick={() => void scan()}>全部重新扫描</button>}
             {library.local.roots.map((root) => (
-              <span key={root.rootId} className="mini-tag">
-                {root.displayName} · {root.trackCount} 首
-              </span>
+              <div key={root.rootId} className="local-root-chip">
+                <span>{root.displayName} · {root.trackCount} 首</span>
+                <button type="button" className="btn" disabled={scanning} aria-label={`重新扫描：${root.displayName}`}
+                  onClick={() => void scan(root.rootId)}>重新扫描</button>
+                <button type="button" className="btn" disabled={scanning} aria-label={`移除目录：${root.displayName}`}
+                  onClick={() => ui.openModal({
+                    kind: 'confirmLibraryAction', title: `移除「${root.displayName}」？`, label: '确认移除',
+                    description: '将从资料库、收藏和歌单移除该目录的曲目记录。磁盘上的原始音频文件会保留。',
+                    confirm: async () => {
+                      requireResult(await client.library.removeRoot({ rootId: root.rootId }));
+                      return '已移除本地目录';
+                    },
+                  })}>移除目录</button>
+              </div>
             ))}
           </div>
           <span style={{ fontSize: 12, color: 'var(--text-3)' }}>
@@ -187,7 +171,7 @@ export const LocalLibraryPage: React.FC = () => {
       {scanJob?.active && (
         <div className="route-row" role="status" aria-live="polite">
           <span style={{ fontSize: 13 }}>
-            正在扫描目录「{scanJob.rootName}」({scanJob.scanned}/{scanJob.total})…
+            正在扫描目录「{scanJob.rootName}」，已检查 {scanJob.scanned} 个音频文件…
           </span>
           <button
             type="button"
@@ -203,22 +187,26 @@ export const LocalLibraryPage: React.FC = () => {
         <>
           <div className="route-row" style={{ marginBottom: 14 }}>
             <span style={{ fontSize: 13, color: 'var(--text-2)' }}>
-              已缓存 <strong className="mono">{prefs.cacheUsedGb.toFixed(2)} GB</strong> /{' '}
-              <span className="mono">{prefs.cacheMaxGb} GB</span> · {cachedTracks.length} 首
+              已缓存 <strong className="mono">{(storage.cacheBytes / GIB).toFixed(2)} GB</strong> /{' '}
+              <span className="mono">{settings.cacheMaxGb} GB</span> · {cachedTracks.length} 首
             </span>
             <button
               type="button"
               className="danger-btn"
-              onClick={() => {
-                clearAllCache();
-                ui.showToast('已清除全部播放缓存');
-              }}
+              disabled={storage.cacheBytes === 0}
+              onClick={() => ui.openModal({
+                kind: 'confirmLibraryAction', title: '清除全部音频缓存？', label: '确认清除',
+                description: '已缓存的音频文件会从磁盘移除，重新播放时可再次缓存。',
+                confirm: async () => { requireResult(await client.storage.clearCache()); return '已清除音频缓存'; },
+              })}
             >
               清除缓存
             </button>
           </div>
           <TrackList
+            key="cached"
             tracks={cachedTracks}
+            localView="cached"
             emptyText="暂无缓存曲目，播放流媒体歌曲后将自动缓存至本地"
           />
         </>
@@ -226,14 +214,16 @@ export const LocalLibraryPage: React.FC = () => {
 
       {tab === 'downloaded' && (
         <TrackList
+          key="downloaded"
           tracks={downloadedTracks}
+          localView="downloaded"
           emptyText="暂无已下载曲目，可在任意歌曲右键菜单或歌单页点击「下载音频」"
         />
       )}
 
       {tab === 'tasks' && (
         <div>
-          {prefs.downloadTasks.length === 0 ? (
+          {storage.downloads.length === 0 ? (
             <div className="plug-empty">
               <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-1)' }}>
                 暂无下载任务
@@ -244,90 +234,49 @@ export const LocalLibraryPage: React.FC = () => {
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {prefs.downloadTasks.map((task) => (
-                <div key={task.id} className="route-row">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0, flex: 1 }}>
-                    <div className="t-thumb">
-                      <img
-                        className="img-fill"
-                        src={task.cover || '/assets/desktop/cover-1.jpg'}
-                        alt=""
-                      />
+              {storage.downloads.map((task) => {
+                const active = task.status === 'queued' || task.status === 'downloading';
+                const manage = async (action: 'retry' | 'cancel' | 'delete') => {
+                  const result = await client.storage.manageDownload(task.id, action);
+                  if (!result.ok) reportError(result.error, task.track);
+                  else if (action === 'delete') ui.showToast(`已删除《${task.track.title}》的下载任务`);
+                };
+                const requested = QUALITY_CHOICES.find((choice) => choice.value === task.requestedQuality)?.label;
+                const actual = QUALITY_CHOICES.find((choice) => choice.value === task.quality)?.label;
+                return <div key={task.id} className="route-row">
+                  <div className="t-thumb"><img className="img-fill" src={task.track.artwork.url} alt="" /></div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div className="set-row-title ellipsis">{task.track.title} · {task.track.artistText}</div>
+                    <div className="set-row-sub">
+                      {statusLabels[task.status]} · {actual}
+                      {requested && requested !== actual && `（请求 ${requested}）`}
+                      {' · '}{bytes(task.receivedBytes)}{task.totalBytes ? ` / ${bytes(task.totalBytes)}` : ''}
                     </div>
-                    <div style={{ minWidth: 0, flex: 1 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <span className="ellipsis" style={{ fontSize: 13.5, fontWeight: 600 }}>
-                          {task.title}
-                        </span>
-                        <span className="mini-tag mono">{task.quality}</span>
-                      </div>
-                      <div className="ellipsis" style={{ fontSize: 12, color: 'var(--text-3)', marginTop: 2 }}>
-                        {task.artist} · {task.size}
-                      </div>
-                      {task.status === 'downloading' && (
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 6 }}>
-                          <div className="dl-bar" style={{ flex: 1, maxWidth: 260 }}>
-                            <div className="dl-fill" style={{ width: `${task.progress}%` }} />
-                          </div>
-                          <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-2)' }}>
-                            {task.progress}%
-                          </span>
-                        </div>
-                      )}
-                    </div>
+                    {task.status === 'downloading' && <progress aria-label="下载进度" value={task.totalBytes ? Math.min(task.totalBytes, task.receivedBytes) : undefined} max={task.totalBytes ?? undefined} />}
+                    {task.message && <div className="set-row-sub" role="status">{task.message}</div>}
                   </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-                    {task.status === 'downloading' ? (
-                      <>
-                        <button
-                          type="button"
-                          className="set-text-btn"
-                          onClick={() => {
-                            completeDownloadTask(task.id);
-                            ui.showToast(`已完成下载：${task.title}`);
-                          }}
-                        >
-                          完成
-                        </button>
-                        <button
-                          type="button"
-                          className="ic-btn"
-                          aria-label="取消下载"
-                          title="取消下载"
-                          onClick={() => {
-                            cancelDownloadTask(task.id);
-                            ui.showToast(`已取消下载：${task.title}`);
-                          }}
-                        >
-                          <CloseIcon size={13} />
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <span className="mini-tag" style={{ color: '#28c840' }}>
-                          已完成
-                        </span>
-                        <button
-                          type="button"
-                          className="ic-btn"
-                          aria-label="播放"
-                          title="播放"
-                          onClick={() => {
-                            const found = knownTrackMap.get(task.trackId);
-                            if (found) {
-                              void client.player.playTrack({ key: found.key });
-                            } else {
-                              ui.showToast(`正在播放已下载曲目：${task.title}`);
-                            }
-                          }}
-                        >
-                          <PlayIcon size={13} />
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              ))}
+                  {active ? <button type="button" className="btn" onClick={() => void manage('cancel')}>取消</button> : <>
+                    {task.status === 'completed' ? <>
+                      <button type="button" className="ic-btn" aria-label={`播放 ${task.track.title}`} onClick={async () => {
+                      const result = await client.player.playTrack({ key: task.track.key });
+                      if (!result.ok) reportError(result.error, task.track);
+                      }}><PlayIcon size={13} /></button>
+                      <button type="button" className="btn" onClick={async () => {
+                        const result = await client.storage.revealDownload(task.id);
+                        if (!result.ok) reportError(result.error);
+                      }}>{revealLabel}</button>
+                    </> : <button type="button" className="btn" onClick={() => void manage('retry')}>重试</button>}
+                    <button type="button" className="btn" onClick={() => {
+                      if (task.status !== 'completed') { void manage('delete'); return; }
+                      ui.openModal({
+                        kind: 'confirmLibraryAction', title: '删除下载文件？', label: '确认删除',
+                        description: `将从磁盘删除《${task.track.title}》的这个下载版本及其附带歌词。`,
+                        confirm: async () => { requireResult(await client.storage.manageDownload(task.id, 'delete')); return '已删除下载文件'; },
+                      });
+                    }}>删除</button>
+                  </>}
+                </div>;
+              })}
             </div>
           )}
         </div>
@@ -335,7 +284,9 @@ export const LocalLibraryPage: React.FC = () => {
 
       {(tab === 'all' || tab === 'missing') && (
         <TrackList
+          key={tab}
           tracks={tab === 'missing' ? missingTracks : localTracks}
+          showAudioSpecs
           emptyText={
             tab === 'missing'
               ? '所有本地曲目路径均有效，没有缺失文件'

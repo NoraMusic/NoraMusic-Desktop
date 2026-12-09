@@ -1,20 +1,34 @@
 import { lookup } from 'node:dns/promises';
+import { request as httpRequest, type IncomingMessage, type RequestOptions as HttpOptions } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { isIP } from 'node:net';
+import { isIP, type Socket } from 'node:net';
+import { getCACertificates } from 'node:tls';
+import type { LookupAddress } from 'node:dns';
 import { Readable } from 'node:stream';
 import ipaddr from 'ipaddr.js';
 import { HostError } from '../runtime/hostError';
+import { bareHost, DIRECT, openTunnel, type ProxyRoute } from './proxyTunnel';
 
 type OriginPolicy = (origin: string) => void;
 export type RequestHeaderPolicy = 'default' | 'catalog' | 'lx';
-type RequestOptions = {
+export interface NetworkRouting {
+  trustSystemCert: boolean;
+  routes(url: URL, signal: AbortSignal): Promise<ProxyRoute[]>;
+}
+
+export type RequestOptions = {
   url: string;
-  method?: 'GET' | 'HEAD' | 'POST';
+  method?: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'DELETE';
   headers?: Record<string, string>;
   headerPolicy?: RequestHeaderPolicy;
   body?: string;
   signal?: AbortSignal;
   authorize: OriginPolicy;
+  // Reserved for explicit application settings. Plugin callers always use the public policy.
+  endpoint?: 'configured';
+  followRedirects?: false;
+  timeoutMs?: number;
+  routing?: NetworkRouting;
 };
 
 const ALLOWED = new Set(['accept', 'authorization', 'content-type', 'if-none-match', 'origin', 'range', 'referer', 'user-agent']);
@@ -24,46 +38,65 @@ const RESPONSE_HEADERS = ['accept-ranges', 'content-length', 'content-range', 'c
 
 export class NetworkBroker {
   private active = 0;
+  private routing?: () => NetworkRouting;
+
+  configure(routing: () => NetworkRouting): void {
+    this.routing = routing;
+  }
+
+  async prepareWebSocket(address: string, authorize: OriginPolicy, signal: AbortSignal) {
+    // Accept the HTTP form to reuse cloud endpoint checks and keep credentials scoped.
+    const url = configuredUrl(address);
+    authorize(url.origin);
+    const pins = await resolveTarget(url, 'configured', signal);
+    const routing = this.routing?.();
+    const ca = routing?.trustSystemCert ? systemCA() : undefined;
+    const routes = routing ? await routing.routes(url, signal) : [DIRECT];
+    signal.throwIfAborted();
+    authorize(url.origin);
+    const socket = await routedSocket(routes, pins, url, signal, ca);
+    return {
+      address: url.href.replace(/^http/, 'ws'),
+      options: { ...connectionOptions(pins, socket), ca, rejectUnauthorized: true },
+      close: () => socket?.destroy(),
+    };
+  }
 
   async request(options: RequestOptions): Promise<Response> {
     if (this.active >= 8) throw new HostError('UNKNOWN', '连接较多，请稍后重试。', true);
     this.active++;
     let releaseByStream = false;
     try {
-      let url = httpsUrl(options.url);
+      const parseUrl = options.endpoint === 'configured' ? configuredUrl : httpsUrl;
+      let url = parseUrl(options.url);
       let headers = requestHeaders(options.headers, options.headerPolicy);
       let method = options.method ?? 'GET';
-      let body = method === 'POST' ? options.body : undefined;
-      const signal = AbortSignal.any([AbortSignal.timeout(method === 'POST' ? 12_000 : 10 * 60_000), ...(options.signal ? [options.signal] : [])]);
+      let body = method === 'GET' || method === 'HEAD' ? undefined : options.body;
+      const signal = AbortSignal.any([AbortSignal.timeout(options.timeoutMs ?? (body ? 12_000 : 10 * 60_000)), ...(options.signal ? [options.signal] : [])]);
+      const routing = options.routing ?? this.routing?.();
+      const ca = routing?.trustSystemCert ? systemCA() : undefined;
       for (let hop = 0; hop <= 4; hop++) {
         signal.throwIfAborted();
         options.authorize(url.origin);
-        const pins = await withSignal(lookup(url.hostname, { all: true, verbatim: true }), AbortSignal.any([signal, AbortSignal.timeout(5_000)]));
-        if (!pins.length || pins.some(({ address }) => !isPublicAddress(address))) {
-          throw new HostError('UNKNOWN', '网络目标没有可用的公开地址。');
-        }
+        const pins = await resolveTarget(url, options.endpoint, signal);
+        const routes = url.protocol === 'http:' || !routing ? [DIRECT] : await routing.routes(url, signal);
         signal.throwIfAborted();
         options.authorize(url.origin);
-        const response = await new Promise<import('node:http').IncomingMessage>((resolve, reject) => {
-          const req = httpsRequest(url, {
-            method, headers: { ...headers, 'accept-encoding': 'identity' },
-            signal, agent: false,
-            // Connect to the checked addresses. The URL still supplies the TLS identity.
-            lookup: (_host, options, callback) => {
-              if (options.all) callback(null, pins);
-              else callback(null, pins[0].address, pins[0].family);
-            },
-          }, resolve);
-          req.setTimeout(10_000, () => req.destroy(new Error('HTTPS timeout')));
-          req.once('error', reject);
-          req.end(body);
-        });
+        const socket = await routedSocket(routes, pins, url, signal, ca);
+        let response: IncomingMessage;
+        try {
+          response = await requestOnce(url, method, body, headers, pins, socket, ca, signal, options.timeoutMs ?? 10_000);
+        } catch (error) {
+          socket?.destroy();
+          throw error;
+        }
         const status = response.statusCode ?? 502;
         if ([301, 302, 303, 307, 308].includes(status) && response.headers.location) {
           response.destroy();
-          const next = httpsUrl(new URL(response.headers.location, url).href);
+          if (options.followRedirects === false) throw new HostError('UNKNOWN', '配置的服务地址返回了重定向，请检查地址。');
+          const next = parseUrl(new URL(response.headers.location, url).href);
           if (next.origin !== url.origin) {
-            if (method === 'POST' && status === 307 || method === 'POST' && status === 308) {
+            if (body !== undefined && !([301, 302, 303].includes(status) && method === 'POST' || status === 303 && method === 'PUT')) {
               throw new HostError('UNKNOWN', '请求正文不能转发至其他域。');
             }
             headers = Object.fromEntries(Object.entries(headers).filter(([key]) => FORWARD.has(key)));
@@ -91,7 +124,8 @@ export class NetworkBroker {
         }
         const output = new Response(Readable.toWeb(response) as unknown as BodyInit, { status, headers: projected });
         releaseByStream = true;
-        response.once('close', () => this.active--);
+        if (response.closed) this.active--;
+        else response.once('close', () => this.active--);
         return output;
       }
       throw new HostError('UNKNOWN', '网络请求重定向次数过多。', true);
@@ -99,6 +133,96 @@ export class NetworkBroker {
       if (!releaseByStream) this.active--;
     }
   }
+}
+
+let cachedSystemCA: string[] | undefined;
+function systemCA(): string[] {
+  return cachedSystemCA ??= [...new Set([...getCACertificates('default'), ...getCACertificates('system')])];
+}
+
+async function resolveTarget(url: URL, policy: RequestOptions['endpoint'], signal: AbortSignal): Promise<LookupAddress[]> {
+  const host = bareHost(url.hostname);
+  const family = isIP(host);
+  const pins = family ? [{ address: host, family }] : await withSignal(lookup(host, { all: true, verbatim: true }),
+    AbortSignal.any([signal, AbortSignal.timeout(5_000)]));
+  const permits = url.protocol === 'http:' ? isPrivateAddress : (address: string) => isPublicAddress(address)
+    || policy === 'configured' && isPrivateAddress(address);
+  if (!pins.length || pins.some(({ address }) => !permits(address))) {
+    throw new HostError('UNKNOWN', url.protocol === 'http:' ? 'HTTP 只可用于设备本机或局域网服务器。' : '网络目标没有可用的授权地址。');
+  }
+  return pins;
+}
+
+async function routedSocket(routes: ProxyRoute[], pins: LookupAddress[], url: URL, signal: AbortSignal, ca?: string[]): Promise<Socket | undefined> {
+  let last: unknown;
+  const secure = url.protocol === 'https:';
+  const port = Number(url.port || (secure ? 443 : 80));
+  const tls = secure ? { hostname: bareHost(url.hostname), ca } : undefined;
+  for (const route of routes) {
+    if (route.kind === 'direct') return;
+    for (const pin of pins.slice(0, 4)) {
+      signal.throwIfAborted();
+      try {
+        return await openTunnel(route, pin, port, tls, AbortSignal.any([signal, AbortSignal.timeout(5_000)]), ca);
+      } catch (error) {
+        last = error;
+        if (error instanceof HostError && /认证|用户名/.test(error.message)) throw error;
+      }
+    }
+  }
+  if (last instanceof HostError) throw last;
+  throw networkFailure(last, '无法连接代理或通过代理建立安全连接。');
+}
+
+function requestOnce(url: URL, method: string, body: string | undefined, headers: Record<string, string>, pins: LookupAddress[],
+  socket: Socket | undefined, ca: string[] | undefined, signal: AbortSignal, idleMs: number): Promise<IncomingMessage> {
+  return new Promise((resolve, reject) => {
+    const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
+    const req = request(url, {
+      ...connectionOptions(pins, socket), method, headers: { ...headers, 'accept-encoding': 'identity',
+        ...(body !== undefined && { 'content-length': String(Buffer.byteLength(body)) }) }, signal,
+      ...(url.protocol === 'https:' ? { ca, rejectUnauthorized: true } : {}),
+    }, resolve);
+    req.setTimeout(idleMs, () => req.destroy(new DOMException('Request timed out', 'TimeoutError')));
+    req.once('error', reject);
+    req.end(body);
+  });
+}
+
+function connectionOptions(pins: LookupAddress[], socket?: Socket): HttpOptions {
+  return socket ? { createConnection: () => socket } : {
+    agent: false,
+    // Use only the checked addresses. TLS still verifies the original hostname.
+    lookup: (_host, options, callback) => {
+      if (options.all) callback(null, pins);
+      else callback(null, pins[0].address, pins[0].family);
+    },
+  };
+}
+
+export function configuredUrl(value: string): URL {
+  let url: URL;
+  try { url = new URL(value); } catch { throw new HostError('UNKNOWN', '请输入有效的服务地址。'); }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash || url.href.length > 4096
+    || !url.hostname || url.hostname.endsWith('.') || url.hostname.includes('*')) throw new HostError('UNKNOWN', '请输入有效的 HTTP 或 HTTPS 服务地址。');
+  return url;
+}
+
+export function configuredBase(value: string): string {
+  const url = configuredUrl(value);
+  if (url.search || /[?]/.test(url.href)) throw new HostError('UNKNOWN', '服务地址不能包含查询参数。');
+  return url.href.replace(/\/+$/, '');
+}
+
+export function networkFailure(error: unknown, fallback = '无法连接服务，请检查地址和网络设置。'): HostError {
+  if (error instanceof HostError) return error;
+  const problem = error as { code?: string; name?: string; cause?: { name?: string } } | null;
+  const code = problem?.code ?? '';
+  if (problem?.name === 'TimeoutError' || problem?.cause?.name === 'TimeoutError' || code === 'ETIMEDOUT') return new HostError('UNKNOWN', '连接超时，请重试。', true);
+  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return new HostError('UNKNOWN', '无法解析服务或代理的主机名。', true);
+  if (code === 'ECONNREFUSED') return new HostError('UNKNOWN', '服务或代理拒绝了连接。', true);
+  if (/CERT|TLS|SELF_SIGNED|VERIFY_LEAF|ISSUER/.test(code)) return new HostError('UNKNOWN', 'TLS 证书验证失败，请检查服务器证书和系统信任设置。', true);
+  return new HostError('UNKNOWN', fallback, true);
 }
 
 export function httpsUrl(value: string): URL {
@@ -121,6 +245,11 @@ function isPublicAddress(address: string): boolean {
   return parsed.kind() === 'ipv6'
     ? parsed.range() === 'unicast' && (parsed as ipaddr.IPv6).match(ipaddr.IPv6.parse('2000::'), 3)
     : parsed.range() === 'unicast';
+}
+
+function isPrivateAddress(address: string): boolean {
+  const parsed = ipaddr.process(address);
+  return ['loopback', 'private', 'uniqueLocal'].includes(parsed.range());
 }
 
 export function requestHeaders(input: unknown, policy: RequestHeaderPolicy = 'default'): Record<string, string> {
@@ -163,7 +292,7 @@ export async function boundedBody(response: Response, limit: number): Promise<Bu
   }
 }
 
-function withSignal<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+export function withSignal<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
     const abort = () => reject(signal.reason);
     signal.addEventListener('abort', abort, { once: true });

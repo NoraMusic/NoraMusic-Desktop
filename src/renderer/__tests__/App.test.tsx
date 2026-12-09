@@ -109,16 +109,16 @@ describe('NoraMusic Desktop Frontend (F01 / F02 / F03)', () => {
     // Open import local folder dialog and confirm
     fireEvent.click(screen.getByRole('button', { name: '导入本地目录' }));
     expect(await screen.findByText('授权并导入本地音乐目录')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '开始导入' }));
+    fireEvent.click(screen.getByRole('button', { name: '选择目录' }));
 
     await waitFor(() => {
-      expect(screen.getByText('夜曲 (本地 Hi-Res 专辑)')).toBeInTheDocument();
+      expect(screen.getByText(/^夜曲 \(本地收藏_/)).toBeInTheDocument();
     });
 
     // Click missing local file -> opens relocate modal -> confirm relocate
     fireEvent.click(screen.getByText(/文件缺失 · 点击重定位/));
     expect(await screen.findByText('重新定位缺失的本地文件')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '确认重定位' }));
+    fireEvent.click(screen.getByRole('button', { name: '选择音频文件' }));
 
     await waitFor(() => {
       expect(screen.queryByText(/文件缺失 · 点击重定位/)).not.toBeInTheDocument();

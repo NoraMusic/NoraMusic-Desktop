@@ -10,7 +10,7 @@ export class PlaybackLyrics {
   private closed = false;
 
   constructor(
-    private readonly library: Pick<LibraryService, 'lyrics'>,
+    private readonly library: Pick<LibraryService, 'lyrics'> & Partial<Pick<LibraryService, 'reloadLyrics'>>,
     private readonly catalog: Pick<CatalogService, 'getLyrics' | 'lyricsRevision'>,
     private readonly changed: (timeline: LyricTimeline) => void,
   ) {
@@ -33,7 +33,22 @@ export class PlaybackLyrics {
     return this.timeline;
   }
 
-  refresh(): void {
+  async reload(): Promise<LyricTimeline> {
+    this.request?.abort();
+    this.attemptedRevision = undefined;
+    const { playId, offsetMs } = this.timeline;
+    const key = this.track?.key;
+    const result = this.library.reloadLyrics
+      ? await this.library.reloadLyrics(key, playId, offsetMs)
+      : this.library.lyrics(key, playId, offsetMs);
+    if (this.timeline.playId !== playId || this.closed) return this.timeline;
+    this.timeline = { ...result, offsetMs: this.timeline.offsetMs };
+    this.changed(this.timeline);
+    await this.refresh();
+    return this.timeline;
+  }
+
+  refresh(): Promise<void> | undefined {
     const { track } = this;
     if (this.closed || track?.key.kind !== 'remote' || !this.timeline.playId || this.timeline.lines.length) return;
     const revision = this.catalog.lyricsRevision;
@@ -42,7 +57,7 @@ export class PlaybackLyrics {
     this.request?.abort();
     const request = new AbortController();
     this.request = request;
-    void this.catalog.getLyrics(track, request.signal).then((lines) => {
+    return this.catalog.getLyrics(track, request.signal).then((lines) => {
       if (request.signal.aborted || !lines.length) return;
       this.timeline = { ...this.timeline, source: 'provider', lines };
       this.changed(this.timeline);

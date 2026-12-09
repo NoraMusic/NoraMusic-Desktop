@@ -16,7 +16,7 @@ import { OFFICIAL_REPO_ID, Repositories, type RegistryEntry } from './repositori
 import { GuestRunner, type GuestRpc, type GuestTransportFactory } from './runnerClient';
 import type { CatalogProvider, CatalogService } from '../catalog/catalogService';
 import { inspectLx } from './lxMetadata';
-import { resolveSourcePackage, validateSourceReady } from './sourcePackage';
+import { resolveSourcePackage, sourceTrackRequest, validateSourceReady } from './sourcePackage';
 import type { RemoteMedia } from '../playback/mediaBroker';
 
 interface Version {
@@ -202,6 +202,19 @@ export class PluginService {
       playback.throwIfAborted();
       signal.throwIfAborted();
     } finally { this.scheduleIdle(live); }
+  }
+
+  preflightPlaybackSource(id: string, track: TrackSummary, quality: Quality, binding?: Record<string, unknown>): void {
+    const live = this.require(id);
+    const { manifest, principal } = live.artifact;
+    const source = manifest.source;
+    if (!source || source.mode === 'import') throw new HostError('SOURCE_REQUIRED', '请先选用一个音乐源。', true, 'chooseSource');
+    const permissions = manifest.permissions ?? [];
+    const ledger = new PermissionLedger(live.installation.grants);
+    if (!ledger.requiredGranted(id, principal, permissions)
+      || ledger.status(id, principal, permissions, source.mediaPermission) !== 'granted') throw requiredPermission(id);
+    this.requirePlaybackSource(id);
+    sourceTrackRequest(source, id, track, quality, binding);
   }
 
   async resolvePlaybackSource(
@@ -657,14 +670,13 @@ export class PluginService {
     const manifest = live.artifact.manifest;
     const generation = live.generation;
     const stops = (manifest.providers ?? []).map((metadata) => {
-      const call = async (method: CatalogMethod, input: object, signal: AbortSignal) => {
+      const call = async (method: CatalogMethod, input: object, signal: AbortSignal, isolated = method === 'getLyrics') => {
         let runner: GuestRunner | undefined;
-        const lyrics = method === 'getLyrics';
         try {
           signal.throwIfAborted();
           if (live.state !== 'ready') throw new DOMException('Cancelled', 'AbortError');
-          if (lyrics) {
-            // Cancelling a guest call closes its runner. Keep playlist and search calls on their own runner.
+          if (isolated) {
+            // Cancelling a guest call closes its runner. Isolate background requests from foreground catalog calls.
             runner = this.newRunner(live);
             await this.handshake(live, runner, signal);
           } else {
@@ -672,15 +684,15 @@ export class PluginService {
           }
           return await runner.invoke(method, { providerKey: metadata.key, input }, 4500, signal);
         } catch (error) {
-          if (!lyrics && !signal.aborted && (!runner || !runner.alive) && live.state === 'ready') {
+          if (!isolated && !signal.aborted && (!runner || !runner.alive) && live.state === 'ready') {
             live.lastError = errorResult(error);
             this.changed();
           }
           throw error;
         } finally {
-          if (lyrics) runner?.close();
+          if (isolated) runner?.close();
           if (runner && !runner.alive) this.runners.delete(runner);
-          if (!lyrics) this.scheduleIdle(live);
+          if (!isolated) this.scheduleIdle(live);
         }
       };
       const provider: CatalogProvider = {
@@ -689,8 +701,10 @@ export class PluginService {
           platforms: metadata.platforms, methods: metadata.methods, discoverSections: metadata.discoverSections,
           generation,
         },
+        artworkPrincipal: live.artifact.principal,
         allowsArtworkOrigin: (origin) => (manifest.permissions ?? []).some(({ key }) => this.canRequestOrigin(live, key, origin)),
         search: ({ signal, ...input }) => call('search', input, signal),
+        searchArtwork: ({ signal, ...input }) => call('search', input, signal, true),
         home: ({ signal, ...input }) => call('home', input, signal),
         discover: ({ signal, ...input }) => call('discover', input, signal),
         getPlaylist: ({ signal, ...input }) => call('getPlaylist', input, signal),

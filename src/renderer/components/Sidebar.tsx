@@ -10,6 +10,8 @@ import { useNavigation } from '../state/NavigationContext';
 import { useUI } from '../state/UIContext';
 import { ChevDownIcon, ChevRightIcon, CloseIcon, GearIcon, PlusIcon } from './Icons';
 import { CatalogSourceLogo, getCatalogSourceVisual } from './CatalogSourceBadge';
+import { useStorage } from '../client/useStorage';
+import { useTogether } from '../client/useTogether';
 
 export const Sidebar: React.FC = () => {
   const client = useDesktopClient();
@@ -19,18 +21,24 @@ export const Sidebar: React.FC = () => {
   const sourcesSnap = useSourcesSnapshot();
   const nav = useNavigation();
   const ui = useUI();
+  const storage = useStorage();
+  const together = useTogether();
 
   const [composing, setComposing] = useState(false);
   const [localInput, setLocalInput] = useState(nav.searchQuery);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const pillRef = useRef<HTMLDivElement | null>(null);
   const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const searchReqSeqRef = useRef(0);
+  const cancelSearchDebounce = () => {
+    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+    searchDebounceRef.current = null;
+  };
 
   // Sync external search query changes (e.g. "Go to Artist" or hot tag click)
   useEffect(() => {
     setLocalInput(nav.searchQuery);
-  }, [nav.searchQuery]);
+    return cancelSearchDebounce;
+  }, [nav.searchQuery, nav.searchSource, nav.view]);
 
   const activeCatalogPlugins = pluginsSnap.plugins.filter(
     (p) => p.kind === 'catalog' && p.installed && p.desiredEnabled && p.state === 'ready'
@@ -40,48 +48,31 @@ export const Sidebar: React.FC = () => {
   const searchSourceVisual = getCatalogSourceVisual(selectedSearchPlugin);
   const activeSource = sourcesSnap.sources.find((s) => s.active && s.supportedInV1);
   const updateCount = pluginsSnap.plugins.filter((p) => p.installed && p.hasUpdate).length;
-  const localTrackCount = library.local.tracks.length;
+  const activeDownloads = storage.downloads.filter(({ status }) => status === 'queued' || status === 'downloading').length;
 
-  const triggerCatalogSearch = (rawQuery: string, sourceOverride?: string) => {
-    const scopeId = sourceOverride ?? nav.searchSource;
-    const scope =
-      scopeId === 'all'
-        ? ({ kind: 'all' } as const)
-        : ({ kind: 'plugin', pluginId: scopeId } as const);
-    searchReqSeqRef.current += 1;
-    const requestId = `search_${Date.now()}_${searchReqSeqRef.current}`;
-    nav.setSearchQuery(rawQuery);
-    nav.go('search');
-    void client.catalog.search({
-      query: rawQuery,
-      scope,
-      cursor: null,
-      requestId,
-    });
+  const submitSearch = (query: string, source?: string) => {
+    cancelSearchDebounce();
+    nav.openSearch(query, source);
   };
 
   const handleInputChange = (val: string) => {
     setLocalInput(val);
     if (composing) return;
-    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
-    searchDebounceRef.current = setTimeout(() => {
-      triggerCatalogSearch(val);
-    }, 120);
+    cancelSearchDebounce();
+    searchDebounceRef.current = setTimeout(() => submitSearch(val), 120);
   };
 
   const handleCompositionEnd = (val: string) => {
     setComposing(false);
     setLocalInput(val);
-    triggerCatalogSearch(val);
+    submitSearch(val);
   };
 
   const handleClearSearch = (e: React.MouseEvent) => {
     e.stopPropagation();
+    cancelSearchDebounce();
     setLocalInput('');
     nav.setSearchQuery('');
-    if (nav.view === 'search') {
-      triggerCatalogSearch('');
-    }
     ui.searchInputRef.current?.focus();
   };
 
@@ -105,10 +96,10 @@ export const Sidebar: React.FC = () => {
       }),
     ];
     ui.openSelectMenu(anchor, items, nav.searchSource, (chosen) => {
-      nav.setSearchSource(chosen);
       if (nav.view === 'search' || localInput.trim()) {
-        triggerCatalogSearch(localInput, chosen);
+        submitSearch(localInput, chosen);
       } else {
+        nav.setSearchSource(chosen);
         const chosenPlugin = chosen === 'all' ? undefined : activeCatalogPlugins.find((p) => p.id === chosen);
         ui.showToast(`搜索范围已切换为：${getCatalogSourceVisual(chosenPlugin).label}`);
       }
@@ -280,13 +271,14 @@ export const Sidebar: React.FC = () => {
             placeholder="搜索"
             aria-label="搜索歌曲、歌手或歌单"
             value={localInput}
-            onCompositionStart={() => setComposing(true)}
+            onCompositionStart={() => { cancelSearchDebounce(); setComposing(true); }}
             onCompositionEnd={(e) => handleCompositionEnd(e.currentTarget.value)}
             onChange={(e) => handleInputChange(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !composing) {
-                triggerCatalogSearch(localInput);
+                submitSearch(localInput);
               } else if (e.key === 'Escape') {
+                cancelSearchDebounce();
                 setLocalInput('');
                 nav.setSearchQuery('');
                 e.currentTarget.blur();
@@ -342,32 +334,19 @@ export const Sidebar: React.FC = () => {
               <span className="sb-text">主页</span>
             </span>
           </button>
-          <button
-            type="button"
+          {capabilities.together && <button
+            type="button" id="nav-together" title="一起听"
             className={`sb-item ${isNavActive('together') ? 'active' : ''}`}
-            id="nav-together"
-            onClick={() => nav.go('together')}
-            title="一起听"
-          >
+            aria-current={isNavActive('together') ? 'page' : undefined}
+            onClick={() => nav.go('together')}>
             <span className="sb-left">
-              <svg
-                width="16"
-                height="16"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-                <circle cx="9" cy="7" r="4" />
-                <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
-                <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+                <path d="M3 14v-2a9 9 0 0 1 18 0v2M3 13h2a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2 2 2 0 0 1-2-2zm18 0h-2a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2 2 2 0 0 0 2-2z" />
               </svg>
               <span className="sb-text">一起听</span>
             </span>
-          </button>
+            {together.connection === 'connected' && <span className="together-online-dot" title="房间已连接" aria-label="房间已连接" />}
+          </button>}
         </div>
 
         <div className="sb-group">
@@ -463,35 +442,62 @@ export const Sidebar: React.FC = () => {
             </span>
           </button>
 
-          <button
-            type="button"
-            className={`sb-item ${isNavActive('local') ? 'active' : ''}`}
-            id="nav-local"
-            onClick={() => nav.go('local')}
-            title="本地音乐"
-          >
-            <span className="sb-left">
-              <svg
-                width="16"
-                height="16"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
+          <div className="sb-local-nav">
+            <button
+              type="button"
+              className={`sb-item ${isNavActive('local') ? 'active' : ''}`}
+              id="nav-local"
+              onClick={() => nav.setLocalTab('all')}
+              title="本地音乐"
+            >
+              <span className="sb-left">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                  strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+                <span className="sb-text">本地资料库</span>
+              </span>
+            </button>
+            {activeDownloads > 0 && (
+              <button
+                type="button"
+                className="sb-pill sb-download-badge"
+                id="sb-dl-badge"
+                title={`查看 ${activeDownloads} 个进行中的下载任务`}
+                aria-label={`查看 ${activeDownloads} 个进行中的下载任务`}
+                onClick={() => nav.setLocalTab('tasks')}
               >
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="7 10 12 15 17 10" />
-                <line x1="12" y1="15" x2="12" y2="3" />
-              </svg>
-              <span className="sb-text">本地资料库</span>
-            </span>
-            <span className="sb-pill" id="sb-dl-badge">
-              {localTrackCount}
-            </span>
-          </button>
+                {activeDownloads}
+              </button>
+            )}
+          </div>
         </div>
+        {library.playlists.some((playlist) => playlist.custom) && (
+          <div className="sb-group">
+            <div className="sb-label">自建歌单</div>
+            {library.playlists.filter((playlist) => playlist.custom).map((playlist) => (
+              <button
+                key={playlist.id}
+                type="button"
+                className={`sb-item ${nav.view === 'playlist_detail' && nav.playlistId === playlist.id ? 'active' : ''}`}
+                title={playlist.name}
+                aria-label={playlist.name}
+                onClick={() => nav.openPlaylist(playlist.id)}
+                onContextMenu={(event) => ui.openPlaylistContextMenu(event, playlist)}
+                onKeyDown={(event) => {
+                  if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) ui.openPlaylistContextMenu(event, playlist);
+                }}
+              >
+                <span className="sb-left">
+                  <img className="sb-playlist-cover" src={playlist.artwork.url} alt="" />
+                  <span className="sb-text">{playlist.name}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="sb-footer">

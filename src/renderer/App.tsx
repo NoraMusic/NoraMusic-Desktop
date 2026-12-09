@@ -1,7 +1,9 @@
 import React, { useEffect, useRef } from 'react';
+import { acceleratorFromEvent, normalizeAccelerator, RESERVED_SHORTCUTS } from '../shared/shortcuts';
 import type { WindowRole } from '../shared';
 import {
   DesktopProvider,
+  useCapabilities,
   useDesktopClient,
   useDesktopSettings,
   useLibrarySnapshot,
@@ -9,9 +11,11 @@ import {
   usePlayerSnapshot,
   useWindowState,
 } from './client';
+import { usePagePreload } from './client/pagePreload';
 import { NavigationProvider, useNavigation } from './state/NavigationContext';
-import { PreferencesProvider, usePreferences } from './state/PreferencesContext';
 import { UIProvider, useUI } from './state/UIContext';
+import { StorageProvider } from './client/useStorage';
+import { TogetherProvider } from './client/useTogether';
 import { Sidebar } from './components/Sidebar';
 import { Topbar } from './components/Topbar';
 import { PlayerDock } from './components/PlayerDock';
@@ -31,29 +35,9 @@ import { PlaylistDetailPage } from './pages/PlaylistDetailPage';
 import { MyPlaylistsPage } from './pages/MyPlaylistsPage';
 import { RecentPage } from './pages/RecentPage';
 import { LocalLibraryPage } from './pages/LocalLibraryPage';
-import { SettingsPage } from './pages/SettingsPage';
 import { TogetherPage } from './pages/TogetherPage';
+import { SettingsPage } from './pages/SettingsPage';
 import type { DesktopClient } from '../shared';
-
-function buildKeyCombo(e: KeyboardEvent): string | null {
-  const ignore = new Set(['Control', 'Shift', 'Alt', 'Meta']);
-  if (ignore.has(e.key)) return null;
-  const parts: string[] = [];
-  if (e.ctrlKey) parts.push('Ctrl');
-  if (e.metaKey) parts.push('Cmd');
-  if (e.altKey) parts.push('Alt');
-  if (e.shiftKey) parts.push('Shift');
-  const keyMap: Record<string, string> = {
-    ArrowLeft: 'Left',
-    ArrowRight: 'Right',
-    ArrowUp: 'Up',
-    ArrowDown: 'Down',
-    ' ': 'Space',
-  };
-  const k = keyMap[e.key] || (e.key.length === 1 ? e.key.toUpperCase() : e.key);
-  parts.push(k);
-  return parts.join('+');
-}
 
 function isTextInputElement(el: Element | null): boolean {
   if (!el) return false;
@@ -110,7 +94,8 @@ const MainShell: React.FC = () => {
   const library = useLibrarySnapshot();
   const winState = useWindowState();
   const nav = useNavigation();
-  const { prefs, toggleABDevice } = usePreferences();
+  usePagePreload(nav.discoverPlugin, nav.view === 'discover' ? nav.discoverTab : '');
+  const capabilities = useCapabilities();
   const ui = useUI();
 
   const viewportRef = useRef<HTMLElement | null>(null);
@@ -120,23 +105,23 @@ const MainShell: React.FC = () => {
   useEffect(() => {
     const winEl = document.getElementById('main-window');
     if (!winEl) return;
-    winEl.classList.toggle('has-global-bg', prefs.bgEnabled);
-    if (prefs.bgEnabled) {
-      const hex = prefs.bgSbColor;
+    winEl.classList.toggle('has-global-bg', settings.bgEnabled);
+    if (settings.bgEnabled) {
+      const hex = settings.bgSbColor;
       let rgb = '247, 247, 249';
       if (hex && /^#[0-9a-f]{6}$/i.test(hex)) {
         rgb = `${parseInt(hex.slice(1, 3), 16)}, ${parseInt(hex.slice(3, 5), 16)}, ${parseInt(hex.slice(5, 7), 16)}`;
       } else if (document.documentElement.dataset.theme === 'dark') {
         rgb = '24, 24, 28';
       }
-      const alpha = Math.max(0, Math.min(1, prefs.bgSbOpacity / 100));
+      const alpha = Math.max(0, Math.min(1, settings.bgSbOpacity / 100));
       winEl.style.setProperty('--sb-custom-bg', `rgba(${rgb}, ${alpha.toFixed(2)})`);
-      winEl.style.setProperty('--sb-custom-blur', `blur(${prefs.bgSbBlur}px)`);
+      winEl.style.setProperty('--sb-custom-blur', `blur(${settings.bgSbBlur}px)`);
     } else {
       winEl.style.removeProperty('--sb-custom-bg');
       winEl.style.removeProperty('--sb-custom-blur');
     }
-  }, [prefs.bgEnabled, prefs.bgSbColor, prefs.bgSbOpacity, prefs.bgSbBlur, settings.themeMode]);
+  }, [settings.bgEnabled, settings.bgSbColor, settings.bgSbOpacity, settings.bgSbBlur, settings.themeMode]);
 
   // Restore saved scroll position when view/tab changes
   useEffect(() => {
@@ -221,6 +206,7 @@ const MainShell: React.FC = () => {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       // 1. Shortcut recording mode
       if (ui.recordingShortcutId) {
         e.preventDefault();
@@ -228,16 +214,18 @@ const MainShell: React.FC = () => {
           ui.setRecordingShortcutId(null);
           return;
         }
-        const combo = buildKeyCombo(e);
+        const mac = winState.platform === 'macos' || (!client.isElectron && /mac/i.test(navigator.userAgent));
+        const combo = acceleratorFromEvent(e, mac);
         if (!combo) return;
-        const next = settings.globalShortcuts.map((sc) => {
-          if (sc.id === ui.recordingShortcutId) return { ...sc, keys: combo };
-          if (sc.keys === combo) return { ...sc, keys: '' };
-          return sc;
+        if (RESERVED_SHORTCUTS.has(combo) || settings.globalShortcuts.some((sc) => sc.id !== ui.recordingShortcutId && normalizeAccelerator(sc.keys, mac) === combo)) {
+          ui.showToast('该组合键已被使用，请选择其他组合。');
+          return;
+        }
+        const next = settings.globalShortcuts.map((sc) => sc.id === ui.recordingShortcutId ? { ...sc, keys: combo } : sc);
+        void client.settings.patch({ globalShortcuts: next }).then((result) => {
+          if (result.ok) ui.setRecordingShortcutId(null);
+          else ui.showToast(result.error.message);
         });
-        void client.settings.patch({ globalShortcuts: next });
-        ui.setRecordingShortcutId(null);
-        ui.showToast(`快捷键已更新为 ${combo}`);
         return;
       }
 
@@ -250,10 +238,11 @@ const MainShell: React.FC = () => {
       }
 
       // 3. Alt+O switches A/B output devices when no modal is open
-      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'o' && !ui.modal) {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyO' || e.key.toLowerCase() === 'o') && !e.repeat && !e.shiftKey && !ui.modal && !isTextInputElement(document.activeElement)) {
         e.preventDefault();
-        const res = toggleABDevice();
-        ui.showToast(`已切换至输出设备 ${res.active}：${res.device}`);
+        void client.audio.toggleAB().then((result) => {
+          ui.showToast(result.ok ? `已切换至设备 ${result.data.active}：${result.data.device}` : result.error.message);
+        });
         return;
       }
 
@@ -274,6 +263,7 @@ const MainShell: React.FC = () => {
           return;
         }
         if (ui.contextMenu || ui.selectMenu) {
+          ui.contextMenu?.trigger.focus({ preventScroll: true });
           ui.closeFloatingMenus(true);
           return;
         }
@@ -294,10 +284,11 @@ const MainShell: React.FC = () => {
       if (ui.modal) return;
 
       // 5. Global shortcut bindings (when enabled)
-      if (settings.globalKeysEnabled && (e.ctrlKey || e.altKey || e.metaKey)) {
-        const combo = buildKeyCombo(e);
+      if (!client.isElectron && settings.globalKeysEnabled) {
+        const mac = /mac/i.test(navigator.userAgent);
+        const combo = acceleratorFromEvent(e, mac);
         if (combo) {
-          const matched = settings.globalShortcuts.find((sc) => sc.keys === combo);
+          const matched = settings.globalShortcuts.find((sc) => normalizeAccelerator(sc.keys, mac) === combo);
           if (matched) {
             e.preventDefault();
             void runGlobalAction(matched.id);
@@ -388,8 +379,6 @@ const MainShell: React.FC = () => {
     switch (nav.view) {
       case 'discover':
         return <DiscoverPage />;
-      case 'together':
-        return <TogetherPage />;
       case 'search':
         return <SearchPage />;
       case 'playlist_detail':
@@ -400,6 +389,8 @@ const MainShell: React.FC = () => {
         return <RecentPage />;
       case 'local':
         return <LocalLibraryPage />;
+      case 'together':
+        return <TogetherPage />;
       case 'settings':
         return <SettingsPage />;
       default:
@@ -416,7 +407,7 @@ const MainShell: React.FC = () => {
       <div
         id="main-window"
         className={`window ${ui.sidebarCollapsed ? 'sidebar-collapsed' : ''} ${
-          prefs.bgEnabled ? 'has-global-bg' : ''
+          settings.bgEnabled ? 'has-global-bg' : ''
         }`}
         onDragEnter={handleDragEnter}
         onDragOver={handleDragOver}
@@ -425,13 +416,13 @@ const MainShell: React.FC = () => {
       >
         <div
           id="global-bg-layer"
-          className={`global-bg-layer ${prefs.bgEnabled ? 'on' : ''}`}
+          className={`global-bg-layer ${settings.bgEnabled ? 'on' : ''}`}
           aria-hidden="true"
         >
-          {prefs.bgEnabled &&
-            (prefs.bgIsVideo ? (
+          {settings.bgEnabled &&
+            (settings.bgIsVideo ? (
               <video
-                src={prefs.bgSrc}
+                src={settings.bgSrc}
                 autoPlay
                 loop
                 muted
@@ -440,21 +431,21 @@ const MainShell: React.FC = () => {
                   width: '100%',
                   height: '100%',
                   objectFit: 'cover',
-                  opacity: prefs.bgOpacity / 100,
-                  filter: `blur(${prefs.bgBlur}px) brightness(${prefs.bgBrightness}%)`,
+                  opacity: settings.bgOpacity / 100,
+                  filter: `blur(${settings.bgBlur}px) brightness(${settings.bgBrightness}%)`,
                   transform: 'scale(1.06)',
                 }}
               />
             ) : (
               <img
-                src={prefs.bgSrc}
+                src={settings.bgSrc}
                 alt=""
                 style={{
                   width: '100%',
                   height: '100%',
                   objectFit: 'cover',
-                  opacity: prefs.bgOpacity / 100,
-                  filter: `blur(${prefs.bgBlur}px) brightness(${prefs.bgBrightness}%)`,
+                  opacity: settings.bgOpacity / 100,
+                  filter: `blur(${settings.bgBlur}px) brightness(${settings.bgBrightness}%)`,
                   transform: 'scale(1.06)',
                 }}
               />
@@ -478,7 +469,7 @@ const MainShell: React.FC = () => {
         <Topbar />
         <PlayerDock />
         <QueueDrawer />
-        {prefs.aiOrbEnabled && (
+        {capabilities.aiAssistant && settings.aiShowOrb && (
           <button
             id="ai-orb"
             type="button"
@@ -529,25 +520,23 @@ export interface AppProps {
 export const App: React.FC<AppProps> = ({ client, role = 'main' }) => {
   return (
     <DesktopProvider client={client} role={role}>
-      <PreferencesProvider>
-        <NavigationProvider>
-          <UIProvider>
-            {role === 'mini' ? (
-              <div className="standalone-role-root">
-                <LiquidRefractFilter />
-                <MiniWindow standalone />
-              </div>
-            ) : role === 'lyric' ? (
-              <div className="standalone-role-root">
-                <LiquidRefractFilter />
-                <DesktopLyric standalone />
-              </div>
-            ) : (
-              <MainShell />
-            )}
-          </UIProvider>
-        </NavigationProvider>
-      </PreferencesProvider>
+      <NavigationProvider>
+        <UIProvider>
+          {role === 'mini' ? (
+            <div className="standalone-role-root">
+              <LiquidRefractFilter />
+              <MiniWindow standalone />
+            </div>
+          ) : role === 'lyric' ? (
+            <div className="standalone-role-root">
+              <LiquidRefractFilter />
+              <DesktopLyric standalone />
+            </div>
+          ) : (
+            <StorageProvider><TogetherProvider><MainShell /></TogetherProvider></StorageProvider>
+          )}
+        </UIProvider>
+      </NavigationProvider>
     </DesktopProvider>
   );
 };

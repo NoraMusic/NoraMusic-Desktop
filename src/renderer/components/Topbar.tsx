@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo } from 'react';
 import type { DiscoverSection } from '../../shared';
-import { useDesktopClient, useDesktopSettings, usePluginsSnapshot } from '../client';
+import { useCapabilities, useDesktopClient, useDesktopSettings, usePluginsSnapshot } from '../client';
 import { useNavigation } from '../state/NavigationContext';
-import { usePreferences } from '../state/PreferencesContext';
+import { useCloud } from '../client/useCloud';
 import { useUI } from '../state/UIContext';
 import { ChevLeftIcon, ChevRightIcon } from './Icons';
 
@@ -17,7 +17,9 @@ export const Topbar: React.FC = () => {
   const settings = useDesktopSettings();
   const pluginsSnap = usePluginsSnapshot();
   const nav = useNavigation();
-  const { prefs } = usePreferences();
+  const cloud = useCloud();
+  const canSignIn = useCapabilities().cloudSync;
+  const accountName = cloud.account?.nickname || cloud.account?.email;
   const ui = useUI();
 
   const visibleDiscoverTabs = useMemo(() => {
@@ -144,38 +146,16 @@ export const Topbar: React.FC = () => {
               <rect x="12" y="12" width="7" height="5" rx="1" fill="currentColor" />
             </svg>
           </button>
-          <button
-            type="button"
-            className="ic-btn"
-            onClick={() => ui.openModal({ kind: 'recognize' })}
-            title="听歌识曲"
-            aria-label="听歌识曲"
-          >
-            <svg
-              width="15"
-              height="15"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z" />
-              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-              <line x1="12" y1="19" x2="12" y2="22" />
-            </svg>
-          </button>
-          <button
+          {canSignIn && <button
             id="tb-login-btn"
             type="button"
-            className={`tb-login-btn ${prefs.loggedIn ? 'logged' : ''}`}
+            className={`tb-login-btn ${accountName ? 'logged' : ''}`}
             onClick={() => ui.openModal({ kind: 'login' })}
             title="登录账号与云同步"
             aria-label="本地资料库与云同步状态"
           >
-            {prefs.loggedIn ? (
-              <span className="avatar-dot">{prefs.userName.slice(0, 1).toUpperCase()}</span>
+            {accountName ? (
+              <span className="avatar-dot">{accountName.slice(0, 1).toUpperCase()}</span>
             ) : (
               <span style={{ display: 'inline-flex', alignItems: 'center' }}>
                 <svg
@@ -193,8 +173,8 @@ export const Topbar: React.FC = () => {
                 </svg>
               </span>
             )}
-            <span>{prefs.loggedIn ? prefs.userName : '登录'}</span>
-          </button>
+            <span>{accountName ? accountName : '登录'}</span>
+          </button>}
         </div>
 
         {settings.osStyle === 'windows' && (

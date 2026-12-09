@@ -66,7 +66,9 @@ void app.whenReady().then(async () => {
     pickFolder: async () => library,
     pickFile: async () => fixtureNetwork.selectedFile,
   };
-  const host = new DesktopHost(desktopRoot, dataDir, dialog, false, live ?? fixtureNetwork, publishers);
+  const host = new DesktopHost(desktopRoot, dataDir, dialog, false, live ?? fixtureNetwork, publishers, {
+    cache: join(profile, 'test-cache'), download: join(profile, 'test-downloads'),
+  });
   try {
     await host.start();
     const main = BrowserWindow.getAllWindows().find((window) => window.getBounds().width > 720)!;
@@ -145,6 +147,8 @@ void app.whenReady().then(async () => {
       console.log('PASS real Electron restart, SQLite state, lyrics and resume from saved position');
       await restorePlugins(verify);
     } else {
+      // These plugin checks exercise fresh source requests and consent, independently of offline playback.
+      await invoke('settings:patch', { autoCache: false });
       await smokePlugins(verify);
       const snapshot = await invoke<LibrarySnapshot>('library:importLocalFolder');
       const track = snapshot.local.tracks.find(({ title }) => title === '本地测试');
@@ -166,6 +170,12 @@ void app.whenReady().then(async () => {
       const relocated = await invoke<LibrarySnapshot>('library:relocateLocalFile', { fileId: track.key.fileId });
       const current = relocated.local.tracks.find(({ id }) => id === track.id);
       assert(current && !current.localFileMissing);
+      const playlistFile = join(profile, '导入歌单.m3u8');
+      await writeFile(playlistFile, `#EXTM3U\n${relinked}\nmissing.flac\n`);
+      fixtureNetwork.selectedFile = playlistFile;
+      const fileImport = await invoke<{ playlist: PlaylistSummary; unmatched: number }>('library:importPlaylist');
+      assert.deepEqual(fileImport.playlist.trackIds, [track.id]);
+      assert.equal(fileImport.unmatched, 1);
       await invoke('library:setFavorite', { key: track.key, favorite: true });
       const playlist = await invoke<PlaylistSummary>('library:createPlaylist', { name: '测试收藏歌单' });
       await invoke('library:addToPlaylist', { playlistId: playlist.id, key: track.key });

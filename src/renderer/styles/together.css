@@ -1,0 +1,1097 @@
+/* =========================================================================
+   NoraMusic Desktop · Listen Together (一起听)
+   Apple Music Editorial Liquid Glass · Light / Dark / Global Background
+   ========================================================================= */
+
+.together-page {
+  width: 100%;
+  min-width: 0;
+  max-width: 1200px;
+  margin-inline: auto;
+  container-type: inline-size;
+  display: grid;
+  align-content: start;
+  gap: 20px;
+}
+
+.together-page > .page-header {
+  margin-bottom: 0;
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+
+.together-page-title {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.together-page-sub {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.together-account-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 240px;
+  height: 32px;
+  padding: 0 12px 0 5px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: var(--surface-1);
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.together-account-avatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+/* Panels & Global Background Glass Support */
+.together-panel {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+  gap: 16px;
+  padding: clamp(18px, 2.4cqi, 24px);
+  border: 1px solid var(--hairline);
+  border-radius: 16px;
+  background: var(--surface-1);
+}
+
+.window.has-global-bg .together-panel {
+  background: rgba(255, 255, 255, 0.58);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+[data-theme="dark"] .window.has-global-bg .together-panel {
+  background: rgba(28, 28, 32, 0.56);
+}
+
+.window.has-global-bg .together-recent-card,
+.window.has-global-bg .together-room-id-pill,
+.window.has-global-bg .together-picker {
+  background: rgba(255, 255, 255, 0.48);
+}
+
+[data-theme="dark"] .window.has-global-bg .together-recent-card,
+[data-theme="dark"] .window.has-global-bg .together-room-id-pill,
+[data-theme="dark"] .window.has-global-bg .together-picker {
+  background: rgba(20, 20, 24, 0.48);
+}
+
+.together-panel h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 1.3;
+  color: var(--text-1);
+  overflow-wrap: anywhere;
+}
+
+.together-panel p {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.together-panel small {
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.together-page :is(button, .input):disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+
+.together-page .together-error {
+  color: var(--accent-text);
+  font-size: 12.5px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.together-banner-error {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  border: 1px solid rgba(250, 35, 59, 0.2);
+}
+
+.together-panel .btn,
+.together-panel .danger-btn {
+  min-height: 32px;
+  flex-shrink: 0;
+}
+
+/* Signed-out & Connecting Hero State */
+.together-entry-state {
+  width: 100%;
+  max-width: 560px;
+  margin: 28px auto 0;
+  padding: 36px 32px;
+  justify-items: center;
+  text-align: center;
+  gap: 14px;
+}
+
+.together-entry-state h2 {
+  font-size: 22px;
+  letter-spacing: -0.025em;
+}
+
+.together-entry-state p {
+  max-width: 420px;
+  font-size: 13.5px;
+}
+
+.together-entry-emblem {
+  width: 64px;
+  height: 64px;
+  border-radius: 20px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: inset 0 0 0 1px rgba(250, 35, 59, 0.16);
+  margin-bottom: 4px;
+}
+
+.together-entry-emblem.connecting {
+  animation: together-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes together-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(250, 35, 59, 0.24), inset 0 0 0 1px rgba(250, 35, 59, 0.22);
+  }
+  50% {
+    box-shadow: 0 0 0 12px rgba(250, 35, 59, 0), inset 0 0 0 1px rgba(250, 35, 59, 0.22);
+  }
+}
+
+.together-feature-pills {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin: 4px 0 6px;
+}
+
+.together-feature-pills span {
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+/* Lobby Grid & Cards */
+.together-lobby-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  align-items: stretch;
+  gap: 18px;
+}
+
+.together-card {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.together-card-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.together-card-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background: var(--surface-2);
+  color: var(--text-1);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.together-card-icon.accent {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.together-card-head-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.together-card-head-text p {
+  font-size: 12.5px;
+  color: var(--text-3);
+}
+
+.together-form {
+  min-width: 0;
+}
+
+.together-form-body {
+  display: grid;
+  gap: 14px;
+  align-content: start;
+  flex: 1 1 auto;
+}
+
+.together-field,
+.together-form-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.together-field-label {
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.together-form-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.together-page .input {
+  height: 38px;
+  border-radius: 10px;
+  padding: 0 12px;
+  font-size: 13.5px;
+  border-color: var(--hairline-strong);
+  background: var(--canvas-bg);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
+
+.together-page .input::placeholder {
+  color: var(--text-3);
+  opacity: 0.75;
+}
+
+.together-page .input:hover:not(:disabled):not(:focus) {
+  border-color: var(--text-3);
+}
+
+.together-select {
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+  padding-right: 34px !important;
+  font-weight: 500;
+  color-scheme: light dark;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236e6e73' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 11px center;
+  background-size: 13px 13px;
+}
+
+[data-theme="dark"] .together-select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23b4b4ba' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+}
+
+.together-join-tip {
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.together-card-footer {
+  display: flex;
+  justify-content: flex-start;
+  padding-top: 4px;
+  margin-top: auto;
+}
+
+.together-submit-btn {
+  height: 38px;
+  min-width: 132px;
+  padding: 0 22px;
+  border-radius: 10px;
+  font-size: 13.5px;
+}
+
+/* Recent Rooms */
+.together-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.together-section-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-2);
+}
+
+.together-section-title svg {
+  color: var(--text-3);
+}
+
+.together-recent-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 10px;
+}
+
+.together-recent-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--hairline);
+  background: var(--canvas-bg);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.together-recent-card:hover {
+  border-color: var(--hairline-strong);
+  background: var(--surface-1);
+}
+
+.together-recent-main {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.together-recent-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.together-recent-top strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.together-recent-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.together-recent-meta code {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--text-2);
+}
+
+.together-empty-inline {
+  padding: 18px 14px;
+  border-radius: 12px;
+  border: 1px dashed var(--hairline-strong);
+  text-align: center;
+}
+
+.together-empty-inline p {
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+/* =========================================================================
+   Live Room State
+   ========================================================================= */
+
+.together-room-header {
+  gap: 12px;
+}
+
+.together-room-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.together-room-identity {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+
+.together-room-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.together-room-title-row h2 {
+  font-size: clamp(20px, 2.8cqi, 26px);
+  letter-spacing: -0.025em;
+}
+
+.together-room-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.together-room-badges .mini-tag.accent {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.together-policy-summary {
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.together-room-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.together-room-id-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 5px 4px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--hairline);
+  background: var(--canvas-bg);
+  max-width: 100%;
+}
+
+.together-room-id-text {
+  font-size: 12px;
+  color: var(--text-3);
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+
+.together-room-id-text code {
+  margin-inline-start: 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.together-copy-btn {
+  height: 28px !important;
+  min-height: 28px !important;
+  padding: 0 10px;
+  font-size: 12px;
+  border-radius: 7px;
+}
+
+.together-leave-btn {
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 10px;
+  font-size: 12.5px;
+}
+
+/* Connection Status & Online Presence Dot (also used in Sidebar #nav-together) */
+.together-connection {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.together-connection.online {
+  background: rgba(23, 120, 63, 0.11);
+  color: #17783f;
+}
+
+[data-theme="dark"] .together-connection.online {
+  background: rgba(87, 203, 131, 0.15);
+  color: #57cb83;
+}
+
+.together-connection::before,
+.together-online-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  flex: 0 0 8px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+
+.together-connection::before {
+  content: '';
+}
+
+.together-connection.online::before,
+.together-online-dot {
+  background: #17783f;
+}
+
+[data-theme="dark"] .together-connection.online::before,
+[data-theme="dark"] .together-online-dot {
+  background: #57cb83;
+}
+
+.window.sidebar-collapsed #nav-together {
+  position: relative;
+}
+
+.window.sidebar-collapsed #nav-together > .together-online-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+}
+
+/* Playback Sync Stage */
+.together-playback {
+  gap: 16px;
+}
+
+.together-playback-stage {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.together-now {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+  flex: 1 1 300px;
+}
+
+.together-now-art {
+  width: 78px;
+  height: 78px;
+  flex: 0 0 78px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface-2);
+  box-shadow: var(--art-shadow);
+  border: 1px solid var(--art-rim);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-3);
+}
+
+.together-now-art img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+}
+
+.together-now-meta {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.together-now-meta h2 {
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.together-now-meta p {
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.together-now-kicker {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+
+.together-live-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--surface-2);
+  color: var(--text-3);
+}
+
+.together-live-badge.playing {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.together-requester-chip {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.together-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.together-progress {
+  display: grid;
+  grid-template-columns: 5.2ch minmax(0, 1fr) 5.2ch;
+  align-items: center;
+  gap: 12px;
+  color: var(--text-2);
+  font-size: 12px;
+  padding-top: 2px;
+}
+
+.together-progress span:last-child {
+  text-align: right;
+}
+
+.together-progress input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  min-width: 0;
+  height: 5px;
+  margin: 0;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--accent) 0%,
+    var(--accent) var(--progress, 0%),
+    var(--surface-3) var(--progress, 0%),
+    var(--surface-3) 100%
+  );
+  cursor: pointer;
+}
+
+.together-progress input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--canvas-bg);
+  border: 2px solid var(--accent);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+  transition: transform 0.12s ease;
+}
+
+.together-progress input[type="range"]:not(:disabled):hover::-webkit-slider-thumb {
+  transform: scale(1.15);
+}
+
+.together-progress input[type="range"]::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--canvas-bg);
+  border: 2px solid var(--accent);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+}
+
+.together-unknown-progress {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--surface-3);
+}
+
+.together-permission-note {
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+
+.together-source-warning {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 13px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 13px;
+}
+
+/* Split Live Room Layout: Queue + Side (Members & Chat) */
+.together-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(280px, 0.95fr);
+  align-items: start;
+  gap: 18px;
+}
+
+.together-side {
+  display: grid;
+  align-content: start;
+  gap: 18px;
+  min-width: 0;
+}
+
+/* Queue & Picker Rows */
+.together-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.together-rows li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  transition: background-color 0.14s ease;
+}
+
+.together-rows li:hover {
+  background: var(--surface-2);
+}
+
+.together-rows li[aria-current] {
+  background: var(--accent-soft);
+}
+
+.together-rows li[aria-current] .together-row-title strong,
+.together-rows li[aria-current] .together-queue-index {
+  color: var(--accent-text);
+}
+
+.together-queue-index {
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 600;
+  min-width: 2.2ch;
+  text-align: center;
+}
+
+.together-row-thumb {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  border-radius: 7px;
+  overflow: hidden;
+  background: var(--surface-2);
+  border: 1px solid var(--art-rim);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-3);
+}
+
+.together-row-thumb img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+}
+
+.together-row-title {
+  display: grid;
+  gap: 2px;
+  flex: 1 1 110px;
+  min-width: 0;
+}
+
+.together-row-title strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-1);
+  overflow-wrap: anywhere;
+}
+
+.together-row-title small {
+  color: var(--text-3);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.together-row-actions {
+  gap: 5px;
+}
+
+.together-icon-btn {
+  width: 28px;
+  height: 28px !important;
+  min-height: 28px !important;
+  padding: 0 !important;
+  border-radius: 7px !important;
+  font-size: 12px;
+}
+
+.together-mini-btn {
+  height: 28px !important;
+  min-height: 28px !important;
+  padding: 0 10px !important;
+  border-radius: 7px !important;
+  font-size: 12px !important;
+}
+
+/* Inline Song Picker */
+.together-picker {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--hairline);
+  background: var(--canvas-bg);
+}
+
+.together-picker > .btn {
+  justify-self: start;
+}
+
+.together-picker-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.together-picker-source {
+  flex: 0 1 200px;
+  min-width: 150px;
+}
+
+.together-picker-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.together-picker-search .input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.together-picker .together-rows {
+  max-height: 300px;
+  overflow-y: auto;
+  padding-inline-end: 2px;
+}
+
+.together-picker-feedback {
+  color: var(--accent-text) !important;
+  font-size: 12.5px !important;
+  font-weight: 500;
+}
+
+/* Online Members */
+.together-member-avatar {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-1);
+  font-size: 13px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.together-member-avatar .together-online-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--canvas-bg);
+}
+
+/* Room Chat */
+.together-chat-log {
+  height: clamp(190px, 34vh, 330px);
+  overflow-y: auto;
+  padding: 4px 6px 4px 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  scrollbar-gutter: stable;
+}
+
+.together-chat-log::-webkit-scrollbar,
+.together-picker .together-rows::-webkit-scrollbar {
+  width: 5px;
+}
+
+.together-chat-log::-webkit-scrollbar-thumb,
+.together-picker .together-rows::-webkit-scrollbar-thumb {
+  background: var(--hairline-strong);
+  border-radius: 999px;
+}
+
+.together-chat-empty {
+  margin: auto;
+  text-align: center;
+  padding: 16px;
+}
+
+.together-chat-empty p {
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+.together-message {
+  width: fit-content;
+  max-width: 88%;
+  padding: 8px 11px;
+  border-radius: 12px 12px 12px 4px;
+  background: var(--surface-2);
+  overflow-wrap: anywhere;
+  display: grid;
+  gap: 3px;
+}
+
+.together-message.mine {
+  margin-inline-start: auto;
+  border-radius: 12px 12px 4px 12px;
+  background: var(--accent-soft);
+}
+
+.together-message-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.together-message strong {
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.together-message.mine strong {
+  color: var(--accent-text);
+}
+
+.together-message-meta span {
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+
+.together-message p {
+  color: var(--text-1);
+  font-size: 13px;
+  line-height: 1.48;
+  white-space: pre-wrap;
+}
+
+.together-chat-composer {
+  display: grid;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--hairline);
+}
+
+.together-chat textarea.input {
+  height: auto;
+  min-height: 62px;
+  resize: vertical;
+  padding: 9px 11px;
+  line-height: 1.45;
+}
+
+/* Container Responsive Breakpoints */
+@container (max-width: 780px) {
+  .together-lobby-grid,
+  .together-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container (max-width: 440px) {
+  .together-form-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .together-recent-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .together-entry-emblem.connecting {
+    animation: none;
+  }
+}

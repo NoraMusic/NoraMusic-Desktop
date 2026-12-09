@@ -1,17 +1,12 @@
-import React, { useState } from 'react';
-import type { Quality } from '../../../shared';
+import React, { useEffect, useState } from 'react';
+import type { AudioOutputSnapshot, DesktopSettings, DlnaSnapshot, Quality, Result } from '../../../shared';
 import {
   useDesktopClient,
   useDesktopSettings,
   usePlayerSnapshot,
   useQueueSnapshot,
 } from '../../client';
-import {
-  OUTPUT_DEVICES,
-  PRO_EQ_FREQS,
-  PRO_EQ_PRESETS,
-  usePreferences,
-} from '../../state/PreferencesContext';
+import { DEFAULT_FX, PRO_EQ_FREQS, PRO_EQ_PRESETS } from '../../../shared/audioSettings';
 import { useUI } from '../../state/UIContext';
 import { ChevDownIcon, PlayIcon, PlusIcon } from '../../components/Icons';
 
@@ -69,24 +64,38 @@ export const AudioSettingsPanel: React.FC = () => {
   const settings = useDesktopSettings();
   const player = usePlayerSnapshot();
   const queue = useQueueSnapshot();
-  const {
-    prefs,
-    patchPrefs,
-    setProEqBand,
-    applyProEqPreset,
-    resetProEq,
-    resetAllFx,
-    toggleABDevice,
-  } = usePreferences();
   const ui = useUI();
-  const [dlnaScanning, setDlnaScanning] = useState(false);
+  const [outputs, setOutputs] = useState<AudioOutputSnapshot>({ devices: [], activeDeviceId: '', ready: false, canSelect: false });
+  const [dlna, setDlna] = useState<DlnaSnapshot>({ devices: [], scanning: false, selected: null });
+  const [busy, setBusy] = useState(false);
+  const [testId, setTestId] = useState<string | null>(null);
+  const showError = (result: Result<unknown>) => { if (!result.ok && result.error.code !== 'CANCELLED') ui.showToast(result.error.message); };
+  const patchPrefs = (patch: Partial<DesktopSettings>) => { void client.settings.patch(patch).then(showError); };
+  const allPresets = { ...PRO_EQ_PRESETS, ...settings.customEqPresets };
+  const applyProEqPreset = (name: string) => {
+    const values = allPresets[name];
+    if (Array.isArray(values)) patchPrefs({ proEqOn: true, proEqPreset: name, proEqVals: values, fpEqPreset: '' });
+  };
+  const setProEqBand = (index: number, value: number) => {
+    patchPrefs({ proEqOn: true, proEqPreset: '自定义', fpEqPreset: '', proEqVals: settings.proEqVals.map((band, i) => i === index ? value : band) });
+  };
+  const resetProEq = () => patchPrefs({ proEqPreset: 'Flat (原声)', proEqVals: PRO_EQ_PRESETS['Flat (原声)'], fpEqPreset: '默认' });
+  const resetAllFx = () => patchPrefs(DEFAULT_FX);
+  const outputLabel = (id: string) => outputs.devices.find((device) => device.id === id)?.label ?? (id ? '设备已断开' : '跟随系统默认输出');
+
+  useEffect(() => {
+    let alive = true;
+    const listeners = [client.subscribe('audio.outputs', setOutputs), client.subscribe('audio.dlna', setDlna)];
+    void client.audio.outputs().then((result) => { if (alive && result.ok) setOutputs(result.data); });
+    void client.audio.dlna().then((result) => { if (alive && result.ok) setDlna(result.data); });
+    return () => { alive = false; listeners.forEach((unsubscribe) => unsubscribe()); };
+  }, [client]);
 
   const scrollSec = (id: string) => {
     document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
-  const outItems = OUTPUT_DEVICES.map((d) => ({ value: d, label: d }));
-  const allPresets = { ...PRO_EQ_PRESETS, ...prefs.customEqPresets };
+  const outItems = outputs.devices.map(({ id, label }) => ({ value: id, label }));
   const eqPresetItems = Object.keys(allPresets).map((k) => ({ value: k, label: k }));
 
   const activeTracks = [
@@ -94,7 +103,7 @@ export const AudioSettingsPanel: React.FC = () => {
     ...queue.upcoming.map((i) => i.track),
   ];
   const totalSec = Math.round(
-    activeTracks.reduce((sum, t) => sum + ((t.durationMs ?? 240_000) / 1000), 0)
+    activeTracks.reduce((sum, t) => sum + ((t.durationMs ?? 0) / 1000), 0)
   );
   const totalMin = Math.floor(totalSec / 60);
   const remSec = totalSec % 60;
@@ -108,59 +117,9 @@ export const AudioSettingsPanel: React.FC = () => {
     { value: 'flac24bit', label: 'Hi-Res' },
   ];
 
-  const handleScanDlna = () => {
-    if (dlnaScanning) return;
-    setDlnaScanning(true);
-    setTimeout(() => {
-      setDlnaScanning(false);
-      patchPrefs({
-        dlnaDevices: [
-          { id: 'dlna_1', name: '客厅 Apple TV 4K', meta: 'DLNA / AirPlay · 192.168.1.24' },
-          { id: 'dlna_2', name: '书房 HomePod Stereo', meta: 'DLNA Renderer · 192.168.1.38' },
-        ],
-      });
-      ui.showToast('已发现 2 台局域网投屏设备');
-    }, 500);
-  };
-
-  const handleExportEq = () => {
-    const payload = JSON.stringify(
-      { preset: prefs.proEqPreset, bands: PRO_EQ_FREQS, values: prefs.proEqVals },
-      null,
-      2
-    );
-    try {
-      const blob = new Blob([payload], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `noramusic-eq-${Date.now()}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch {
-      // ignore
-    }
-    ui.showToast('已导出 10 段均衡器配置');
-  };
-
-  const handleExportPlaylist = () => {
-    const payload = JSON.stringify(
-      activeTracks.map((t) => ({ id: t.id, title: t.title, artist: t.artistText, album: t.album })),
-      null,
-      2
-    );
-    try {
-      const blob = new Blob([payload], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `noramusic-queue-${Date.now()}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch {
-      // ignore
-    }
-    ui.showToast(`已导出当前播放列表（${activeTracks.length} 首）`);
+  const run = async (work: () => Promise<Result<unknown>>) => {
+    setBusy(true);
+    try { showError(await work()); } finally { setBusy(false); }
   };
 
   return (
@@ -190,37 +149,22 @@ export const AudioSettingsPanel: React.FC = () => {
             <span style={{ fontSize: 11.5, color: 'var(--text-3)' }}>点击设备切换 · 右侧试音</span>
           </div>
           <div className="set-card">
-            {OUTPUT_DEVICES.map((dev) => {
-              const isAct = prefs.outputDevice === dev;
-              return (
-                <div
-                  key={dev}
-                  className={`out-row ${isAct ? 'active' : ''}`}
-                  onClick={() => {
-                    patchPrefs({ outputDevice: dev });
-                    ui.showToast(`输出设备已切换：${dev}`);
-                  }}
-                >
-                  <div className="out-row-l">
-                    <span className={`radio-dot ${isAct ? 'on' : ''}`} />
-                    <span className="set-row-title ellipsis">{dev}</span>
-                    {isAct && <span className="out-badge">当前使用</span>}
-                  </div>
-                  <button
-                    type="button"
-                    className="ic-btn"
-                    style={{ width: 28, height: 28 }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      ui.showToast(`正在通过「${dev}」播放左右声道试音`);
-                    }}
-                    title="试音测试"
-                    aria-label={`试音测试：${dev}`}
-                  >
-                    <PlayIcon size={12} />
-                  </button>
-                </div>
-              );
+            {!outputs.ready && <div className="set-row" role="status">正在读取音频设备…</div>}
+            {outputs.error && <div className="set-row set-row-sub" role="status">{outputs.error}</div>}
+            {outputs.ready && !outputs.canSelect && <div className="set-row set-row-sub">此环境仅支持系统默认音频输出。</div>}
+            {outputs.devices.map((device) => {
+              const isActive = outputs.activeDeviceId === device.id;
+              return <div key={device.id} className={`out-row ${isActive ? 'active' : ''}`}>
+                <button type="button" className="text-link out-row-l" aria-pressed={isActive} disabled={busy || (!!device.id && !outputs.canSelect)}
+                  onClick={() => void run(() => client.audio.setOutput(device.id))}>
+                  <span className={`radio-dot ${isActive ? 'on' : ''}`} />
+                  <span className="set-row-title ellipsis">{device.label}</span>
+                  {isActive && <span className="out-badge">当前使用</span>}
+                </button>
+                <button type="button" className="ic-btn" disabled={testId !== null || (!!device.id && !outputs.canSelect)}
+                  onClick={async () => { setTestId(device.id); try { showError(await client.audio.testOutput(device.id)); } finally { setTestId(null); } }}
+                  aria-label={`试音测试：${device.label}`} title="试音测试"><PlayIcon size={12} /></button>
+              </div>;
             })}
           </div>
         </div>
@@ -229,7 +173,7 @@ export const AudioSettingsPanel: React.FC = () => {
           <div className="set-row">
             <div>
               <div className="set-row-title">流媒体优先音质</div>
-              <div className="set-row-sub">按偏好上限与当前 LX 音源协商，本地文件始终无损直出</div>
+              <div className="set-row-sub">按偏好上限与当前音源协商，本地文件按原格式读取</div>
             </div>
             <div className="seg-control">
               {qualityChoices.map((q) => (
@@ -252,40 +196,21 @@ export const AudioSettingsPanel: React.FC = () => {
             <div>
               <div className="set-row-title">DLNA 投屏设备</div>
               <div className="set-row-sub">
-                {dlnaScanning
-                  ? '正在扫描局域网投屏设备…'
-                  : prefs.dlnaDevices.length > 0
-                    ? `已发现 ${prefs.dlnaDevices.length} 台设备`
-                    : '未检测到 DLNA 投屏设备'}
+                {dlna.scanning ? '正在扫描局域网…' : dlna.error ?? (dlna.devices.length ? `已发现 ${dlna.devices.length} 台设备` : '请刷新以搜索同网段的 DLNA 设备。')}
               </div>
             </div>
-            <button type="button" className="btn" onClick={handleScanDlna}>
-              <span>{dlnaScanning ? '扫描中…' : '刷新设备'}</span>
+            <button type="button" className="btn" disabled={dlna.scanning} onClick={() => void client.audio.scanDlna().then(showError)}>
+              {dlna.scanning ? '扫描中…' : '刷新设备'}
             </button>
           </div>
-
-          {prefs.dlnaDevices.map((d) => {
-            const connected = prefs.dlnaSelected === d.id;
-            return (
-              <div
-                key={d.id}
-                className={`out-row ${connected ? 'active' : ''}`}
-                onClick={() => {
-                  const next = connected ? '' : d.id;
-                  patchPrefs({ dlnaSelected: next });
-                  ui.showToast(next ? `已投屏至 ${d.name}` : '已断开 DLNA 投屏');
-                }}
-              >
-                <div className="out-row-l">
-                  <span className={`radio-dot ${connected ? 'on' : ''}`} />
-                  <div>
-                    <div className="set-row-title">{d.name}</div>
-                    <div className="set-row-sub mono">{d.meta}</div>
-                  </div>
-                </div>
-                <span className="mini-tag">{connected ? '已连接' : '连接'}</span>
-              </div>
-            );
+          {dlna.devices.map((device) => {
+            const connected = device.id === dlna.selected;
+            return <div key={device.id} className={`out-row ${connected ? 'active' : ''}`}>
+              <div><div className="set-row-title">{device.name}</div><div className="set-row-sub mono">{device.address}</div></div>
+              <button type="button" className="btn" disabled={busy} onClick={() => void run(() => client.audio.cast(connected ? null : device.id))}>
+                {connected ? '断开' : '连接'}
+              </button>
+            </div>;
           })}
         </div>
 
@@ -295,7 +220,7 @@ export const AudioSettingsPanel: React.FC = () => {
               <div className="set-row-title">A/B 输出对比模式</div>
               <div className="set-row-sub">一键快速盲听切换两台音频输出设备</div>
             </div>
-            <span className="mini-tag mono">当前：设备 {prefs.abActive}</span>
+            <span className="mini-tag mono">当前：设备 {settings.abActive}</span>
           </div>
           <div className="ab-grid">
             <div className="ab-field">
@@ -306,15 +231,10 @@ export const AudioSettingsPanel: React.FC = () => {
                 style={{ width: '100%' }}
                 onClick={(e) => {
                   e.stopPropagation();
-                  ui.openSelectMenu(e.currentTarget, outItems, prefs.abDeviceA, (v) => {
-                    patchPrefs({
-                      abDeviceA: v,
-                      ...(prefs.abActive === 'A' ? { outputDevice: v } : {}),
-                    });
-                  });
+                  ui.openSelectMenu(e.currentTarget, outItems, settings.abDeviceA, (id) => void run(() => client.audio.assignOutput('A', id)));
                 }}
               >
-                <span className="ellipsis">{prefs.abDeviceA}</span>
+                <span className="ellipsis">{outputLabel(settings.abDeviceA)}</span>
                 <ChevDownIcon size={12} />
               </button>
             </div>
@@ -326,15 +246,10 @@ export const AudioSettingsPanel: React.FC = () => {
                 style={{ width: '100%' }}
                 onClick={(e) => {
                   e.stopPropagation();
-                  ui.openSelectMenu(e.currentTarget, outItems, prefs.abDeviceB, (v) => {
-                    patchPrefs({
-                      abDeviceB: v,
-                      ...(prefs.abActive === 'B' ? { outputDevice: v } : {}),
-                    });
-                  });
+                  ui.openSelectMenu(e.currentTarget, outItems, settings.abDeviceB, (id) => void run(() => client.audio.assignOutput('B', id)));
                 }}
               >
-                <span className="ellipsis">{prefs.abDeviceB}</span>
+                <span className="ellipsis">{outputLabel(settings.abDeviceB)}</span>
                 <ChevDownIcon size={12} />
               </button>
             </div>
@@ -342,13 +257,10 @@ export const AudioSettingsPanel: React.FC = () => {
           <div className="ab-switch-wrap">
             <button
               type="button"
-              className="ab-switch-btn"
-              onClick={() => {
-                const res = toggleABDevice();
-                ui.showToast(`已切换至设备 ${res.active}：${res.device}`);
-              }}
+              className="ab-switch-btn" disabled={busy || !outputs.canSelect}
+              onClick={() => void run(client.audio.toggleAB)}
             >
-              <span>切换 A/B（当前：{prefs.abActive}）</span>
+              <span>切换 A/B（当前：{settings.abActive}）</span>
               <span className="ab-kbd mono">Alt+O</span>
             </button>
           </div>
@@ -380,21 +292,21 @@ export const AudioSettingsPanel: React.FC = () => {
               <button
                 type="button"
                 role="switch"
-                aria-checked={prefs.proEqOn}
-                className={`switch ${prefs.proEqOn ? 'on' : ''}`}
-                onClick={() => patchPrefs({ proEqOn: !prefs.proEqOn })}
+                aria-checked={settings.proEqOn}
+                className={`switch ${settings.proEqOn ? 'on' : ''}`}
+                onClick={() => patchPrefs({ proEqOn: !settings.proEqOn })}
               />
             </div>
           </div>
 
-          <div className={`pro-eq-body ${prefs.proEqOn ? '' : 'off'}`}>
+          <div className={`pro-eq-body ${settings.proEqOn ? '' : 'off'}`}>
             <div className="pro-eq-canvas">
               <div className="pro-eq-db-marks mono">
                 <span>+12</span>
                 <span>0dB</span>
                 <span>-12</span>
               </div>
-              <div style={{ width: '100%', height: '100%' }}>{buildProEqSvg(prefs.proEqVals)}</div>
+              <div style={{ width: '100%', height: '100%' }}>{buildProEqSvg(settings.proEqVals)}</div>
             </div>
 
             <div className="pro-eq-bar">
@@ -404,13 +316,13 @@ export const AudioSettingsPanel: React.FC = () => {
                 style={{ minWidth: 168 }}
                 onClick={(e) => {
                   e.stopPropagation();
-                  ui.openSelectMenu(e.currentTarget, eqPresetItems, prefs.proEqPreset, (v) => {
+                  ui.openSelectMenu(e.currentTarget, eqPresetItems, settings.proEqPreset, (v) => {
                     applyProEqPreset(v);
                     ui.showToast(`已应用预设：${v}`);
                   });
                 }}
               >
-                <span className="ellipsis">{prefs.proEqPreset}</span>
+                <span className="ellipsis">{settings.proEqPreset}</span>
                 <ChevDownIcon size={12} />
               </button>
               <div className="pro-eq-acts">
@@ -421,16 +333,13 @@ export const AudioSettingsPanel: React.FC = () => {
                 >
                   保存预设
                 </button>
-                <button type="button" className="btn" onClick={handleExportEq}>
+                <button type="button" className="btn" onClick={() => void run(client.audio.exportEq)} disabled={busy}>
                   导出配置
                 </button>
                 <button
                   type="button"
                   className="btn"
-                  onClick={() => {
-                    applyProEqPreset('流行现场');
-                    ui.showToast('已导入并应用 EQ 预设配置');
-                  }}
+                  onClick={() => void run(client.audio.importEq)} disabled={busy}
                 >
                   导入配置
                 </button>
@@ -439,7 +348,7 @@ export const AudioSettingsPanel: React.FC = () => {
 
             <div className="pro-eq-bands">
               {PRO_EQ_FREQS.map((freq, idx) => {
-                const val = prefs.proEqVals[idx] || 0;
+                const val = settings.proEqVals[idx] || 0;
                 return (
                   <div key={freq} className="pro-eq-col">
                     <input
@@ -479,28 +388,28 @@ export const AudioSettingsPanel: React.FC = () => {
           </button>
         </div>
         <div className="fx-grid">
-          <div className={`fx-card ${prefs.fxBassOn ? 'active' : ''}`}>
+          <div className={`fx-card ${settings.fxBassOn ? 'active' : ''}`}>
             <div className="fx-head">
               <span className="fx-title">低音增强 (Bass Boost)</span>
               <button
                 type="button"
                 role="switch"
-                aria-checked={prefs.fxBassOn}
-                className={`switch ${prefs.fxBassOn ? 'on' : ''}`}
-                onClick={() => patchPrefs({ fxBassOn: !prefs.fxBassOn })}
+                aria-checked={settings.fxBassOn}
+                className={`switch ${settings.fxBassOn ? 'on' : ''}`}
+                onClick={() => patchPrefs({ fxBassOn: !settings.fxBassOn })}
               />
             </div>
             <div className="fx-body">
               <div className="fx-meta-row">
                 <span>低频增益</span>
-                <span className="mono">{prefs.fxBassGain}%</span>
+                <span className="mono">{settings.fxBassGain}%</span>
               </div>
               <input
                 type="range"
                 className="fx-range"
                 min={0}
                 max={100}
-                value={prefs.fxBassGain}
+                value={settings.fxBassGain}
                 aria-label="低频增益"
                 onChange={(e) =>
                   patchPrefs({ fxBassGain: Number(e.target.value), fxBassOn: true })
@@ -511,7 +420,7 @@ export const AudioSettingsPanel: React.FC = () => {
                   <button
                     key={lvl}
                     type="button"
-                    className={`fx-seg-btn ${prefs.fxBassLevel === lvl ? 'active' : ''}`}
+                    className={`fx-seg-btn ${settings.fxBassLevel === lvl ? 'active' : ''}`}
                     onClick={() =>
                       patchPrefs({
                         fxBassLevel: lvl,
@@ -527,21 +436,21 @@ export const AudioSettingsPanel: React.FC = () => {
             </div>
           </div>
 
-          <div className={`fx-card ${prefs.fxSurroundOn ? 'active' : ''}`}>
+          <div className={`fx-card ${settings.fxSurroundOn ? 'active' : ''}`}>
             <div className="fx-head">
               <span className="fx-title">环绕音效 (Surround)</span>
               <button
                 type="button"
                 role="switch"
-                aria-checked={prefs.fxSurroundOn}
-                className={`switch ${prefs.fxSurroundOn ? 'on' : ''}`}
+                aria-checked={settings.fxSurroundOn}
+                className={`switch ${settings.fxSurroundOn ? 'on' : ''}`}
                 onClick={() =>
                   patchPrefs({
-                    fxSurroundOn: !prefs.fxSurroundOn,
+                    fxSurroundOn: !settings.fxSurroundOn,
                     fxSurroundRoom:
-                      !prefs.fxSurroundOn && prefs.fxSurroundRoom === '关闭'
+                      !settings.fxSurroundOn && settings.fxSurroundRoom === '关闭'
                         ? '中厅堂'
-                        : prefs.fxSurroundRoom,
+                        : settings.fxSurroundRoom,
                   })
                 }
               />
@@ -549,14 +458,14 @@ export const AudioSettingsPanel: React.FC = () => {
             <div className="fx-body">
               <div className="fx-meta-row">
                 <span>环境模拟</span>
-                <span>{prefs.fxSurroundRoom}</span>
+                <span>{settings.fxSurroundRoom}</span>
               </div>
               <div className="fx-seg">
                 {(['关闭', '小房间', '中厅堂', '大教堂'] as const).map((rm) => (
                   <button
                     key={rm}
                     type="button"
-                    className={`fx-seg-btn ${prefs.fxSurroundRoom === rm ? 'active' : ''}`}
+                    className={`fx-seg-btn ${settings.fxSurroundRoom === rm ? 'active' : ''}`}
                     onClick={() =>
                       patchPrefs({ fxSurroundRoom: rm, fxSurroundOn: rm !== '关闭' })
                     }
@@ -569,22 +478,22 @@ export const AudioSettingsPanel: React.FC = () => {
             </div>
           </div>
 
-          <div className={`fx-card ${prefs.fxBalanceOn ? 'active' : ''}`}>
+          <div className={`fx-card ${settings.fxBalanceOn ? 'active' : ''}`}>
             <div className="fx-head">
               <span className="fx-title">声道平衡 (Balance)</span>
               <button
                 type="button"
                 role="switch"
-                aria-checked={prefs.fxBalanceOn}
-                className={`switch ${prefs.fxBalanceOn ? 'on' : ''}`}
-                onClick={() => patchPrefs({ fxBalanceOn: !prefs.fxBalanceOn })}
+                aria-checked={settings.fxBalanceOn}
+                className={`switch ${settings.fxBalanceOn ? 'on' : ''}`}
+                onClick={() => patchPrefs({ fxBalanceOn: !settings.fxBalanceOn })}
               />
             </div>
             <div className="fx-body">
               <div className="fx-meta-row">
                 <span>L</span>
                 <span style={{ color: 'var(--text-1)', fontWeight: 600 }}>
-                  {formatBalanceLabel(prefs.fxBalanceVal)}
+                  {formatBalanceLabel(settings.fxBalanceVal)}
                 </span>
                 <span>R</span>
               </div>
@@ -594,7 +503,7 @@ export const AudioSettingsPanel: React.FC = () => {
                 min={-100}
                 max={100}
                 step={2}
-                value={prefs.fxBalanceVal}
+                value={settings.fxBalanceVal}
                 aria-label="声道平衡"
                 onChange={(e) =>
                   patchPrefs({ fxBalanceVal: Number(e.target.value), fxBalanceOn: true })
@@ -615,28 +524,28 @@ export const AudioSettingsPanel: React.FC = () => {
             </div>
           </div>
 
-          <div className={`fx-card ${prefs.fxLoudnessOn ? 'active' : ''}`}>
+          <div className={`fx-card ${settings.fxLoudnessOn ? 'active' : ''}`}>
             <div className="fx-head">
               <span className="fx-title">响度均衡 (Loudness)</span>
               <button
                 type="button"
                 role="switch"
-                aria-checked={prefs.fxLoudnessOn}
-                className={`switch ${prefs.fxLoudnessOn ? 'on' : ''}`}
-                onClick={() => patchPrefs({ fxLoudnessOn: !prefs.fxLoudnessOn })}
+                aria-checked={settings.fxLoudnessOn}
+                className={`switch ${settings.fxLoudnessOn ? 'on' : ''}`}
+                onClick={() => patchPrefs({ fxLoudnessOn: !settings.fxLoudnessOn })}
               />
             </div>
             <div className="fx-body">
               <div className="fx-meta-row">
                 <span>归一化强度</span>
-                <span>{prefs.fxLoudnessLevel}</span>
+                <span>{settings.fxLoudnessLevel}</span>
               </div>
               <div className="fx-seg">
                 {(['轻度', '标准', '强力'] as const).map((lvl) => (
                   <button
                     key={lvl}
                     type="button"
-                    className={`fx-seg-btn ${prefs.fxLoudnessLevel === lvl ? 'active' : ''}`}
+                    className={`fx-seg-btn ${settings.fxLoudnessLevel === lvl ? 'active' : ''}`}
                     onClick={() => patchPrefs({ fxLoudnessLevel: lvl, fxLoudnessOn: true })}
                   >
                     {lvl}
@@ -662,9 +571,9 @@ export const AudioSettingsPanel: React.FC = () => {
             <button
               type="button"
               role="switch"
-              aria-checked={prefs.visBounceLyric}
-              className={`switch ${prefs.visBounceLyric ? 'on' : ''}`}
-              onClick={() => patchPrefs({ visBounceLyric: !prefs.visBounceLyric })}
+              aria-checked={settings.visBounceLyric}
+              className={`switch ${settings.visBounceLyric ? 'on' : ''}`}
+              onClick={() => patchPrefs({ visBounceLyric: !settings.visBounceLyric })}
             />
           </div>
           <div className="set-row">
@@ -675,9 +584,9 @@ export const AudioSettingsPanel: React.FC = () => {
             <button
               type="button"
               role="switch"
-              aria-checked={prefs.visBgMotion}
-              className={`switch ${prefs.visBgMotion ? 'on' : ''}`}
-              onClick={() => patchPrefs({ visBgMotion: !prefs.visBgMotion })}
+              aria-checked={settings.visBgMotion}
+              className={`switch ${settings.visBgMotion ? 'on' : ''}`}
+              onClick={() => patchPrefs({ visBgMotion: !settings.visBgMotion })}
             />
           </div>
           <div className="set-row">
@@ -688,14 +597,14 @@ export const AudioSettingsPanel: React.FC = () => {
             <button
               type="button"
               role="switch"
-              aria-checked={prefs.visAudioSpectrum}
-              className={`switch ${prefs.visAudioSpectrum ? 'on' : ''}`}
-              onClick={() => patchPrefs({ visAudioSpectrum: !prefs.visAudioSpectrum })}
+              aria-checked={settings.visAudioSpectrum}
+              className={`switch ${settings.visAudioSpectrum ? 'on' : ''}`}
+              onClick={() => patchPrefs({ visAudioSpectrum: !settings.visAudioSpectrum })}
             />
           </div>
           <div className="set-row">
             <div>
-              <div className="set-row-title">曲目无缝淡入淡出</div>
+              <div className="set-row-title">曲目淡入淡出</div>
               <div className="set-row-sub">切歌时保持柔和过渡衔接</div>
             </div>
             <button
@@ -730,15 +639,19 @@ export const AudioSettingsPanel: React.FC = () => {
           </div>
           <div className="pl-mgr-bar">
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <button type="button" className="btn primary" onClick={handleExportPlaylist}>
+              <button type="button" className="btn primary" onClick={() => void run(client.queue.exportPlaylist)} disabled={busy}>
                 <span>导出播放列表</span>
               </button>
               <button
                 type="button"
                 className="btn"
                 onClick={async () => {
-                  await client.queue.refillRecommended();
-                  ui.showToast('已导入推荐曲目到当前播放列表');
+                  const result = await client.queue.importPlaylist();
+                  showError(result);
+                  if (result.ok) {
+                    const { imported, unmatched, skipped } = result.data;
+                    ui.showToast(`已加入 ${imported} 首，未匹配 ${unmatched} 首${skipped ? `，队列容量不足跳过 ${skipped} 首` : ''}。`);
+                  }
                 }}
               >
                 <PlusIcon size={13} />

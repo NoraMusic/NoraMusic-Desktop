@@ -1,3 +1,4 @@
+import { pageRequest } from '../client/pagePreload';
 import React, { useEffect, useState } from 'react';
 import type { DiscoverPlaylistCategory, DiscoverSnapshot, PluginDTO } from '../../shared';
 import { useDesktopClient, usePluginsSnapshot } from '../client';
@@ -108,7 +109,7 @@ function LegacyDiscovery({ catalogs, source, section }: {
   useEffect(() => {
     let alive = true;
     const scope = source === 'all' ? { kind: 'all' } as const : { kind: 'plugin', pluginId: source } as const;
-    void client.catalog.getDiscover({ section, scope, categoryId }).then((res) => {
+    void pageRequest(client, ['discover', section, source, categoryId], () => client.catalog.getDiscover({ section, scope, categoryId })).then((res) => {
       if (!alive) return;
       if (!res.ok) {
         setLoaded({ key: requestKey, error: res.error.message });

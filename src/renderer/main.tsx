@@ -2,6 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import './styles/prototype.css';
 import './styles/app-overrides.css';
+import './styles/together.css';
 import { App } from './App';
 
 const requestedRole = new URLSearchParams(window.location.search).get('role');

@@ -1,5 +1,21 @@
 import React, { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
-import type { PluginImportPreflight, TrackSummary } from '../../shared';
+import type { PlaylistSummary, PluginImportPreflight, TrackKey, TrackSummary } from '../../shared';
+
+interface TrackMoveActions {
+  up?: () => void;
+  down?: () => void;
+}
+
+function contextMenuAnchor(event: React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>) {
+  event.preventDefault();
+  event.stopPropagation();
+  const trigger = event.currentTarget;
+  if ('clientX' in event && (event.button === 2 || event.detail || event.clientX || event.clientY)) {
+    return { x: event.clientX, y: event.clientY, trigger };
+  }
+  const rect = trigger.getBoundingClientRect();
+  return { x: rect.left, y: rect.bottom, trigger };
+}
 
 export type ContextMenuState =
   | null
@@ -8,14 +24,17 @@ export type ContextMenuState =
       x: number;
       y: number;
       track: TrackSummary;
+      trigger: HTMLElement;
       contextPlaylistId?: string;
       localView?: 'downloaded' | 'cached';
+      move?: TrackMoveActions;
     }
   | {
       kind: 'playlist';
       x: number;
       y: number;
-      playlistId: string;
+      playlist: PlaylistSummary;
+      trigger: HTMLElement;
     };
 
 export interface SelectMenuItem {
@@ -38,8 +57,13 @@ export interface SelectMenuState {
 
 export type ModalState =
   | null
-  | { kind: 'createPlaylist'; initialTab?: 'create' | 'import' }
+  | { kind: 'createPlaylist'; initialTab?: 'create' | 'import'; initialTrack?: TrackSummary }
   | { kind: 'confirmClearQueue' }
+  | { kind: 'editPlaylist'; playlist: PlaylistSummary; automaticArtwork?: PlaylistSummary['artwork'] }
+  | { kind: 'batchPlaylist'; keys: TrackKey[] }
+  | { kind: 'batchDownload'; keys: TrackKey[] }
+  | { kind: 'trackInfo'; track: TrackSummary }
+  | { kind: 'confirmLibraryAction'; title: string; description: string; label: string; confirm: () => Promise<string>; onSuccess?: () => void }
   | { kind: 'pluginDetail'; pluginId: string }
   | { kind: 'pluginPermission'; pluginId: string; mode: 'enable' | 'update' }
   | { kind: 'pluginImportPreflight'; preflight: PluginImportPreflight }
@@ -51,11 +75,7 @@ export type ModalState =
   | { kind: 'importLocalFolder' }
   | { kind: 'saveEqPreset' }
   | { kind: 'aiAssistant' }
-  | { kind: 'recognize' }
-  | { kind: 'login'; initialTab?: 'account' | 'server' }
-  | { kind: 'roomSongPicker' }
-  | { kind: 'roomInvite' }
-  | { kind: 'roomSettings' }
+  | { kind: 'login' }
   | { kind: 'capabilityNotice'; title: string; description: string };
 
 interface UIContextValue {
@@ -78,11 +98,13 @@ interface UIContextValue {
 
   contextMenu: ContextMenuState;
   openTrackContextMenu: (
-    e: React.MouseEvent,
+    e: React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>,
     track: TrackSummary,
-    contextPlaylistId?: string
+    contextPlaylistId?: string,
+    localView?: 'downloaded' | 'cached',
+    move?: TrackMoveActions,
   ) => void;
-  openPlaylistContextMenu: (e: React.MouseEvent, playlistId: string) => void;
+  openPlaylistContextMenu: (e: React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>, playlist: PlaylistSummary) => void;
 
   selectMenu: SelectMenuState | null;
   openSelectMenu: (
@@ -156,30 +178,26 @@ export const UIProvider: React.FC<{ children: React.ReactNode }> = ({ children }
   const toggleQueue = useCallback(() => setQueueOpen((v) => !v), []);
 
   const openTrackContextMenu = useCallback(
-    (e: React.MouseEvent, track: TrackSummary, contextPlaylistId?: string) => {
-      e.preventDefault();
-      e.stopPropagation();
+    (e: React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>, track: TrackSummary, contextPlaylistId?: string, localView?: 'downloaded' | 'cached', move?: TrackMoveActions) => {
       setSelectMenu(null);
       setContextMenu({
         kind: 'track',
-        x: e.clientX,
-        y: e.clientY,
+        ...contextMenuAnchor(e),
         track,
         contextPlaylistId,
+        localView,
+        move,
       });
     },
     []
   );
 
-  const openPlaylistContextMenu = useCallback((e: React.MouseEvent, playlistId: string) => {
-    e.preventDefault();
-    e.stopPropagation();
+  const openPlaylistContextMenu = useCallback((e: React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>, playlist: PlaylistSummary) => {
     setSelectMenu(null);
     setContextMenu({
       kind: 'playlist',
-      x: e.clientX,
-      y: e.clientY,
-      playlistId,
+      ...contextMenuAnchor(e),
+      playlist,
     });
   }, []);
 

@@ -22,9 +22,8 @@ export function validateSourceReady(source: NmpPlaybackSourceDeclaration, id: st
   throw new HostError('SOURCE_RESOLVE_FAILED', '音源的实际解址能力与插件清单不一致。', true, 'openPlugins', id);
 }
 
-export async function resolveSourcePackage(
-  runner: GuestRunner, source: NmpPlaybackSourceDeclaration, id: string, track: TrackSummary, preferred: Quality,
-  binding: Record<string, unknown> | undefined, signal: AbortSignal,
+export function sourceTrackRequest(
+  source: NmpPlaybackSourceDeclaration, id: string, track: TrackSummary, preferred: Quality, binding?: Record<string, unknown>,
 ) {
   if (track.key.kind !== 'remote') throw new HostError('SOURCE_MISSING_BINDING', '曲目缺少在线标识。');
   const { platform, trackId } = track.key;
@@ -32,9 +31,18 @@ export async function resolveSourcePackage(
   if (!available) throw new HostError('SOURCE_UNSUPPORTED_PLATFORM', '当前音源未声明这首歌的平台。', true, 'chooseSource', id);
   const choices = QUALITIES.slice(QUALITIES.indexOf(preferred)).filter((quality) => available.includes(quality)
     && (!track.qualities?.length || track.qualities.includes(quality)));
+  if (!choices.length) throw new HostError('SOURCE_RESOLVE_FAILED', '当前音质设置与该曲目可用音质不匹配。', true, 'chooseSource', id);
   const musicInfo = source.protocol === 'lx'
     ? buildMusicInfo(platform, trackId, track.title, track.artistText, track.album, binding)
     : undefined;
+  return { platform, trackId, choices, musicInfo };
+}
+
+export async function resolveSourcePackage(
+  runner: GuestRunner, source: NmpPlaybackSourceDeclaration, id: string, track: TrackSummary, preferred: Quality,
+  binding: Record<string, unknown> | undefined, signal: AbortSignal,
+) {
+  const { platform, trackId, choices, musicInfo } = sourceTrackRequest(source, id, track, preferred, binding);
   for (const quality of choices) {
     try {
       const result = source.protocol === 'lx'

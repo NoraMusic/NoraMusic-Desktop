@@ -1,3 +1,4 @@
+import { SWITCH_FADE_SECONDS } from '../../shared/audioSettings';
 import { randomUUID } from 'node:crypto';
 import { randomInt } from 'node:crypto';
 import type {
@@ -7,7 +8,7 @@ import type { AudioCommand, AudioEvent } from '../contracts/audio';
 import type { LibraryService } from '../library/libraryService';
 import type { DesktopStorage } from '../library/storage';
 import { errorResult, HostError } from '../runtime/hostError';
-import { MediaBroker, type RemoteMedia } from './mediaBroker';
+import { MediaBroker, type FileMedia, type RemoteMedia } from './mediaBroker';
 
 export type ResolveRemote = (
   track: TrackSummary,
@@ -20,6 +21,17 @@ export interface SourceChange {
   selectionChanged: boolean;
   revokedSourceId?: string;
   unavailable?: boolean;
+}
+
+export type RoomPlaybackIntent =
+  | { kind: 'pause' | 'resume' | 'toggle' | 'next' | 'previous' }
+  | { kind: 'seek'; playId: string; positionMs: number }
+  | { kind: 'select'; key: TrackKey }
+  | { kind: 'ended'; roomItemId: string };
+
+interface RoomPlaybackControls {
+  active(): boolean;
+  submit(intent: RoomPlaybackIntent): Promise<PlayerSnapshot>;
 }
 
 interface SavedPlayback {
@@ -39,6 +51,10 @@ interface Options {
   initial: PlayerSnapshot;
   send(command: AudioCommand): void;
   preferred(): Quality;
+  crossfade?(): boolean;
+  offline?(track: TrackSummary, preferred: Quality): Promise<{ media: FileMedia; quality: Quality } | undefined>;
+  cache?(track: TrackSummary, result: { media: RemoteMedia; quality: Quality }, preferred: Quality): void;
+  castSeek?(positionMs: number): void;
   changed(player: PlayerSnapshot, queue?: QueueSnapshot, trackChanged?: boolean): void;
   position(event: PlaybackPositionEvent): void;
 }
@@ -55,13 +71,18 @@ export class PlaybackCoordinator {
   private mediaUrl?: string;
   private sourceId?: string;
   private wantsPlay = false;
+  private retired = new Map<string, ReturnType<typeof setTimeout>>();
+  private castMuted = false;
   private loaded = false;
+  private capture?: () => void;
   private retryUsed = false;
   private started = false;
   private savedAt = 0;
   private saving: Promise<unknown> = Promise.resolve();
   private openTimer?: ReturnType<typeof setTimeout>;
   private enqueuedCommands = new Set<string>();
+  private roomControls?: RoomPlaybackControls;
+  private following?: { itemId: string; trackId: string; position: () => number; playing: boolean; lastSeekAt: number; attempted: boolean };
   private resolveRemote: ResolveRemote = async () => {
     throw new HostError('SOURCE_REQUIRED', '请激活一个可用的 LX 音源。', true, 'chooseSource');
   };
@@ -90,11 +111,28 @@ export class PlaybackCoordinator {
   setResolver(resolve: ResolveRemote): void { this.resolveRemote = resolve; }
   snapshot(): PlayerSnapshot { return this.player; }
 
+  setRoomControls(controls: RoomPlaybackControls): void { this.roomControls = controls; }
+
+  mediaReference(): string | undefined { return this.mediaUrl; }
+
+  setCastMuted(muted: boolean): void { this.castMuted = muted; this.sendVolume(); }
+
+  appendImported(tracks: TrackSummary[]): number {
+    const free = 2000 - this.upcoming.length;
+    const imported = tracks.slice(0, free).map((track) => this.item(track));
+    if (imported.length) {
+      this.upcoming.push(...imported);
+      this.commitQueue();
+    }
+    return imported.length;
+  }
+
   queue(): QueueSnapshot {
     return { revision: this.player.queueRevision, current: this.current, upcoming: this.upcoming, historyCount: this.back.length };
   }
 
   playTrack(key: TrackKey, keepQueue: boolean): Promise<PlayerSnapshot> {
+    if (this.roomControls?.active()) return this.roomControls.submit({ kind: 'select', key });
     const track = this.requireTrack(key);
     this.cancelPlaylist();
     const index = keepQueue ? -1 : this.upcoming.findIndex((item) => item.track.id === track.id);
@@ -105,6 +143,7 @@ export class PlaybackCoordinator {
 
   playList(keys: TrackKey[], start: number, shuffle: boolean): Promise<PlayerSnapshot> {
     if (!keys.length || start >= keys.length) throw new HostError('UNKNOWN', '没有可播放的曲目。');
+    if (this.roomControls?.active()) return this.roomControls.submit({ kind: 'select', key: keys[start] });
     const items = keys.map((key) => this.item(this.requireTrack(key)));
     this.cancelPlaylist();
     const run = (shuffle ? shuffled(items) : items.slice(start)).slice(0, 2000);
@@ -130,11 +169,13 @@ export class PlaybackCoordinator {
   }
 
   next(): Promise<PlayerSnapshot> {
+    if (this.roomControls?.active()) return this.roomControls.submit({ kind: 'next' });
     this.cancelPlaylist();
     return this.advance();
   }
 
   previous(): Promise<PlayerSnapshot> {
+    if (this.roomControls?.active()) return this.roomControls.submit({ kind: 'previous' });
     this.cancelPlaylist();
     const previous = this.back.pop();
     if (!previous) {
@@ -154,6 +195,11 @@ export class PlaybackCoordinator {
   }
 
   async resume(): Promise<PlayerSnapshot> {
+    if (this.roomControls?.active()) return this.roomControls.submit({ kind: 'resume' });
+    return this.resumeLocally();
+  }
+
+  private async resumeLocally(): Promise<PlayerSnapshot> {
     this.cancelPlaylist();
     if (!this.current) return this.next();
     this.wantsPlay = true;
@@ -170,7 +216,17 @@ export class PlaybackCoordinator {
   }
 
   toggle(): Promise<PlayerSnapshot> {
+    if (this.roomControls?.active()) return this.roomControls.submit({ kind: 'toggle' });
     return this.wantsPlay ? Promise.resolve(this.pause()) : this.resume();
+  }
+
+  requestPause(): Promise<PlayerSnapshot> {
+    return this.roomControls?.active() ? this.roomControls.submit({ kind: 'pause' }) : Promise.resolve(this.pause());
+  }
+
+  requestSeek(playId: string, positionMs: number): Promise<PlayerSnapshot> {
+    return this.roomControls?.active() ? this.roomControls.submit({ kind: 'seek', playId, positionMs })
+      : Promise.resolve(this.seek(playId, positionMs));
   }
 
   seek(playId: string, positionMs: number): PlayerSnapshot {
@@ -178,6 +234,7 @@ export class PlaybackCoordinator {
     if (!this.canSeek()) throw new HostError('MEDIA_UNSEEKABLE', '当前音频不支持拖动进度。', true);
     const target = Math.min(positionMs, this.player.durationMs ?? positionMs);
     this.send({ type: 'seek', generation: this.generation, positionMs: target });
+    this.options.castSeek?.(target);
     return this.player;
   }
 
@@ -204,6 +261,16 @@ export class PlaybackCoordinator {
   }
 
   async retryCurrent(): Promise<PlayerSnapshot> {
+    if (this.roomControls?.active()) {
+      const target = this.following;
+      return target && this.current?.track.id === target.trackId
+        ? this.followRoom(target.itemId, this.current.track.key, target.playing, target.position, true)
+        : this.player;
+    }
+    return this.retryLocally();
+  }
+
+  private async retryLocally(): Promise<PlayerSnapshot> {
     this.cancelPlaylist();
     if (!this.current || !this.player.playId) return this.player;
     this.wantsPlay = true;
@@ -212,11 +279,72 @@ export class PlaybackCoordinator {
     return this.loadCurrent(positionMs, true);
   }
 
+  /** Authoritative sync uses local primitives and never calls the room command path. */
+  async followRoom(itemId: string, key: TrackKey, playing: boolean, position: () => number, force = false): Promise<PlayerSnapshot> {
+    const track = this.requireTrack(key);
+    let target = this.following;
+    const newItem = !target || target.itemId !== itemId || this.current?.track.id !== track.id;
+    if (!target || newItem) this.following = target = { itemId, trackId: track.id, playing, position, lastSeekAt: 0, attempted: false };
+    target.position = position;
+    target.playing = playing;
+    this.cancelPlaylist();
+    const playbackTarget = () => {
+      const milliseconds = target.position();
+      return Math.min(milliseconds, this.player.durationMs ?? milliseconds);
+    };
+    if (newItem) {
+      target.attempted = true;
+      return this.select(this.item(track), playing, playbackTarget);
+    }
+    if (!this.mediaUrl && !this.pending) {
+      if (!force && target.attempted) return this.player;
+      target.attempted = true;
+      this.wantsPlay = playing;
+      this.retryUsed = false;
+      return this.loadCurrent(playbackTarget);
+    }
+    if (this.player.status === 'ended' && !force && (!playing || playbackTarget() >= (this.player.durationMs ?? Infinity))) {
+      return this.player;
+    }
+    if (!playing && this.wantsPlay) this.pause();
+    else if (playing && !this.wantsPlay) {
+      this.wantsPlay = true;
+      if (this.loaded) this.send({ type: 'play', generation: this.generation });
+    }
+    if (this.canSeek() && this.player.playId) {
+      const desired = playbackTarget();
+      const now = Date.now();
+      if (force || Math.abs(desired - this.player.positionMs) > 1500 && now - target.lastSeekAt > 1000) {
+        target.lastSeekAt = now;
+        this.seek(this.player.playId, desired);
+      }
+    }
+    return this.player;
+  }
+
+  clearRoomPlayback(): void {
+    if (!this.following) return;
+    this.following = undefined;
+    this.interrupt();
+  }
+
+  pauseForRoom(): void {
+    this.following = undefined;
+    this.interrupt();
+  }
+
   enqueue(key: TrackKey, commandId?: string): QueueSnapshot {
+    return this.enqueueBatch([key], commandId);
+  }
+
+  enqueueBatch(keys: TrackKey[], commandId?: string): QueueSnapshot {
     if (commandId && this.enqueuedCommands.has(commandId)) return this.queue();
-    if (this.upcoming.length >= 2000) throw new HostError('UNKNOWN', '待播队列已满。');
-    const item = this.item(this.requireTrack(key));
-    this.upcoming.unshift(item);
+    const tracks = new Map(keys.map((key) => {
+      const track = this.requireTrack(key);
+      return [track.id, track];
+    }));
+    if (this.upcoming.length + tracks.size > 2000) throw new HostError('UNKNOWN', '待播队列最多容纳 2000 首，请减少选择。');
+    this.upcoming = [...Array.from(tracks.values(), (track) => this.item(track)), ...this.upcoming];
     if (commandId) {
       this.enqueuedCommands.add(commandId);
       if (this.enqueuedCommands.size > 1000) this.enqueuedCommands.delete(this.enqueuedCommands.values().next().value!);
@@ -242,12 +370,13 @@ export class PlaybackCoordinator {
   }
 
   audioEvent(event: AudioEvent): void {
+    if (event.type === 'outputs' || event.type === 'outputResult' || event.type === 'spectrum') return;
     if (event.type === 'ready') { this.sendVolume(); return; }
     if (event.type === 'action') {
       const pos = event.positionMs;
       if (event.action === 'seek' && this.player.playId && this.canSeek() && Number.isSafeInteger(pos) && pos! >= 0) {
-        this.seek(this.player.playId, pos!);
-      } else if (event.action === 'pause') this.pause();
+        void this.requestSeek(this.player.playId, pos!).catch(() => {});
+      } else if (event.action === 'pause') void this.requestPause().catch(() => {});
       else if (event.action === 'play') void this.resume().catch(() => {});
       else if (event.action === 'next') void this.next().catch(() => {});
       else if (event.action === 'previous') void this.previous().catch(() => {});
@@ -277,6 +406,8 @@ export class PlaybackCoordinator {
           break;
         }
         this.patch({ status: 'playing', error: null });
+        this.capture?.();
+        this.capture = undefined;
         if (!this.started && this.player.track) {
           this.started = true;
           void this.options.library.played(playId, this.player.track).catch(() => {});
@@ -291,7 +422,13 @@ export class PlaybackCoordinator {
         if (this.wantsPlay && this.loaded) this.patch({ status: 'buffering' });
         break;
       case 'ended':
-        if (this.player.mode === 'repeatOne' && this.current && this.wantsPlay) {
+        if (this.roomControls?.active()) {
+          const itemId = this.following?.itemId;
+          this.wantsPlay = false;
+          this.patch({ status: 'ended' });
+          this.persistSoon();
+          if (itemId) void this.roomControls.submit({ kind: 'ended', roomItemId: itemId }).catch(() => {});
+        } else if (this.player.mode === 'repeatOne' && this.current && this.wantsPlay) {
           void this.select(this.current).catch(() => {});
         } else if (this.upcoming.length && this.wantsPlay) void this.advance().catch(() => {});
         else {
@@ -312,6 +449,20 @@ export class PlaybackCoordinator {
   sourceChanged({ selectionChanged, revokedSourceId, unavailable }: SourceChange): void {
     const revoked = revokedSourceId !== undefined && this.sourceId === revokedSourceId;
     const pending = selectionChanged && this.pending && this.current?.track.key.kind === 'remote';
+    const roomTarget = this.following;
+    if (roomTarget && (revoked || pending || selectionChanged && !this.mediaUrl)) {
+      if (!unavailable) {
+        this.wantsPlay = roomTarget.playing;
+        this.retryUsed = false;
+        void this.loadCurrent(roomTarget.position).catch(() => {});
+      } else {
+        this.release();
+        this.wantsPlay = false;
+        const error = errorResult(new HostError('SOURCE_REQUIRED', '请激活一个可用的音源以收听房间歌曲。', true, 'chooseSource'));
+        this.patch({ status: 'error', seekable: false, error });
+      }
+      return;
+    }
     if (!revoked && !pending) return;
     if (this.wantsPlay && selectionChanged && !unavailable) {
       void this.loadCurrent(this.player.positionMs).catch(() => {});
@@ -335,6 +486,7 @@ export class PlaybackCoordinator {
   async close(): Promise<void> {
     this.cancelPlaylist();
     this.release();
+    this.clearRetired();
     await this.save();
   }
 
@@ -355,23 +507,23 @@ export class PlaybackCoordinator {
     return !!this.mediaUrl && this.player.seekable && this.options.media.supportsSeeking(this.mediaUrl);
   }
 
-  private async select(item: QueueItem): Promise<PlayerSnapshot> {
+  private async select(item: QueueItem, playing = true, position: number | (() => number) = 0): Promise<PlayerSnapshot> {
     this.current = item;
     this.retryUsed = false;
     this.started = false;
-    this.wantsPlay = true;
+    this.wantsPlay = playing;
     this.positionSeq = 0;
     const playId = randomUUID();
-    this.release();
+    this.release(this.options.crossfade?.() === true && this.player.status === 'playing');
     this.patch({
-      playId, track: item.track, positionMs: 0, durationMs: item.track.durationMs,
+      playId, track: item.track, positionMs: typeof position === 'function' ? position() : position, durationMs: item.track.durationMs,
       quality: null, seekable: false, status: item.track.key.kind === 'local' ? 'loading' : 'resolving', error: null,
     }, true, true);
     this.persistSoon();
-    return this.loadCurrent(0);
+    return this.loadCurrent(position);
   }
 
-  private async loadCurrent(positionMs: number, refresh = false): Promise<PlayerSnapshot> {
+  private async loadCurrent(position: number | (() => number), refresh = false): Promise<PlayerSnapshot> {
     const track = this.current?.track;
     const playId = this.player.playId;
     if (!track || !playId) return this.player;
@@ -383,18 +535,32 @@ export class PlaybackCoordinator {
     try {
       let quality: Quality | null = null;
       if (track.key.kind === 'local') {
-        const media = await this.options.library.mediaFor(track.key);
+        const original = await this.options.library.mediaFor(track.key).catch(async (error) => {
+          const copy = await this.options.offline?.(track, this.options.preferred());
+          if (!copy) throw error;
+          return copy.media;
+        });
         pending.signal.throwIfAborted();
-        this.mediaUrl = this.options.media.issue({ kind: 'local', ...media });
+        this.mediaUrl = this.options.media.issue({ kind: 'local', ...original });
       } else {
-        const result = await this.resolveRemote(track, this.options.preferred(), pending.signal, refresh);
+        const preferred = this.options.preferred();
+        const offline = refresh ? undefined : await this.options.offline?.(track, preferred).catch(() => undefined);
         pending.signal.throwIfAborted();
-        this.mediaUrl = this.options.media.issue(result.media);
-        this.sourceId = result.media.sourceId;
-        quality = result.quality;
+        if (offline) {
+          this.mediaUrl = this.options.media.issue(offline.media);
+          quality = offline.quality;
+        } else {
+          const result = await this.resolveRemote(track, preferred, pending.signal, refresh);
+          pending.signal.throwIfAborted();
+          this.mediaUrl = this.options.media.issue(result.media);
+          this.sourceId = result.media.sourceId;
+          quality = result.quality;
+          this.capture = () => this.options.cache?.(track, result, preferred);
+        }
       }
       this.patch({ status: this.wantsPlay ? 'loading' : 'paused', quality });
-      this.send({ type: 'load', generation, playId, mediaUrl: this.mediaUrl, positionMs, title: track.title, artist: track.artistText });
+      this.send({ type: 'load', generation, playId, mediaUrl: this.mediaUrl,
+        positionMs: typeof position === 'function' ? position() : position, title: track.title, artist: track.artistText, album: track.album });
       this.sendVolume();
       this.openTimer = setTimeout(() => {
         if (this.generation === generation && !this.loaded) this.handleAudioError();
@@ -423,15 +589,24 @@ export class PlaybackCoordinator {
     this.patch({ status: 'error', error: errorResult(failure), seekable: false });
   }
 
-  private release(): void {
+  private release(fade = false): void {
     this.clearOpenTimer();
     this.pending?.abort();
     this.pending = undefined;
-    if (this.mediaUrl) this.send({ type: 'unload', generation: this.generation });
-    this.options.media.revoke(this.mediaUrl);
+    const media = this.mediaUrl;
+    if (media) this.send({ type: 'unload', generation: this.generation, fade });
+    if (media && fade) {
+      this.retired.set(media, setTimeout(() => { this.retired.delete(media); this.options.media.revoke(media); }, (SWITCH_FADE_SECONDS + 0.12) * 1000));
+    } else this.options.media.revoke(media);
     this.mediaUrl = undefined;
     this.sourceId = undefined;
+    this.capture = undefined;
     this.loaded = false;
+  }
+
+  private clearRetired(): void {
+    for (const [media, timer] of this.retired) { clearTimeout(timer); this.options.media.revoke(media); }
+    this.retired.clear();
   }
 
   private clearOpenTimer(): void {
@@ -448,7 +623,7 @@ export class PlaybackCoordinator {
   }
 
   private sendVolume(): void {
-    this.send({ type: 'volume', generation: this.generation, volume: this.player.volume, muted: this.player.muted });
+    this.send({ type: 'volume', generation: this.generation, volume: this.player.volume, muted: this.player.muted || this.castMuted });
   }
   private send(command: AudioCommand): void { this.options.send(command); }
   private item(track: TrackSummary): QueueItem { return { queueItemId: randomUUID(), track }; }

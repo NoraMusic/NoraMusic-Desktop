@@ -23,6 +23,7 @@ export const SOURCE_HOST = 'https://raw.githubusercontent.com';
 export const EXAMPLES = `${SOURCE_HOST}/NoraMusic/NoraMusic-Plugins/main/examples`;
 export const SOURCE_PERMISSION = 'media.read';
 const LOOKUP_PERMISSION = 'sample.lookup';
+const LX_IMPORT_FIXTURE_VERSION = '1.1.1';
 const REGISTRY = 'https://packages.noramusic.example/registry.json';
 const UNAPPROVED_MEDIA_ORIGIN = 'https://unapproved-media.noramusic.example';
 const REDIRECT_MEDIA_ORIGIN = 'https://redirect-media.noramusic.example';
@@ -76,7 +77,7 @@ export async function installSourceFixture(
   assert.equal(draft.plugin?.kind, 'source', draft.error?.message);
   const installedSource = installed(await invoke<PluginsSnapshot>('plugins:confirmLocalInstall', { operationId: draft.operationId }), pluginId);
   assert.equal(installedSource.state, 'installedDisabled');
-  assert.equal(installedSource.installSource, version === '1.1.0' ? 'localUnsigned' : 'localSigned');
+  assert.equal(installedSource.installSource, version === LX_IMPORT_FIXTURE_VERSION ? 'localUnsigned' : 'localSigned');
 }
 
 export async function smokePlugins(smoke: Smoke): Promise<void> {
@@ -97,8 +98,13 @@ export async function smokePlugins(smoke: Smoke): Promise<void> {
   const { ranks } = await invoke<DiscoverSnapshot>('catalog:getDiscover', { section: 'ranks', scope: { kind: 'all' } });
   assert.equal(ranks.length, 1);
   assert.equal(ranks[0].previewTracks.length, 2);
-  const playlist = await invoke<PlaylistDetail>('catalog:getPlaylist', { playlistId: ranks[0].playlistId });
-  assert.equal(playlist.tracks.length, 3);
+  const playlistPage = await invoke<PlaylistDetail>('catalog:getPlaylist', { playlistId: ranks[0].playlistId });
+  assert.equal(playlistPage.tracks.length, 2);
+  assert(playlistPage.nextCursor);
+  const lastPage = await invoke<PlaylistDetail>('catalog:getPlaylist', { playlistId: ranks[0].playlistId, cursor: playlistPage.nextCursor });
+  assert.equal(lastPage.tracks.length, 1);
+  assert.equal(lastPage.nextCursor, null);
+  const playlist = { ...playlistPage, tracks: [...playlistPage.tracks, ...lastPage.tracks] };
   assert.equal(playlist.playlist.trackCount, 3);
   const cover = playlist.playlist.artwork.url;
   assert.match(cover, /^app:\/\/noramusic\/catalog-art\/[a-f0-9]{64}$/);
@@ -436,7 +442,7 @@ async function verifySourcePackages(
   assert((await read()).sources.sources.some(({ id }) => id === retired.id));
   await invoke('plugins:uninstallPlugin', { pluginId: LUOXUE_SOURCE_ID });
   assert.equal((await read()).sources.activeSourceId, CERU_SOURCE_ID);
-  await installSourceFixture(smoke, LUOXUE_SOURCE_ID, '1.1.0');
+  await installSourceFixture(smoke, LUOXUE_SOURCE_ID, LX_IMPORT_FIXTURE_VERSION);
   const disabled = await read();
   assert.equal(disabled.sources.lxImporter?.state, 'installedDisabled');
   assert.equal(disabled.sources.activeSourceId, null);
@@ -888,7 +894,7 @@ async function verifyLastSourceRemoval(
   assert.equal(missing.action, 'openPlugins');
   assert.equal(missing.targetId, OFFICIAL_REPO_ID);
 
-  await installSourceFixture(smoke, LUOXUE_SOURCE_ID, '1.1.0');
+  await installSourceFixture(smoke, LUOXUE_SOURCE_ID, LX_IMPORT_FIXTURE_VERSION);
   assert.deepEqual((await read()).sources.sources, []);
   await invoke('plugins:setEnabled', { pluginId: LUOXUE_SOURCE_ID, enabled: true });
   const restored = (await read()).sources;
@@ -911,7 +917,7 @@ async function verifyLastSourceRemoval(
   console.log('PASS removing the last source restores the store hint, preserves local playback and LX settings, and stops affected online playback');
 
   // The packaged and installer checks reuse this profile with an active imported source.
-  await installSourceFixture(smoke, LUOXUE_SOURCE_ID, '1.1.0');
+  await installSourceFixture(smoke, LUOXUE_SOURCE_ID, LX_IMPORT_FIXTURE_VERSION);
   await invoke('plugins:setEnabled', { pluginId: LUOXUE_SOURCE_ID, enabled: true });
   await invoke('sources:activate', { sourceId: script.id });
   const paused = await invoke<PlayerSnapshot>('player:playTrack', { key: player.track.key });

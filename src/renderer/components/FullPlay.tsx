@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { activeLyricIndex } from '../../shared/lyrics';
+import { TimedLyric } from './TimedLyric';
 import type { PlayMode } from '../../shared';
 import {
   useDesktopClient,
+  useDesktopSettings,
   useLibrarySnapshot,
   useLyricsTimeline,
   usePlaybackPosition,
@@ -10,7 +13,7 @@ import {
   useWindowState,
 } from '../client';
 import { useNavigation } from '../state/NavigationContext';
-import { FP_EQ_PRESETS, usePreferences } from '../state/PreferencesContext';
+import { FP_EQ_PRESETS, fpEqToProEq, proEqToFpEq } from '../../shared/audioSettings';
 import { useUI } from '../state/UIContext';
 import {
   ChevDownIcon,
@@ -29,23 +32,6 @@ import {
 } from './Icons';
 
 const MODE_ORDER: PlayMode[] = ['sequential', 'shuffle', 'repeatOne'];
-
-function findActiveLyricIndex(lines: Array<{ startMs: number }>, adjustedPosMs: number): number {
-  if (lines.length === 0) return -1;
-  let lo = 0;
-  let hi = lines.length - 1;
-  let ans = 0;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (lines[mid].startMs <= adjustedPosMs) {
-      ans = mid;
-      lo = mid + 1;
-    } else {
-      hi = mid - 1;
-    }
-  }
-  return ans;
-}
 
 const FP_EQ_BANDS = ['60Hz', '230Hz', '910Hz', '4kHz', '14kHz'];
 
@@ -95,6 +81,7 @@ function buildFpEqSvg(vals: number[]) {
 
 export const FullPlay: React.FC = () => {
   const client = useDesktopClient();
+  const settings = useDesktopSettings();
   const player = usePlayerSnapshot();
   const position = usePlaybackPosition();
   const lyrics = useLyricsTimeline();
@@ -102,7 +89,13 @@ export const FullPlay: React.FC = () => {
   const { sources } = useSourcesSnapshot();
   const winState = useWindowState();
   const nav = useNavigation();
-  const { prefs, applyFpEqPreset, setFpEqBand } = usePreferences();
+  const fpEqVals = proEqToFpEq(settings.proEqVals);
+  const applyFpEqPreset = (name: string) => void client.settings.patch({ proEqOn: name !== '默认', proEqVals: fpEqToProEq(FP_EQ_PRESETS[name]), fpEqPreset: name, proEqPreset: name === '默认' ? 'Flat (原声)' : name });
+  const setFpEqBand = (index: number, value: number) => {
+    const proEqVals = [...settings.proEqVals];
+    proEqVals.splice(index * 2, 2, value * 2, value * 2);
+    void client.settings.patch({ proEqOn: true, proEqVals, proEqPreset: '自定义', fpEqPreset: '' });
+  };
   const ui = useUI();
   const permissionSource = player.error?.action === 'grantPermission'
     ? sources.find((source) => source.id === player.error?.targetId && source.pendingOrigins.length > 0)
@@ -135,8 +128,8 @@ export const FullPlay: React.FC = () => {
   );
 
   const activeLyricIdx = useMemo(
-    () => findActiveLyricIndex(lyrics.lines, position.positionMs + lyrics.offsetMs),
-    [lyrics.lines, position.positionMs, lyrics.offsetMs]
+    () => lyrics.playId === position.playId ? activeLyricIndex(lyrics.lines, position.positionMs + lyrics.offsetMs) : -1,
+    [lyrics.lines, lyrics.playId, position.playId, position.positionMs, lyrics.offsetMs]
   );
 
   // Smoothly scroll current lyric line to 22% anchor when fullPlay is open and line changes
@@ -148,11 +141,11 @@ export const FullPlay: React.FC = () => {
     if (!target) return;
     const top = Math.max(0, target.offsetTop - box.clientHeight * 0.22);
     if (typeof box.scrollTo === 'function') {
-      box.scrollTo({ top, behavior: 'smooth' });
+      box.scrollTo({ top, behavior: settings.lrcAnim && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant' });
     } else {
       box.scrollTop = top;
     }
-  }, [activeLyricIdx, ui.fullPlay, ui.fpPure, lyrics.playId]);
+  }, [activeLyricIdx, ui.fullPlay, ui.fpPure, lyrics.playId, settings.lrcAnim]);
 
   const handleCommitSeek = async (pct: number) => {
     setDraggingPct(null);
@@ -188,7 +181,7 @@ export const FullPlay: React.FC = () => {
   return (
     <section
       id="fullplay"
-      className={`fullplay ${ui.fullPlay ? '' : 'closed'}`}
+      className={`fullplay ${ui.fullPlay ? '' : 'closed'} ${settings.visBgMotion && ui.fullPlay ? 'fp-motion' : ''}`}
       aria-label="全屏沉浸播放"
       aria-hidden={!ui.fullPlay}
       onClick={() => {
@@ -202,6 +195,7 @@ export const FullPlay: React.FC = () => {
         alt=""
       />
       <div className="fp-bg-vignette" />
+      {settings.visAudioSpectrum && ui.fullPlay && <LiveSpectrum />}
 
       <div className="fp-top">
         <button
@@ -335,17 +329,17 @@ export const FullPlay: React.FC = () => {
             <button
               key={k}
               type="button"
-              className={`eq-preset-pill ${prefs.fpEqPreset === k ? 'active' : ''}`}
+              className={`eq-preset-pill ${settings.fpEqPreset === k ? 'active' : ''}`}
               onClick={() => applyFpEqPreset(k)}
             >
               {k}
             </button>
           ))}
         </div>
-        <div className="eq-mini-curve">{buildFpEqSvg(prefs.fpEqVals)}</div>
+        <div className="eq-mini-curve">{buildFpEqSvg(fpEqVals)}</div>
         <div className="eq-sliders">
           {FP_EQ_BANDS.map((band, idx) => {
-            const v = prefs.fpEqVals[idx] || 0;
+            const v = fpEqVals[idx] || 0;
             return (
               <div key={band} className="eq-col mono">
                 <span className="eq-db">{(v > 0 ? '+' : '') + v}dB</span>
@@ -604,7 +598,7 @@ export const FullPlay: React.FC = () => {
           </div>
         </div>
 
-        <div ref={lyricsBoxRef} className="fp-lyrics" aria-label="同步歌词">
+        <div ref={lyricsBoxRef} className={`fp-lyrics ${settings.lrcAnim ? '' : 'lyric-static'}`} aria-label="同步歌词">
           {player.error && (
             <div className="fp-lyric-empty" role="alert">
               <strong>播放受阻</strong>
@@ -700,7 +694,9 @@ export const FullPlay: React.FC = () => {
                       if (e.key === 'Enter') void handleSeekToLine(line.startMs);
                     }}
                   >
-                    <div>{line.text}</div>
+                    <div className={idx === activeLyricIdx ? (settings.visBounceLyric ? 'fp-lyric-bounce' : settings.lrcAnim ? 'lyric-enter' : undefined) : undefined}>
+                      <TimedLyric line={line} positionMs={position.positionMs + lyrics.offsetMs} enabled={idx === activeLyricIdx && settings.lrcWordByWord} />
+                    </div>
                     {ui.fpTrans && line.translation && (
                       <div className="fp-lrc-trans">{line.translation}</div>
                     )}
@@ -797,3 +793,26 @@ export const FullPlay: React.FC = () => {
     </section>
   );
 };
+
+function LiveSpectrum() {
+  const client = useDesktopClient();
+  const canvas = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const sync = () => void client.audio.setSpectrum(document.visibilityState !== 'hidden');
+    const unsubscribe = client.subscribe('audio.spectrum', (bins) => {
+      const context = canvas.current?.getContext('2d');
+      if (!context) return;
+      const { width, height } = context.canvas;
+      context.clearRect(0, 0, width, height);
+      context.fillStyle = '#ffffff';
+      for (let i = 0; i < bins.length; i++) {
+        const bar = Math.max(1, bins[i] / 255 * height);
+        context.fillRect(i * width / bins.length, height - bar, width / bins.length - 3, bar);
+      }
+    });
+    document.addEventListener('visibilitychange', sync);
+    sync();
+    return () => { unsubscribe(); document.removeEventListener('visibilitychange', sync); void client.audio.setSpectrum(false); };
+  }, [client]);
+  return <canvas ref={canvas} className="fp-live-spectrum" width={320} height={66} aria-hidden="true" />;
+}

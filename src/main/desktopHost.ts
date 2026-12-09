@@ -1,7 +1,18 @@
 import {
-  app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, powerMonitor, protocol, screen, session, Tray,
+  app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, powerMonitor, protocol, safeStorage, screen, session, shell, Tray,
   type IpcMainEvent, type IpcMainInvokeEvent, type OpenDialogOptions, type Rectangle,
 } from 'electron';
+import { writeFile } from 'node:fs/promises';
+import { activeLyricIndex } from '../shared/lyrics';
+import { normalizeAccelerator } from '../shared/shortcuts';
+import { HostError } from './runtime/hostError';
+import { AudioSettingsService } from './settings/audioSettingsService';
+import { DlnaService } from './playback/dlnaService';
+import { DEFAULT_AUDIO_SETTINGS, type AudioEffectsSettings } from '../shared/audioSettings';
+import { CacheService } from './storage/cacheService';
+import { DownloadService } from './storage/downloadService';
+import { StorageManagerService } from './storage/storageManagerService';
+import { BackgroundService } from './settings/backgroundService';
 import { basename, extname, isAbsolute, join } from 'node:path';
 import type { DesktopSettings, ShortcutBinding, WindowRole } from '../shared';
 import type { HostBootstrapSnapshot as BootstrapSnapshot, HostTopicPayloadMap as TopicPayloadMap } from './contracts/plugin';
@@ -13,6 +24,12 @@ import { RemoteArtwork } from './catalog/remoteArtwork';
 import { PluginService } from './plugin/pluginService';
 import type { PublisherKey } from './plugin/artifact';
 import { LxService } from './plugin/lxService';
+import { CloudApi } from './cloud/cloudApi';
+import { CloudSyncService } from './cloud/cloudSyncService';
+import { TogetherService } from './together/togetherService';
+import { CredentialStore } from './security/credentialStore';
+import { AiService } from './ai/aiService';
+import { NetworkSettingsService } from './settings/networkSettingsService';
 import { NetworkBroker } from './plugin/network';
 import { utilityTransport } from './plugin/utilityTransport';
 import { LibraryService } from './library/libraryService';
@@ -23,17 +40,18 @@ import { PlaybackLyrics } from './playback/playbackLyrics';
 import { createEmptyBootstrapSnapshot } from './runtime/defaultSnapshot';
 import { DesktopRuntime } from './runtime/desktopRuntime';
 import { SettingsService } from './settings/settingsService';
-import { APP_ORIGIN, AUDIO_PAGE, createAudioProtocol, createRendererProtocol } from './windows/appResources';
+import { APP_ORIGIN, AUDIO_ORIGIN, AUDIO_PAGE, audioCoverUrl, createAudioProtocol, createRendererProtocol } from './windows/appResources';
 import { WindowManager, type WindowAdapter } from './windows/windowManager';
 
 const PRESERVE_BOUNDS = { main: { width: 1240, height: 820 }, mini: { width: 410, height: 156 }, lyric: { width: 680, height: 190 } };
 const LYRIC_BOTTOM_GAP = 80;
+const AUDIO_PARTITION = 'persist:nora-audio';
 const FILE_SELECTION_TTL = 10 * 60_000;
 
 export function registerDesktopSchemes(): void {
   protocol.registerSchemesAsPrivileged([
-    { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
-    { scheme: 'nora-media', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+    { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
+    { scheme: 'nora-media', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } },
   ]);
 }
 
@@ -41,6 +59,24 @@ export class DesktopHost {
   private readonly runtime = new DesktopRuntime({ initialSnapshot: createEmptyBootstrapSnapshot(), appOrigin: APP_ORIGIN });
   private readonly storage: SqliteStorage;
   private readonly settings: SettingsService;
+  private readonly credentials: CredentialStore;
+  private readonly networkSettings: NetworkSettingsService;
+  private readonly ai: AiService;
+  private readonly cloud: CloudSyncService;
+  private readonly together: TogetherService;
+  private readonly background: BackgroundService;
+  private readonly storageManager: StorageManagerService;
+  private rendererResources?: ReturnType<typeof createRendererProtocol>;
+  private cacheMaxGb?: number;
+  private readonly audioSettings: AudioSettingsService;
+  private readonly dlna: DlnaService;
+  private spectrumRequested = false;
+  private spectrumActive = false;
+  private effectsKey = '';
+  private trayLine = '';
+  private trayPlayId: string | null = null;
+  private trayUpdatedAt = 0;
+  private currentCover?: string;
   private readonly library: LibraryService;
   private readonly catalog: CatalogService;
   private readonly artwork: RemoteArtwork;
@@ -71,17 +107,39 @@ export class DesktopHost {
     private readonly showWindows = true,
     private readonly network = new NetworkBroker(),
     officialPublishers: readonly PublisherKey[] = [],
+    storageDirectories = {
+      cache: join(systemCachePath(), 'NoraMusic', 'music-cache'),
+      download: join(app.getPath('music'), 'NoraMusic', 'songs'),
+    },
   ) {
     this.storage = new SqliteStorage(join(desktop, 'storage-worker.cjs'), join(dataDir, 'library.sqlite'));
     this.settings = new SettingsService(this.storage);
-    this.library = new LibraryService(this.storage, join(dataDir, 'artwork'), (library) => this.runtime.updateSnapshot({ library }));
+    this.credentials = new CredentialStore(this.storage, {
+      available: async () => {
+        if (!await safeStorage.isAsyncEncryptionAvailable()) return false;
+        if (process.platform !== 'linux') return true;
+        const backend = safeStorage.getSelectedStorageBackend();
+        return backend !== 'basic_text' && backend !== 'unknown';
+      },
+      encrypt: (value) => safeStorage.encryptStringAsync(value),
+      decrypt: (value) => safeStorage.decryptStringAsync(value),
+    });
+    this.networkSettings = new NetworkSettingsService(this.settings, this.credentials, this.network,
+      (url) => session.defaultSession.resolveProxy(url));
+    this.ai = new AiService(this.network, this.settings, this.credentials, () => this.playback.snapshot().track);
+    this.background = new BackgroundService(join(dataDir, 'backgrounds'), this.settings);
+    this.audioSettings = new AudioSettingsService(this.settings, (command) => { this.createAudio(); this.sendAudio(command); },
+      (state) => this.runtime.publish('audio.outputs', state), () => this.applySettings());
+    this.dlna = new DlnaService(this.media, (state) => this.runtime.publish('audio.dlna', state), (muted) => this.playback.setCastMuted(muted));
+    this.library = new LibraryService(this.storage, join(dataDir, 'artwork'), (library) => this.runtime.updateSnapshot({ library }),
+      () => this.cloud.collectionsChanged());
     this.artwork = new RemoteArtwork(this.network, join(dataDir, 'catalog-artwork-cache'));
     this.catalog = new CatalogService(this.library, (state) => this.runtime.publish('catalog.searchChanged', state), this.artwork);
-    this.lyrics = new PlaybackLyrics(this.library, this.catalog, (lyrics) => this.runtime.updateSnapshot({ lyrics }));
+    this.lyrics = new PlaybackLyrics(this.library, this.catalog, (lyrics) => { this.runtime.updateSnapshot({ lyrics }); this.updateTrayLyrics(); });
     this.windows = new WindowManager({
       createWindow: (role) => this.createWindow(role),
       onStateChanged: (state) => { this.runtime.updateWindow(state); this.updateTrayMenu(); },
-      minimizeToTray: () => this.ensureTray() && this.settings.snapshot().minimizeToTray,
+      minimizeToTray: () => this.settings.snapshot().minimizeToTray && this.ensureTray(),
     });
     this.playback = new PlaybackCoordinator({
       initial: this.runtime.snapshot().player,
@@ -90,13 +148,20 @@ export class DesktopHost {
       media: this.media,
       send: (command) => this.sendAudio(command),
       preferred: () => this.settings.snapshot().prefQuality,
+      crossfade: () => this.settings.snapshot().crossfade,
+      offline: async (track, preferred) => await this.storageManager.downloads.lookup(track, preferred) ?? await this.storageManager.cache.lookup(track, preferred),
+      cache: (track, result, preferred) => this.storageManager.cache.capture(track, result, preferred),
+      castSeek: (positionMs) => this.dlna.seek(positionMs),
       changed: (player, queue, trackChanged) => {
         const patch: Partial<BootstrapSnapshot> = { player, ...(queue && { queue }) };
         if (trackChanged) patch.lyrics = this.lyrics.select(player.track, player.playId, this.settings.snapshot().lyricOffsetMs);
         this.runtime.updateSnapshot(patch);
+        this.updateTrayLyrics();
+        this.updateEffects();
+        void this.dlna.follow(player, this.playback.mediaReference());
         if (trackChanged) this.broadcast('library.changed', this.runtime.libraryForRole('mini'), 'mini');
       },
-      position: (position) => this.runtime.updatePosition(position),
+      position: (position) => { this.runtime.updatePosition(position); this.updateTrayLyrics(); },
     });
     const transport = utilityTransport(join(desktop, 'plugin-runner.cjs'));
     this.plugins = new PluginService({
@@ -105,18 +170,53 @@ export class DesktopHost {
       changed: (plugins) => {
         this.runtime.updateSnapshot({ plugins, sources: this.sources.pluginsChanged() });
         this.lyrics.refresh();
+        this.cloud?.subscriptionsChanged();
       },
       sourceInvalidated: (id, ready) => this.sources.pluginInvalidated(id, ready),
     });
     this.sources = new LxService({
       root: join(dataDir, 'sources'), storage: this.storage, library: this.library, transport, network: this.network, plugins: this.plugins,
-      changed: (sources) => this.runtime.updateSnapshot({ sources }),
+      changed: (sources) => { this.runtime.updateSnapshot({ sources }); this.cloud?.subscriptionsChanged(); },
       activeChanged: (change) => {
-        if (change.revokedSourceId) this.media.revokeSource(change.revokedSourceId);
+        if (change.revokedSourceId) {
+          this.media.revokeSource(change.revokedSourceId);
+          this.storageManager?.cache.revokeSource(change.revokedSourceId);
+          this.storageManager?.downloads.revokeSource(change.revokedSourceId);
+        }
         this.playback.sourceChanged(change);
       },
     });
+    this.cloud = new CloudSyncService(new CloudApi(this.network), this.settings, this.credentials, this.storage, this.library,
+      () => [...this.plugins.list().repos.flatMap((repo) => repo.official ? [] : [{ kind: 'repository' as const, name: repo.name, url: repo.url }]),
+        ...this.sources.cloudSubscriptions()], (state) => {
+        this.runtime.publish('cloud.changed', state);
+        this.together?.cloudChanged(this.cloud.identity());
+      });
+    this.together = new TogetherService({
+      cloud: this.cloud, network: this.network, storage: this.storage, library: this.library, playback: this.playback,
+      publish: (state) => this.runtime.publish('together.changed', state),
+    });
+    this.playback.setRoomControls({ active: () => this.together.active(), submit: (intent) => this.together.control(intent) });
     this.playback.setResolver(this.sources.resolve);
+    const updateStorage = () => this.storageManager.publish();
+    const cache = new CacheService(this.storage, this.settings, this.sources.resolve, () => this.storageManager.path('cache'), updateStorage,
+      (id) => this.playback.snapshot().track?.id === id && ['playing', 'loading', 'buffering'].includes(this.playback.snapshot().status));
+    const downloads = new DownloadService(this.storage, this.library, this.settings, () => this.storageManager.path('download'), this.sources.resolve,
+      async (track, signal) => {
+        const known = this.library.lyrics(track.key, null, 0).lines;
+        return known.length ? known : await this.catalog.getLyrics(track, signal);
+      },
+      async (track, signal) => {
+        const cover = audioCoverUrl(track.artwork.url);
+        if (!cover || !this.rendererResources) return;
+        const response = await this.rendererResources(new Request(APP_ORIGIN + new URL(cover).pathname.slice('/cover'.length), { signal }));
+        const mime = response.headers.get('content-type') ?? '';
+        if (!response.ok || !['image/jpeg', 'image/png', 'image/webp'].includes(mime)) return;
+        const bytes = Buffer.from(await response.arrayBuffer());
+        if (bytes.length <= 4 * 1024 * 1024) return { mime, bytes };
+      }, updateStorage, this.sources.preflightDownload);
+    this.storageManager = new StorageManagerService(this.settings, storageDirectories, cache, downloads,
+      (state) => this.runtime.publish('storage.changed', state), () => this.applySettings());
   }
 
   async start(): Promise<void> {
@@ -124,20 +224,37 @@ export class DesktopHost {
       this.settings.restore(), this.library.restore(),
       this.storage.read<{ role: WindowRole; bounds: Rectangle }>('window'),
     ]);
+    await this.credentials.restore();
+    const remote = this.settings.snapshot();
+    await Promise.all([
+      remote.proxyUser ? this.credentials.unlock('proxy') : undefined,
+      this.credentials.unlock('ai'),
+    ]);
+    await this.background.prune();
     for (const row of bounds) this.bounds.set(row.role, row.bounds);
     this.applySettings();
     await this.playback.restore();
     await this.plugins.restore();
     await this.sources.restore();
+    await Promise.all([this.cloud.restore(), this.together.restore()]);
 
     const ui = session.defaultSession;
-    const audio = session.fromPartition('nora-audio');
-    for (const partition of [ui, audio]) {
-      partition.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-      partition.setPermissionCheckHandler(() => false);
-    }
-    ui.protocol.handle('app', createRendererProtocol(join(this.desktop, '..', 'renderer'), join(this.dataDir, 'artwork'), this.artwork));
-    audio.protocol.handle('app', createAudioProtocol(this.desktop));
+    const audio = session.fromPartition(AUDIO_PARTITION);
+    ui.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+    ui.setPermissionCheckHandler(() => false);
+    audio.setPermissionRequestHandler((contents, permission, callback, details) => {
+      callback(contents === this.audio?.webContents && permission === 'speaker-selection' && details.isMainFrame && details.requestingUrl === AUDIO_PAGE);
+    });
+    audio.setPermissionCheckHandler((contents, permission, origin, details) => contents === this.audio?.webContents
+      && origin === AUDIO_ORIGIN && details.isMainFrame
+      && (permission === 'speaker-selection' || (permission === 'media' && details.mediaType === 'audio')));
+    const renderer = createRendererProtocol(join(this.desktop, '..', 'renderer'), join(this.dataDir, 'artwork'), this.artwork, {
+      directory: this.background.directory, current: () => this.settings.snapshot().bgSrc,
+    }, (id) => this.catalog.readTrackArtwork(id));
+    this.rendererResources = renderer;
+    await this.storageManager.restore();
+    ui.protocol.handle('app', renderer);
+    audio.protocol.handle('app', createAudioProtocol(this.desktop, { current: () => this.currentCover, read: renderer }));
     audio.protocol.handle('nora-media', (request) => this.media.handle(request));
     for (const topic of TOPICS) this.runtime.subscribe(topic, (payload) => this.broadcast(topic, payload));
     this.commands = new CommandRegistry({
@@ -152,6 +269,15 @@ export class DesktopHost {
       quit: () => setImmediate(() => app.quit()),
       settingsChanged: () => this.applySettings(),
       exportDiagnostics: async () => this.diagnostics(),
+      background: this.background,
+      refreshLyrics: () => this.lyrics.reload(),
+      saveDiagnostics: () => this.saveDiagnostics(),
+      storageManager: this.storageManager, network: this.networkSettings, ai: this.ai, cloud: this.cloud, together: this.together,
+      copyText: (text) => clipboard.writeText(text),
+      showItemInFolder: (path) => shell.showItemInFolder(path),
+      audio: this.audioSettings, dlna: this.dlna, setSpectrum: (value) => { this.spectrumRequested = value; this.updateSpectrum(); },
+      saveJson: async (prefix, data) => this.saveJson(`${prefix}-${Date.now()}.json`, JSON.stringify(data, null, 2)),
+      checkShortcuts: (bindings) => this.checkShortcuts(bindings),
     });
     ipcMain.handle(IPC_INVOKE, this.onInvoke);
     ipcMain.on(IPC_FILE_SELECTED, this.onSelectedFile);
@@ -160,6 +286,7 @@ export class DesktopHost {
     screen.on('display-metrics-changed', this.onDisplayChange);
     powerMonitor.on('suspend', this.onPowerChange);
     powerMonitor.on('resume', this.onPowerChange);
+    powerMonitor.on('resume', this.onCloudResume);
     this.createAudio();
     this.windows.showMain();
   }
@@ -179,6 +306,7 @@ export class DesktopHost {
     screen.removeListener('display-metrics-changed', this.onDisplayChange);
     powerMonitor.removeListener('suspend', this.onPowerChange);
     powerMonitor.removeListener('resume', this.onPowerChange);
+    powerMonitor.removeListener('resume', this.onCloudResume);
     this.commands?.dispose();
     this.library.cancelScan();
     this.lyrics.close();
@@ -189,6 +317,8 @@ export class DesktopHost {
     for (const timer of this.restoreTimers.values()) clearTimeout(timer);
     this.restoreTimers.clear();
     try {
+      await this.together.close();
+      await Promise.all([this.dlna.close(), this.storageManager.close(), this.cloud.close()]);
       await Promise.all([this.playback.close(), this.storage.write(windowEntries), this.plugins.close(), this.sources.close()]);
     } finally {
       if (!this.audio?.isDestroyed()) this.audio?.destroy();
@@ -220,6 +350,13 @@ export class DesktopHost {
     const page = uiPage(role);
     hardenWindow(win, page);
     const move = () => this.saveBounds(role, win);
+    if (role === 'main') {
+      const refreshSpectrum = () => this.updateSpectrum();
+      win.on('hide', refreshSpectrum);
+      win.on('show', refreshSpectrum);
+      win.on('minimize', refreshSpectrum);
+      win.on('restore', refreshSpectrum);
+    }
     win.on('move', move);
     win.on('resize', move);
     win.on('close', (event) => {
@@ -287,7 +424,7 @@ export class DesktopHost {
     const win = new BrowserWindow({
       width: 1, height: 1, show: false, skipTaskbar: true,
       webPreferences: {
-        partition: 'nora-audio', preload: join(this.desktop, 'audio-preload.cjs'),
+        partition: AUDIO_PARTITION, preload: join(this.desktop, 'audio-preload.cjs'),
         sandbox: true, contextIsolation: true, nodeIntegration: false,
         backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required', devTools: false,
       },
@@ -300,6 +437,8 @@ export class DesktopHost {
       this.audio = undefined;
       this.audioReady = false;
       this.queuedLoad = undefined;
+      this.audioSettings.reset();
+      this.spectrumActive = false;
       if (!this.stopping) this.playback.interrupt();
     });
     void win.loadURL(AUDIO_PAGE).catch(() => {
@@ -308,6 +447,10 @@ export class DesktopHost {
   }
 
   private sendAudio(command: AudioCommand): void {
+    if (command.type === 'load') {
+      this.currentCover = this.settings.snapshot().hdMediaCover ? audioCoverUrl(this.playback.snapshot().track?.artwork.url) : undefined;
+      command = { ...command, artwork: this.currentCover };
+    } else if (command.type === 'unload') this.currentCover = undefined;
     if (this.audioReady && this.audio && !this.audio.isDestroyed()) {
       this.audio.webContents.send(AUDIO_COMMAND, command);
     } else if (command.type === 'load') {
@@ -321,8 +464,16 @@ export class DesktopHost {
   private readonly onAudioEvent = (event: IpcMainEvent, data: unknown): void => {
     const audio = this.audio;
     if (!audio || audio.isDestroyed() || !trustedFrame(event, audio, AUDIO_PAGE) || !isAudioEvent(data)) return;
+    if (this.audioSettings.event(data)) return;
+    if (data.type === 'spectrum') {
+      if (this.spectrumActive) this.runtime.publish('audio.spectrum', data.bins);
+      return;
+    }
     if (data.type === 'ready') {
       this.audioReady = true;
+      this.effectsKey = '';
+      this.updateEffects();
+      this.updateSpectrum();
       const load = this.queuedLoad;
       this.queuedLoad = undefined;
       if (load) this.sendAudio(load);
@@ -330,8 +481,11 @@ export class DesktopHost {
     this.playback.audioEvent(data);
   };
 
+  private readonly onCloudResume = (): void => { this.cloud.resume(); };
+
   private readonly onPowerChange = (): void => {
     this.playback.interrupt();
+    void this.dlna.connect(null, () => [this.playback.snapshot(), undefined]);
     this.sources.interruptPlayback();
   };
 
@@ -350,9 +504,9 @@ export class DesktopHost {
     this.selectedFiles.set(event.sender.id, { name, path, expires: Date.now() + FILE_SELECTION_TTL });
   };
 
-  private async selectImport(id: number, name: string, kind: 'nmp' | 'js' | 'any') {
+  private async selectImport(id: number, name: string | undefined, kind: 'nmp' | 'js' | 'any') {
     const file = this.selectedFiles.get(id);
-    if (file && file.expires > Date.now() && file.name === name &&
+    if (name && file && file.expires > Date.now() && file.name === name &&
       (kind === 'any' || extname(name).toLowerCase() === `.${kind}`)) {
       this.selectedFiles.delete(id);
       return { path: file.path, name: file.name };
@@ -389,7 +543,8 @@ export class DesktopHost {
 
   private ensureTray(): boolean {
     if (this.tray) return true;
-    if (!this.settings.snapshot().minimizeToTray || this.stopping) return false;
+    const { minimizeToTray, lrcStatusBar } = this.settings.snapshot();
+    if ((!minimizeToTray && !lrcStatusBar) || this.stopping) return false;
     try {
       this.tray = new Tray(trayIcon(this.desktop));
       this.tray.setToolTip('NoraMusic');
@@ -414,12 +569,78 @@ export class DesktopHost {
     ]));
   }
 
+  private updateTrayLyrics(): void {
+    if (!this.tray || this.stopping) return;
+    const enabled = this.settings.snapshot().lrcStatusBar;
+    const { player, lyrics } = this.runtime.lyricPlayback();
+    if (player.playId !== this.trayPlayId || !enabled || player.status !== 'playing') {
+      this.writeTrayLyric('');
+      this.trayPlayId = player.playId;
+      if (!enabled || player.status !== 'playing' || player.playId !== lyrics.playId) return;
+      this.trayUpdatedAt = 0;
+    }
+    if (Date.now() - this.trayUpdatedAt < 250) return;
+    const line = lyrics.lines[activeLyricIndex(lyrics.lines, player.positionMs + lyrics.offsetMs)];
+    this.writeTrayLyric(line ? Array.from(line.text.replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim()).slice(0, 72).join('') : '');
+  }
+
+  private writeTrayLyric(text: string): void {
+    if (this.trayLine === text) return;
+    this.trayLine = text;
+    this.trayUpdatedAt = Date.now();
+    if (process.platform === 'darwin') this.tray?.setTitle(text);
+    else this.tray?.setToolTip(text || 'NoraMusic');
+  }
+
+  private checkShortcuts(bindings: ShortcutBinding[]): void {
+    const owned = new Set(this.shortcutActions.keys());
+    for (const binding of bindings) {
+      const accelerator = normalizeAccelerator(binding.keys, process.platform === 'darwin');
+      if (!accelerator || owned.has(accelerator)) continue;
+      let available = false;
+      try { available = globalShortcut.register(accelerator, () => {}); } catch { /* Unsupported accelerator. */ }
+      if (!available) throw new HostError('UNKNOWN', `系统无法注册快捷键 ${accelerator}，请尝试其他组合。`);
+      globalShortcut.unregister(accelerator);
+    }
+  }
+
+  private updateEffects(): void {
+    const settings = this.settings.snapshot();
+    const effects = Object.fromEntries(Object.keys(DEFAULT_AUDIO_SETTINGS).filter((key) => !['outputDevice', 'abDeviceA', 'abDeviceB', 'abActive', 'customEqPresets'].includes(key))
+      .map((key) => [key, settings[key as keyof AudioEffectsSettings]])) as unknown as AudioEffectsSettings;
+    const hasNext = this.playback.snapshot().mode === 'repeatOne' || this.playback.queue().upcoming.length > 0;
+    const command = { type: 'effects', settings: effects, crossfade: settings.crossfade, hasNext } as const;
+    const key = JSON.stringify(command);
+    if (key !== this.effectsKey) { this.effectsKey = key; this.sendAudio(command); }
+  }
+
+  private updateSpectrum(): void {
+    const win = this.roleWindows.get('main');
+    const active = this.spectrumRequested && this.settings.snapshot().visAudioSpectrum && !!win?.isVisible() && !win.isMinimized();
+    if (active === this.spectrumActive || !this.audioReady) return;
+    this.spectrumActive = active;
+    this.sendAudio({ type: 'spectrum', active });
+  }
+
   private applySettings(): void {
     const settings = this.settings.snapshot();
-    if (settings.minimizeToTray) this.ensureTray();
-    else if (this.tray) { this.tray.destroy(); this.tray = undefined; }
+    this.cloud.settingsChanged();
+    if (this.cacheMaxGb !== settings.cacheMaxGb) {
+      this.cacheMaxGb = settings.cacheMaxGb;
+      void this.storageManager.cache.trim().catch(() => {});
+    }
+    if (settings.minimizeToTray || settings.lrcStatusBar) this.ensureTray();
+    else if (this.tray) { this.tray.destroy(); this.tray = undefined; this.trayLine = ''; }
+    const cover = settings.hdMediaCover ? audioCoverUrl(this.playback.snapshot().track?.artwork.url) : undefined;
+    if (cover !== this.currentCover) {
+      this.currentCover = cover;
+      this.sendAudio({ type: 'artwork', artwork: cover });
+    }
+    this.updateEffects();
+    this.updateSpectrum();
     settings.globalShortcuts = this.applyShortcuts(settings);
     this.runtime.updateSnapshot({ settings, lyrics: this.lyrics.setOffset(settings.lyricOffsetMs) });
+    this.updateTrayLyrics();
   }
 
   private applyShortcuts(settings: DesktopSettings): ShortcutBinding[] {
@@ -436,7 +657,7 @@ export class DesktopHost {
           return true;
         } catch { return false; }
       };
-      register('Ctrl+Alt+U', () => { if (this.windows.snapshot().desktopLyricLocked) this.windows.setDesktopLyricLocked(false); });
+      register('Control+Alt+U', () => { if (this.windows.snapshot().desktopLyricLocked) this.windows.setDesktopLyricLocked(false); });
       if (settings.globalKeysEnabled) {
         for (const binding of settings.globalShortcuts) {
           if (!binding.keys) continue;
@@ -457,7 +678,7 @@ export class DesktopHost {
       case 'vol_up': this.playback.setVolume(Math.min(100, player.volume + 5)); break;
       case 'seek_back':
       case 'seek_fwd':
-        if (player.playId && player.seekable) this.playback.seek(player.playId, Math.max(0, player.positionMs + (id === 'seek_back' ? -5000 : 5000)));
+        if (player.playId && player.seekable) await this.playback.requestSeek(player.playId, Math.max(0, player.positionMs + (id === 'seek_back' ? -5000 : 5000)));
         break;
       case 'mode_seq': this.playback.setMode('sequential'); break;
       case 'mode_shuf': this.playback.setMode('shuffle'); break;
@@ -493,6 +714,20 @@ export class DesktopHost {
       }
     }
   };
+
+  private async saveDiagnostics(): Promise<{ fileName: string }> {
+    const report = this.diagnostics();
+    return { fileName: await this.saveJson(report.fileName, report.content) };
+  }
+
+  private async saveJson(fileName: string, content: string): Promise<string> {
+    const options = { defaultPath: fileName, filters: [{ name: 'JSON', extensions: ['json'] }] };
+    const parent = this.roleWindows.get('main');
+    const result = parent ? await dialog.showSaveDialog(parent, options) : await dialog.showSaveDialog(options);
+    if (result.canceled || !result.filePath) throw new HostError('CANCELLED', '未保存文件。');
+    await writeFile(result.filePath, content, { mode: 0o600 });
+    return basename(result.filePath);
+  }
 
   private diagnostics() {
     const { player, library, plugins, sources } = this.runtime.snapshot();
@@ -564,4 +799,10 @@ function trayIcon(desktop: string): ReturnType<typeof nativeImage.createFromBitm
   const icon = nativeImage.createFromBitmap(bitmap, { width: size, height: size });
   if (process.platform === 'darwin') icon.setTemplateImage(true);
   return icon;
+}
+
+function systemCachePath(): string {
+  if (process.platform === 'darwin') return join(app.getPath('home'), 'Library', 'Caches');
+  if (process.platform === 'win32') return process.env.LOCALAPPDATA || app.getPath('sessionData');
+  return process.env.XDG_CACHE_HOME || join(app.getPath('home'), '.cache');
 }

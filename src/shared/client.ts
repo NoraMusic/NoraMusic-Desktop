@@ -1,7 +1,15 @@
+import type { CloudConnection, CloudCredentials, CloudRegistration, CloudState } from './cloud';
+import type { CreateRoomInput, JoinRoomInput, RoomAction, TogetherState } from './together';
+import type { AiDraft, AiMessage, AiState, ConnectionMeasurement, ProxyDraft, ProxyState } from './remoteSettings';
 import type {
+  AudioOutputSnapshot,
+  DlnaSnapshot,
+  StorageSnapshot,
+  Quality,
   BootstrapSnapshot,
   CatalogScope,
   CatalogSearchState,
+  DesktopError,
   DesktopSettings,
   DiscoverSection,
   DiscoverSnapshot,
@@ -13,6 +21,9 @@ import type {
   PlayerSnapshot,
   PlaybackPositionEvent,
   PlaylistDetail,
+  PlaylistBatchResult,
+  PlaylistCoverDraft,
+  PlaylistPatch,
   PlaylistSummary,
   PlayMode,
   PluginImportPreflight,
@@ -30,11 +41,17 @@ export interface TopicPayloadMap {
   'queue.changed': QueueSnapshot;
   'lyrics.changed': LyricTimeline;
   'library.changed': LibrarySnapshot;
+  'together.changed': TogetherState;
   'catalog.searchChanged': CatalogSearchState;
   'plugins.changed': PluginsSnapshot;
   'sources.changed': SourcesSnapshot;
   'settings.changed': DesktopSettings;
   'window.changed': WindowStateSnapshot;
+  'audio.outputs': AudioOutputSnapshot;
+  'audio.spectrum': number[];
+  'audio.dlna': DlnaSnapshot;
+  'storage.changed': StorageSnapshot;
+  'cloud.changed': CloudState;
 }
 
 export type TopicName = keyof TopicPayloadMap;
@@ -70,9 +87,26 @@ export interface DesktopClient {
     retryCurrent(): Promise<Result<PlayerSnapshot>>;
   };
 
+  audio: {
+    outputs(): Promise<Result<AudioOutputSnapshot>>;
+    setOutput(deviceId: string): Promise<Result<AudioOutputSnapshot>>;
+    assignOutput(slot: 'A' | 'B', deviceId: string): Promise<Result<DesktopSettings>>;
+    toggleAB(): Promise<Result<{ active: 'A' | 'B'; device: string }>>;
+    testOutput(deviceId: string): Promise<Result<void>>;
+    setSpectrum(active: boolean): Promise<Result<void>>;
+    importEq(): Promise<Result<DesktopSettings>>;
+    exportEq(): Promise<Result<void>>;
+    dlna(): Promise<Result<DlnaSnapshot>>;
+    scanDlna(): Promise<Result<DlnaSnapshot>>;
+    cast(id: string | null): Promise<Result<DlnaSnapshot>>;
+  };
+
   queue: {
+    importPlaylist(): Promise<Result<{ imported: number; unmatched: number; skipped: number }>>;
+    exportPlaylist(): Promise<Result<{ count: number }>>;
     list(): Promise<Result<QueueSnapshot>>;
     enqueueNext(input: { key: TrackKey; commandId?: string }): Promise<Result<QueueSnapshot>>;
+    enqueueBatch(input: { keys: TrackKey[]; commandId?: string }): Promise<Result<QueueSnapshot>>;
     moveToTop(input: { queueItemId: string; queueRevision: number }): Promise<Result<QueueSnapshot>>;
     remove(input: { queueItemId: string; queueRevision: number }): Promise<Result<QueueSnapshot>>;
     clearUpcoming(): Promise<Result<QueueSnapshot>>;
@@ -81,14 +115,33 @@ export interface DesktopClient {
 
   library: {
     setFavorite(input: { key: TrackKey; favorite: boolean }): Promise<Result<LibrarySnapshot>>;
-    createPlaylist(input: { name: string }): Promise<Result<PlaylistSummary>>;
+    createPlaylist(input: { name: string; initialTrackKey?: TrackKey; keys?: TrackKey[] }): Promise<Result<PlaylistSummary>>;
+    importPlaylist(): Promise<Result<{ playlist: PlaylistSummary; unmatched: number }>>;
     deletePlaylist(input: { playlistId: string }): Promise<Result<LibrarySnapshot>>;
     addToPlaylist(input: { playlistId: string; key: TrackKey; commandId?: string }): Promise<Result<PlaylistSummary>>;
     removeFromPlaylist(input: { playlistId: string; key: TrackKey }): Promise<Result<PlaylistSummary>>;
+    pickPlaylistCover(input: { playlistId: string }): Promise<Result<PlaylistCoverDraft>>;
+    updatePlaylist(input: { playlistId: string; patch: PlaylistPatch }): Promise<Result<PlaylistSummary>>;
+    reorderPlaylist(input: { playlistId: string; trackIds: string[] }): Promise<Result<PlaylistSummary>>;
+    addTracksToPlaylist(input: { playlistId: string; keys: TrackKey[] }): Promise<Result<PlaylistBatchResult>>;
+    removeTracksFromPlaylist(input: { playlistId: string; keys: TrackKey[] }): Promise<Result<PlaylistBatchResult>>;
     getPlaylistDetail(input: { playlistId: string }): Promise<Result<PlaylistDetail>>;
     importLocalFolder(input?: { folderName?: string }): Promise<Result<LibrarySnapshot>>;
     cancelLocalScan(): Promise<Result<void>>;
+    rescanRoot(input?: { rootId: string }): Promise<Result<LibrarySnapshot>>;
+    removeRoot(input: { rootId: string }): Promise<Result<LibrarySnapshot>>;
     relocateLocalFile(input: { fileId: string; newDisplayPath?: string }): Promise<Result<LibrarySnapshot>>;
+    revealLocalFile(key: Extract<TrackKey, { kind: 'local' }>): Promise<Result<void>>;
+  };
+
+  together: {
+    read(): Promise<Result<TogetherState>>;
+    create(input: CreateRoomInput): Promise<Result<TogetherState>>;
+    join(input: JoinRoomInput): Promise<Result<TogetherState>>;
+    dispatch(action: RoomAction): Promise<Result<TogetherState>>;
+    align(): Promise<Result<TogetherState>>;
+    copyRoomId(): Promise<Result<void>>;
+    leave(): Promise<Result<TogetherState>>;
   };
 
   catalog: {
@@ -105,11 +158,12 @@ export interface DesktopClient {
     getPlaylist(input: { playlistId: string; cursor?: string | null }): Promise<Result<PlaylistDetail>>;
     getLyricsTimeline(input: { playId: string | null }): Promise<Result<LyricTimeline>>;
     setLyricOffset(input: { offsetMs: number }): Promise<Result<LyricTimeline>>;
+    refreshLyrics(input: { playId: string | null }): Promise<Result<LyricTimeline>>;
   };
 
   plugins: {
     list(): Promise<Result<PluginsSnapshot>>;
-    preflightImport(input: { fileName: string; kindHint?: 'nmp' | 'js' }): Promise<Result<PluginImportPreflight>>;
+    preflightImport(input?: { fileName?: string; kindHint?: 'nmp' | 'js' }): Promise<Result<PluginImportPreflight>>;
     installFromStore(input: { pluginId: string }): Promise<Result<PluginsSnapshot>>;
     confirmLocalInstall(input: { operationId: string }): Promise<Result<PluginsSnapshot>>;
     setEnabled(input: { pluginId: string; enabled: boolean; grantedPermissionKeys?: string[] }): Promise<Result<PluginsSnapshot>>;
@@ -126,7 +180,7 @@ export interface DesktopClient {
   sources: {
     list(): Promise<Result<SourcesSnapshot>>;
     importFromUrl(input: { url: string; name?: string }): Promise<Result<MusicSourceDTO>>;
-    importFromFile(input: { fileName: string; content?: string }): Promise<Result<MusicSourceDTO>>;
+    importFromFile(input?: { fileName?: string; content?: string }): Promise<Result<MusicSourceDTO>>;
     approveOrigins(input: { sourceId: string; origins: string[] }): Promise<Result<SourcesSnapshot>>;
     activate(input: { sourceId: string }): Promise<Result<SourcesSnapshot>>;
     deactivate(): Promise<Result<SourcesSnapshot>>;
@@ -135,14 +189,54 @@ export interface DesktopClient {
     removeSource(input: { sourceId: string }): Promise<Result<SourcesSnapshot>>;
   };
 
+  storage: {
+    read(): Promise<Result<StorageSnapshot>>;
+    setDirectory(kind: 'cache' | 'download', path?: string): Promise<Result<StorageSnapshot>>;
+    clearCache(key?: TrackKey): Promise<Result<StorageSnapshot>>;
+    download(input: { key?: TrackKey; keys?: TrackKey[]; playlistId?: string; quality?: Quality }): Promise<Result<{ added: number; skipped: number; warning?: DesktopError }>>;
+    clearCacheTracks(keys: TrackKey[]): Promise<Result<StorageSnapshot>>;
+    deleteDownloads(keys: TrackKey[]): Promise<Result<{ deleted: number }>>;
+    manageDownload(id: string, action: 'cancel' | 'retry' | 'delete'): Promise<Result<StorageSnapshot>>;
+    revealDownload(id: string): Promise<Result<void>>;
+  };
+
+  network: {
+    read(): Promise<Result<ProxyState>>;
+    save(draft: ProxyDraft): Promise<Result<ProxyState>>;
+    test(draft?: ProxyDraft): Promise<Result<ConnectionMeasurement>>;
+  };
+
+  ai: {
+    read(): Promise<Result<AiState>>;
+    save(draft: AiDraft): Promise<Result<AiState>>;
+    test(draft?: AiDraft): Promise<Result<ConnectionMeasurement>>;
+    chat(messages: AiMessage[]): Promise<Result<AiMessage>>;
+  };
+
+  cloud: {
+    read(): Promise<Result<CloudState>>;
+    testServer(url?: string): Promise<Result<CloudConnection>>;
+    saveServer(url: string): Promise<Result<CloudState>>;
+    signIn(input: CloudCredentials): Promise<Result<CloudState>>;
+    register(input: CloudRegistration): Promise<Result<CloudState>>;
+    signOut(): Promise<Result<CloudState>>;
+    account(): Promise<Result<CloudState>>;
+    sync(): Promise<Result<CloudState>>;
+  };
+
   settings: {
+    migrateLegacy(patch: Partial<DesktopSettings>): Promise<Result<DesktopSettings>>;
     read(): Promise<Result<DesktopSettings>>;
     patch(patch: Partial<DesktopSettings>): Promise<Result<DesktopSettings>>;
     resetShortcuts(): Promise<Result<DesktopSettings>>;
     resetLyrics(): Promise<Result<DesktopSettings>>;
+    importBackground(): Promise<Result<DesktopSettings>>;
+    useBackgroundPreset(input: { src: string }): Promise<Result<DesktopSettings>>;
+    clearBackground(): Promise<Result<DesktopSettings>>;
   };
 
   diagnostics: {
+    saveSummary(): Promise<Result<{ fileName: string }>>;
     exportSummary(): Promise<Result<{ fileName: string; content: string }>>;
   };
 

@@ -66,3 +66,25 @@ Windows Electron 宿主完成 30 分钟稳定性运行，共 109 轮本地与在
 ## 从迁移前快照恢复
 
 先完全退出应用，复制 `userData/desktop` 到安全位置，连同存在的 `library.sqlite-wal`、`library.sqlite-shm`、插件和音源文件归档。若有 `library.sqlite.before-v1.sqlite`，先在临时资料目录用该快照复验歌单和收藏。确认可读后，将故障库、WAL 和 SHM 一起移到归档目录，把快照复制为新的 `library.sqlite`，再启动能读取该库版本的桌面包。迁移前快照保存迁移发生时的状态，后续写入可从归档库另行恢复。
+
+## 资料库与一起听（2026 年 12 月 9 日）
+
+模块 B 完成后，`pnpm typecheck`、`pnpm test`（96 项）和 `pnpm test:host`（72 项）全部通过，随后开始模块 A。两阶段合并后，`pnpm typecheck`、`pnpm test`（106 项）、`pnpm test:host`（78 项）和 `pnpm build:desktop` 均通过。
+
+真实 Go API 使用临时 SQLite。桌面 `TogetherService` 与移动端 Flutter `RoomSession` 通过同一服务完成访问码入房、点歌审批、带中文和标点的曲目 ID 往返、播放和拖动进度、双向聊天、移交房主和离房。这次联调运行了移动端协议代码，音频输出与手机界面由下列真机流程复验。
+
+### 变更文件
+
+- 模块 B 的主进程变更涉及 `src/main/library/libraryService.ts`、`src/main/library/localFiles.ts`、`src/main/library/playlistCover.ts`、`src/main/windows/appResources.ts`、`src/main/playback/playbackCoordinator.ts`、`src/main/storage/storageManagerService.ts`、`src/main/storage/cacheService.ts`、`src/main/storage/downloadService.ts`。
+- 模块 B 的界面变更涉及 `src/renderer/pages/PlaylistDetailPage.tsx`、`src/renderer/pages/LocalLibraryPage.tsx`、`src/renderer/pages/SearchPage.tsx`、`src/renderer/components/TrackList.tsx`、`src/renderer/components/LibraryDialogs.tsx`、`src/renderer/components/ModalShell.tsx`、`src/renderer/components/ContextMenu.tsx`、`src/renderer/state/UIContext.tsx`、`src/renderer/state/useTrackActions.ts`、`src/renderer/styles/app-overrides.css`、`src/shared/playlistArtwork.ts`。
+- 模块 A 在 `src/main/together/` 下新增 `togetherService.ts`、`roomProtocol.ts`、`roomSocket.ts`、`ws.d.ts`，并更新 `src/main/cloud/cloudApi.ts`、`src/main/cloud/cloudEntities.ts`、`src/main/cloud/cloudSyncService.ts`、`src/main/plugin/network.ts`、`src/main/playback/playbackCoordinator.ts`、`src/main/runtime/defaultSnapshot.ts`、`package.json`、`pnpm-lock.yaml`。
+- 模块 A 的界面变更涉及 `src/renderer/App.tsx`、`src/renderer/main.tsx`、`src/renderer/pages/TogetherPage.tsx`、`src/renderer/client/useTogether.tsx`、`src/renderer/components/Sidebar.tsx`、`src/renderer/components/ContextMenu.tsx`、`src/renderer/state/NavigationContext.tsx`、`src/renderer/styles/together.css`。
+- IPC 与共享契约更新了 `src/main/desktopHost.ts`、`src/main/commands/commandRegistry.ts`、`src/main/contracts/ipc.ts`、`src/shared/dto.ts`、`src/shared/client.ts`、`src/shared/together.ts`、`src/renderer/client/PreloadDesktopClient.ts`、`src/renderer/client/MemoryDesktopClient.ts`。
+- 测试变更涉及 `src/main/__tests__/ipc.test.ts`、`src/main/__tests__/libraryEditing.test.ts`、`src/main/__tests__/togetherService.test.ts`、`src/renderer/__tests__/LibraryEditing.test.tsx`、`src/renderer/__tests__/TogetherPage.test.tsx`。
+
+### 真机联调
+
+1. 使用已部署的测试 Go 后端，或在 `NoraMusic/backend` 用 `go run ./cmd/api` 启动测试库。局域网测试可将 `LISTEN_ADDR` 设为 `0.0.0.0:8090`，`PUBLIC_BASE_URL` 设为两台设备都能访问的局域网地址，并使用 `NORA_DEPLOY_MODE=lan`、`ALLOW_LAN_HTTP=true`、独立的 `DATABASE_PATH` 和测试邀请码。通过反代部署时确保 WebSocket 升级可用。
+2. 桌面运行 `pnpm start:desktop`，桌面和手机配置同一服务器，用不同账号登录。两端各启用能播放同一首远程歌曲的音源。桌面创建需访问码的审批房间并复制房间号。手机先用错误访问码验证拒绝，再用正确访问码加入。
+3. 手机点歌，桌面审批并确认双方队列更新。桌面通过房间页和主播控条分别播放、暂停、拖动进度、切下一首。确认手机同步，且普通成员无法操作房主专用播控。交换聊天消息并尝试移交房主。
+4. 保持一个客户端在线，短暂断开另一个客户端后恢复网络。核对状态回到「已连接」，成员和队列正确，聊天或队列操作未重复。切换或停用音源，确认房间聊天仍可用，恢复可用音源后继续收听。离房或退出云账号后重新打开大厅，核对最近记录可填入房间号并重新要求访问码。

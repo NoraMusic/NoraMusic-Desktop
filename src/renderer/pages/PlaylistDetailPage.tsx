@@ -1,8 +1,9 @@
+import { pageRequest } from '../client/pagePreload';
 import React, { useEffect, useRef, useState } from 'react';
 import type { PlaylistDetail } from '../../shared';
+import { NO_ARTWORK, updatePlaylistTracks } from '../../shared/playlistArtwork';
 import { useDesktopClient, useLibrarySnapshot } from '../client';
 import { useNavigation } from '../state/NavigationContext';
-import { usePreferences } from '../state/PreferencesContext';
 import { useUI } from '../state/UIContext';
 import { TrackList } from '../components/TrackList';
 import { TrackGenreFilter, trackGenres } from '../components/TrackGenreFilter';
@@ -13,7 +14,6 @@ export const PlaylistDetailPage: React.FC = () => {
   const library = useLibrarySnapshot();
   const nav = useNavigation();
   const ui = useUI();
-  const { downloadPlaylistAll } = usePreferences();
 
   const [loaded, setLoaded] = useState<{ id: string; detail?: PlaylistDetail; error?: string }>();
   const [retry, setRetry] = useState(0);
@@ -31,7 +31,7 @@ export const PlaylistDetailPage: React.FC = () => {
   useEffect(() => {
     let alive = true;
     const request = nav.playlistId.startsWith('catalog:')
-      ? client.catalog.getPlaylist({ playlistId: nav.playlistId, cursor: null })
+      ? pageRequest(client, ['playlist', nav.playlistId], () => client.catalog.getPlaylist({ playlistId: nav.playlistId, cursor: null }))
       : client.library.getPlaylistDetail({ playlistId: nav.playlistId });
     void request.then((res) => {
       if (alive) setLoaded(res.ok
@@ -114,29 +114,8 @@ export const PlaylistDetailPage: React.FC = () => {
     if (downloading) return;
     setDownloading(true);
     try {
-      let downloadTracks = tracks;
-      if (playlist.id.startsWith('catalog:')) {
-        const res = await client.library.getPlaylistDetail({ playlistId: playlist.id });
-        if (!res.ok) {
-          ui.showToast(res.error.message);
-          return;
-        }
-        downloadTracks = res.data.tracks;
-      }
-      const added = downloadPlaylistAll(
-        downloadTracks.map((track) => ({
-          id: track.id,
-          title: track.title,
-          artist: track.artistText,
-          cover: track.artwork?.url,
-        })),
-        'flac',
-      );
-      ui.showToast(
-        added > 0
-          ? `已将 ${added} 首曲目加入 FLAC 下载队列`
-          : '歌单内曲目已在下载队列或已下载完成'
-      );
+      const result = await client.storage.download({ playlistId: playlist.id });
+      ui.showToast(result.ok ? `已加入 ${result.data.added} 首，跳过 ${result.data.skipped} 首。` : result.error.message);
     } finally {
       setDownloading(false);
     }
@@ -194,6 +173,12 @@ export const PlaylistDetailPage: React.FC = () => {
               </button>
             </div>
             <div className="pl-actions-r">
+              {playlist.custom && <button type="button" className="btn" onClick={() => {
+                const byId = new Map(tracks.map((track) => [track.id, track.artwork]));
+                const automaticArtwork = updatePlaylistTracks({ ...playlist, customArtwork: false, artwork: NO_ARTWORK },
+                  playlist.trackIds, (id) => byId.get(id)).artwork;
+                ui.openModal({ kind: 'editPlaylist', playlist, automaticArtwork });
+              }}>编辑歌单信息</button>}
               <button
                 type="button"
                 className="pl-circle-btn"
@@ -211,7 +196,8 @@ export const PlaylistDetailPage: React.FC = () => {
               <button
                 type="button"
                 className="pl-circle-btn"
-                onClick={(e) => ui.openPlaylistContextMenu(e, playlist.id)}
+                aria-haspopup="menu"
+                onClick={(e) => ui.openPlaylistContextMenu(e, playlist)}
                 title="更多歌单操作"
                 aria-label="更多歌单操作"
               >
@@ -224,8 +210,10 @@ export const PlaylistDetailPage: React.FC = () => {
 
       <TrackGenreFilter genres={genres} selection={genre} onSelect={(next) => setGenreFilter({ id: nav.playlistId, genre: next })} />
       <TrackList
+        key={`${playlist.id}:${genre}`}
         tracks={visibleTracks}
         showSourceTag
+        canReorder={Boolean(playlist.custom && !genre && tracks.length === playlist.trackIds.length)}
         contextPlaylistId={playlist.systemFavorites || playlist.custom ? playlist.id : undefined}
         emptyText={
           playlist.systemFavorites

@@ -1,3 +1,4 @@
+import { migrateLegacyPreferences } from './migrateLegacyPreferences';
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AppCapabilities,
@@ -157,7 +158,11 @@ export const DesktopProvider: React.FC<DesktopProviderProps> = ({
       })
     );
 
-    void client.app.bootstrap().then((res) => {
+    const boot = async () => {
+      if (role === 'main' && client.isElectron) await migrateLegacyPreferences(client);
+      return client.app.bootstrap();
+    };
+    void boot().then((res) => {
       if (!mounted || !res.ok) return;
       const snap: BootstrapSnapshot = res.data;
       playerRevisionRef.current = snap.player.revision;
@@ -193,7 +198,7 @@ export const DesktopProvider: React.FC<DesktopProviderProps> = ({
       mounted = false;
       unsubs.forEach((u) => u());
     };
-  }, [client]);
+  }, [client, role]);
 
   // Synchronize theme, OS chrome, accent variables, and Liquid Glass level to <html>
   useEffect(() => {

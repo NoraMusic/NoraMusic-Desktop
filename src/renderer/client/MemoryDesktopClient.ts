@@ -16,6 +16,7 @@ import {
   type PlayMode,
   type PlayerSnapshot,
   type PlaylistDetail,
+  type PlaylistBatchResult,
   type PlaylistSummary,
   type PluginDTO,
   type PluginImportPreflight,
@@ -34,6 +35,9 @@ import {
   type WindowRole,
   type WindowStateSnapshot,
 } from '../../shared';
+import { updatePlaylistTracks } from '../../shared/playlistArtwork';
+import { EMPTY_TOGETHER_STATE } from '../../shared/together';
+import { BACKGROUND_PRESETS, DEFAULT_BACKGROUND, DEFAULT_LYRIC_BEHAVIOR } from '../../shared/settings';
 import {
   buildSeedBundle,
   createDefaultSettings,
@@ -43,6 +47,7 @@ import {
 } from '../data/seed';
 
 const STORAGE_KEY = 'noramusic.desktop.v1.state';
+const previewPlaylistPlaceholder = { kind: 'asset', url: '/assets/brand/logo.svg' } as const;
 
 interface PersistedState {
   settings?: Partial<DesktopSettings>;
@@ -62,6 +67,10 @@ function ok<T>(data: T): Result<T> {
 
 function fail<T>(error: DesktopError): Result<T> {
   return { ok: false, error };
+}
+
+function unavailable<T>(feature: string): Result<T> {
+  return fail({ code: 'UNKNOWN', message: `${feature}需在桌面应用中操作。`, retryable: false });
 }
 
 function uid(prefix: string): string {
@@ -815,8 +824,36 @@ export class MemoryDesktopClient implements DesktopClient {
     },
   };
 
+  audio: DesktopClient['audio'] = {
+    outputs: async () => ok({ devices: [], activeDeviceId: '', canSelect: false, ready: true }),
+    setOutput: async () => unavailable('切换音频输出'),
+    assignOutput: async () => unavailable('指定输出设备'),
+    toggleAB: async () => unavailable('A/B 音频对比'),
+    testOutput: async () => unavailable('输出试音'),
+    setSpectrum: async () => ok(undefined),
+    importEq: async () => unavailable('导入均衡器'),
+    exportEq: async () => unavailable('导出均衡器'),
+    dlna: async () => ok({ devices: [], scanning: false, selected: null }),
+    scanDlna: async () => unavailable('DLNA 扫描'),
+    cast: async () => unavailable('DLNA 投屏'),
+  };
+
   queue: DesktopClient['queue'] = {
+    importPlaylist: async () => unavailable('导入播放列表'),
+    exportPlaylist: async () => unavailable('导出播放列表'),
     list: async () => ok(this.buildQueueSnapshot()),
+    enqueueBatch: async ({ keys, commandId }) => {
+      if (commandId && this.commandDedup.has(commandId)) return ok(this.buildQueueSnapshot());
+      const ids = new Set(keys.map(trackKeyToId));
+      const tracks = [...ids].map((id) => this.tracksMap.get(id));
+      if (tracks.some((track) => !track)) return fail({ code: 'UNKNOWN', message: '曲目不存在', retryable: false });
+      if (commandId) this.commandDedup.add(commandId);
+      this.upcomingQueue = [...tracks.map((track) => ({ queueItemId: uid('qi'), track: track! })), ...this.upcomingQueue];
+      this.queueRevision++;
+      const snapshot = this.buildQueueSnapshot();
+      this.emit('queue.changed', snapshot);
+      return ok(snapshot);
+    },
     enqueueNext: async ({ key, commandId }) => {
       if (commandId && this.commandDedup.has(commandId)) {
         return ok(this.buildQueueSnapshot());
@@ -888,20 +925,23 @@ export class MemoryDesktopClient implements DesktopClient {
       this.savePersisted();
       return ok(snap);
     },
-    createPlaylist: async ({ name }) => {
+    importPlaylist: async () => unavailable('导入歌单文件'),
+    createPlaylist: async ({ name, initialTrackKey, keys }) => {
       const clean = name.trim();
-      if (!clean) return fail({ code: 'UNKNOWN', message: '请输入歌单名称', retryable: false });
-      const pl: PlaylistSummary = {
+      if (!clean || Array.from(name).length > 120) return fail({ code: 'UNKNOWN', message: '请输入 1–120 字的歌单名称。', retryable: false });
+      const ids = [...new Set((keys ?? (initialTrackKey ? [initialTrackKey] : [])).map(trackKeyToId))];
+      if (ids.some((id) => !this.tracksMap.has(id))) return fail({ code: 'UNKNOWN', message: '曲目信息不可用。', retryable: true });
+      const pl = updatePlaylistTracks({
         id: uid('pl_custom'),
         name: clean,
         subtitle: '0 首歌曲',
-        description: '用户自建歌单，支持跨曲库与本地音频混合收藏。',
+        description: '',
         curator: '本地自建歌单',
-        artwork: { kind: 'asset', url: '/assets/desktop/cover-5.jpg' },
+        artwork: previewPlaylistPlaceholder,
         trackIds: [],
         trackCount: 0,
         custom: true,
-      };
+      }, ids, (id) => this.tracksMap.get(id)?.artwork, previewPlaylistPlaceholder);
       this.playlists.push(pl);
       this.emit('library.changed', this.buildLibrarySnapshot());
       this.savePersisted();
@@ -933,13 +973,8 @@ export class MemoryDesktopClient implements DesktopClient {
         return ok({ ...pl });
       }
       if (!pl.trackIds.includes(id)) {
-        pl.trackIds.push(id);
-        pl.trackCount = pl.trackIds.length;
-        pl.subtitle = `${pl.trackCount} 首歌曲`;
-        const tr = this.tracksMap.get(id);
-        if (pl.trackIds.length === 1 && tr) {
-          pl.artwork = tr.artwork;
-        }
+        if (!pl.custom || !this.tracksMap.has(id)) return fail({ code: 'UNKNOWN', message: '歌单或曲目信息不可用。', retryable: false });
+        Object.assign(pl, updatePlaylistTracks(pl, [...pl.trackIds, id], (trackId) => this.tracksMap.get(trackId)?.artwork, previewPlaylistPlaceholder));
         this.emit('library.changed', this.buildLibrarySnapshot());
         this.savePersisted();
       }
@@ -953,13 +988,44 @@ export class MemoryDesktopClient implements DesktopClient {
         await this.library.setFavorite({ key, favorite: false });
         return ok({ ...pl });
       }
-      pl.trackIds = pl.trackIds.filter((x) => x !== id);
-      pl.trackCount = pl.trackIds.length;
-      pl.subtitle = `${pl.trackCount} 首歌曲`;
+      if (!pl.custom || !this.tracksMap.has(id)) return fail({ code: 'UNKNOWN', message: '歌单或曲目信息不可用。', retryable: false });
+      Object.assign(pl, updatePlaylistTracks(pl, pl.trackIds.filter((x) => x !== id), (trackId) => this.tracksMap.get(trackId)?.artwork, previewPlaylistPlaceholder));
       this.emit('library.changed', this.buildLibrarySnapshot());
       this.savePersisted();
       return ok({ ...pl });
     },
+    pickPlaylistCover: async () => unavailable('选择本地封面'),
+    updatePlaylist: async ({ playlistId, patch }) => {
+      const playlist = this.playlists.find((entry) => entry.id === playlistId && entry.custom);
+      if (!playlist) return fail({ code: 'UNKNOWN', message: '自建歌单不存在。', retryable: false });
+      const name = patch.name ?? playlist.name;
+      const description = patch.description ?? playlist.description;
+      if (!name.trim() || Array.from(name).length > 120 || Array.from(description).length > 2048 || name.includes('\0') || description.includes('\0')) {
+        return fail({ code: 'UNKNOWN', message: '歌单名称或简介无效。', retryable: false });
+      }
+      if (typeof patch.coverToken === 'string') return unavailable('选择本地封面');
+      Object.assign(playlist, { name: name.trim(), description });
+      if (patch.coverToken === null) {
+        Object.assign(playlist, updatePlaylistTracks({ ...playlist, artwork: previewPlaylistPlaceholder, customArtwork: undefined, artworkTrackId: undefined },
+          playlist.trackIds, (id) => this.tracksMap.get(id)?.artwork, previewPlaylistPlaceholder));
+      }
+      this.emit('library.changed', this.buildLibrarySnapshot());
+      this.savePersisted();
+      return ok({ ...playlist });
+    },
+    reorderPlaylist: async ({ playlistId, trackIds }) => {
+      const playlist = this.playlists.find((entry) => entry.id === playlistId && entry.custom);
+      const previous = new Set(playlist?.trackIds);
+      if (!playlist || trackIds.length !== previous.size || new Set(trackIds).size !== previous.size || trackIds.some((id) => !previous.has(id))) {
+        return fail({ code: 'STALE_REVISION', message: '歌单曲目已变更，请刷新后重试。', retryable: true });
+      }
+      Object.assign(playlist, updatePlaylistTracks(playlist, [...trackIds], (id) => this.tracksMap.get(id)?.artwork, previewPlaylistPlaceholder));
+      this.emit('library.changed', this.buildLibrarySnapshot());
+      this.savePersisted();
+      return ok({ ...playlist });
+    },
+    addTracksToPlaylist: async ({ playlistId, keys }) => this.editPreviewPlaylist(playlistId, keys, true),
+    removeTracksFromPlaylist: async ({ playlistId, keys }) => this.editPreviewPlaylist(playlistId, keys, false),
     getPlaylistDetail: async ({ playlistId }) => {
       const pl = this.playlists.find((p) => p.id === playlistId) || this.playlists[0];
       if (!pl) return fail({ code: 'UNKNOWN', message: '歌单不存在', retryable: false });
@@ -1053,6 +1119,28 @@ export class MemoryDesktopClient implements DesktopClient {
       this.emit('library.changed', this.buildLibrarySnapshot());
       return ok(undefined);
     },
+    rescanRoot: async () => unavailable('扫描本地目录'),
+    removeRoot: async ({ rootId }) => {
+      if (!this.localRoots.some((root) => root.rootId === rootId)) {
+        return fail({ code: 'UNKNOWN', message: '本地目录不存在。', retryable: false });
+      }
+      this.localRoots = this.localRoots.filter((root) => root.rootId !== rootId);
+      const ids = new Set([...this.tracksMap.values()].filter((track) => track.localRootId === rootId).map((track) => track.id));
+      for (const id of ids) {
+        this.tracksMap.delete(id);
+        this.favoriteIds.delete(id);
+      }
+      this.syncFavoritePlaylist();
+      for (const playlist of this.playlists.filter((entry) => entry.custom)) {
+        Object.assign(playlist, updatePlaylistTracks(playlist, playlist.trackIds.filter((id) => !ids.has(id)),
+          (id) => this.tracksMap.get(id)?.artwork, previewPlaylistPlaceholder));
+      }
+      const snapshot = this.buildLibrarySnapshot();
+      this.emit('library.changed', snapshot);
+      this.savePersisted();
+      return ok(snapshot);
+    },
+    revealLocalFile: async () => unavailable('在文件夹中显示'),
     relocateLocalFile: async ({ fileId, newDisplayPath }) => {
       const id = trackKeyToId({ kind: 'local', fileId });
       const track = this.tracksMap.get(id);
@@ -1068,6 +1156,40 @@ export class MemoryDesktopClient implements DesktopClient {
       this.emit('library.changed', snap);
       return ok(snap);
     },
+  };
+
+  private editPreviewPlaylist(playlistId: string, keys: TrackKey[], add: boolean): Result<PlaylistBatchResult> {
+    const playlist = this.playlists.find((entry) => entry.id === playlistId && (entry.custom || entry.systemFavorites));
+    const ids = [...new Set(keys.map(trackKeyToId))];
+    if (!playlist || (add && ids.some((id) => !this.tracksMap.has(id)))) {
+      return fail({ code: 'UNKNOWN', message: '歌单或曲目信息不可用。', retryable: false });
+    }
+    const present = new Set(playlist.systemFavorites ? this.favoriteIds : playlist.trackIds);
+    const changed = ids.filter((id) => present.has(id) !== add);
+    for (const id of changed) {
+      if (add) present.add(id);
+      else present.delete(id);
+    }
+    if (playlist.systemFavorites) {
+      this.favoriteIds = present;
+      this.syncFavoritePlaylist();
+    } else {
+      Object.assign(playlist, updatePlaylistTracks(playlist, [...present], (id) => this.tracksMap.get(id)?.artwork, previewPlaylistPlaceholder));
+    }
+    const snapshot = this.buildLibrarySnapshot();
+    this.emit('library.changed', snapshot);
+    this.savePersisted();
+    return ok({ playlist: snapshot.playlists.find((entry) => entry.id === playlistId)!, changed: changed.length, skipped: keys.length - changed.length });
+  }
+
+  together: DesktopClient['together'] = {
+    read: async () => ok(EMPTY_TOGETHER_STATE),
+    create: async () => unavailable('创建一起听房间'),
+    join: async () => unavailable('加入一起听房间'),
+    dispatch: async () => unavailable('一起听房间操作'),
+    align: async () => unavailable('同步房间进度'),
+    copyRoomId: async () => unavailable('复制房间号'),
+    leave: async () => unavailable('离开一起听房间'),
   };
 
   catalog: DesktopClient['catalog'] = {
@@ -1325,6 +1447,11 @@ export class MemoryDesktopClient implements DesktopClient {
       const track = this.playerSnapshot.track;
       return ok(this.buildLyricTimeline(playId, track));
     },
+    refreshLyrics: async ({ playId }) => {
+      const timeline = this.buildLyricTimeline(playId, this.playerSnapshot.track);
+      this.emit('lyrics.changed', timeline);
+      return ok(timeline);
+    },
     setLyricOffset: async ({ offsetMs }) => {
       const clamped = Math.max(-5000, Math.min(5000, Math.round(offsetMs)));
       this.settingsState = { ...this.settingsState, lyricOffsetMs: clamped };
@@ -1338,7 +1465,8 @@ export class MemoryDesktopClient implements DesktopClient {
 
   plugins: DesktopClient['plugins'] = {
     list: async () => ok(this.buildPluginsSnapshot()),
-    preflightImport: async ({ fileName }) => {
+    preflightImport: async ({ fileName } = {}) => {
+      if (!fileName) return unavailable('选择插件文件');
       const lower = fileName.toLowerCase();
       const operationId = uid('op');
 
@@ -1687,7 +1815,8 @@ export class MemoryDesktopClient implements DesktopClient {
       this.emit('sources.changed', this.buildSourcesSnapshot());
       return ok({ ...src });
     },
-    importFromFile: async ({ fileName }) => {
+    importFromFile: async ({ fileName } = {}) => {
+      if (!fileName) return unavailable('选择洛雪音源文件');
       const cleanName = fileName.replace(/\.js$/i, '') || '本地 LX 音源';
       const src: MusicSourceDTO = {
         id: uid('src_lx'),
@@ -1834,7 +1963,49 @@ export class MemoryDesktopClient implements DesktopClient {
     },
   };
 
+  storage: DesktopClient['storage'] = {
+    read: async () => ok({ cacheBytes: 0, cacheDir: '', downloadDir: '', cached: [], downloads: [] }),
+    setDirectory: async () => unavailable('设置目录'),
+    clearCache: async () => unavailable('清除音频缓存'),
+    clearCacheTracks: async () => unavailable('清除音频缓存'),
+    deleteDownloads: async () => unavailable('删除下载文件'),
+    download: async () => unavailable('音频下载'),
+    manageDownload: async () => unavailable('管理下载'),
+    revealDownload: async () => unavailable('在文件夹中显示'),
+  };
+
+  network: DesktopClient['network'] = {
+    read: async () => unavailable('网络代理'),
+    save: async () => unavailable('网络代理'),
+    test: async () => unavailable('代理测试'),
+  };
+
+  ai: DesktopClient['ai'] = {
+    read: async () => unavailable('AI 助手'),
+    save: async () => unavailable('AI 助手'),
+    test: async () => unavailable('AI 连接测试'),
+    chat: async () => unavailable('AI 对话'),
+  };
+
+  cloud: DesktopClient['cloud'] = {
+    read: async () => unavailable('云同步'),
+    testServer: async () => unavailable('服务器测试'),
+    saveServer: async () => unavailable('云服务器配置'),
+    signIn: async () => unavailable('云账号'),
+    register: async () => unavailable('云账号'),
+    signOut: async () => unavailable('云账号'),
+    account: async () => unavailable('云账号'),
+    sync: async () => unavailable('云同步'),
+  };
+
   settings: DesktopClient['settings'] = {
+    migrateLegacy: async () => unavailable('旧版设置迁移'),
+    importBackground: async () => unavailable('本地背景导入'),
+    useBackgroundPreset: async ({ src }) => {
+      const preset = BACKGROUND_PRESETS.find((item) => item.src === src);
+      return preset ? this.settings.patch({ bgSrc: preset.src, bgFileName: preset.name, bgIsVideo: false, bgEnabled: true }) : unavailable('背景预设');
+    },
+    clearBackground: async () => this.settings.patch(DEFAULT_BACKGROUND),
     read: async () => ok({ ...this.settingsState }),
     patch: async (patch) => {
       this.settingsState = { ...this.settingsState, ...patch };
@@ -1868,6 +2039,11 @@ export class MemoryDesktopClient implements DesktopClient {
         lrcDoubleLine: defaults.lrcDoubleLine,
         lrcAlwaysSongInfo: defaults.lrcAlwaysSongInfo,
         dlUseCustomStyle: false,
+        dlFontSize: defaults.dlFontSize,
+        dlAlign: defaults.dlAlign,
+        dlStyle: defaults.dlStyle,
+        dlSubMode: defaults.dlSubMode,
+        ...DEFAULT_LYRIC_BEHAVIOR,
       };
       this.emit('settings.changed', { ...this.settingsState });
       this.savePersisted();
@@ -1876,6 +2052,7 @@ export class MemoryDesktopClient implements DesktopClient {
   };
 
   diagnostics: DesktopClient['diagnostics'] = {
+    saveSummary: async () => unavailable('保存诊断报告'),
     exportSummary: async () => {
       const report = {
         exportedAt: new Date().toISOString(),

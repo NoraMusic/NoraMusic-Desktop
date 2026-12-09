@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import {
   useCatalogSearchState,
   useDesktopClient,
@@ -8,57 +8,50 @@ import { useNavigation } from '../state/NavigationContext';
 import { TrackList } from '../components/TrackList';
 
 const HOT_TAGS = ['周杰伦', '林俊杰', '田馥甄', '薛之谦', '七里香', '国风'];
+let searchSequence = 0;
 
 export const SearchPage: React.FC = () => {
   const client = useDesktopClient();
-  const searchState = useCatalogSearchState();
+  const snapshot = useCatalogSearchState();
   const pluginsSnap = usePluginsSnapshot();
   const nav = useNavigation();
-  const reqSeqRef = useRef(0);
+  const lastInitialSearch = useRef('');
 
   const activeCatalogs = pluginsSnap.plugins.filter(
     (p) => p.kind === 'catalog' && p.installed && p.desiredEnabled && p.state === 'ready'
   );
+  const selectedPlugin = activeCatalogs.find((p) => p.id === nav.searchSource);
+  const source = selectedPlugin?.id ?? 'all';
+  const query = nav.searchQuery.trim();
+  const catalogKey = selectedPlugin?.id ?? JSON.stringify(activeCatalogs.map(({ id }) => id).sort());
+  const searchState = snapshot?.query === query && (snapshot.scope.kind === 'all'
+    ? source === 'all'
+    : snapshot.scope.kind === 'plugin' && snapshot.scope.pluginId === source) ? snapshot : null;
 
-  const runSearch = (
-    query: string,
-    sourceId: string,
-    cursor: string | null = null,
-    retryPluginId?: string
-  ) => {
-    reqSeqRef.current += 1;
+  const runSearch = useCallback((cursor: string | null = null, retryPluginId?: string) => {
     const scope =
-      sourceId === 'all'
+      source === 'all'
         ? ({ kind: 'all' } as const)
-        : ({ kind: 'plugin', pluginId: sourceId } as const);
+        : ({ kind: 'plugin', pluginId: source } as const);
     void client.catalog.search({
       query,
       scope,
       cursor,
-      requestId: `search_page_${Date.now()}_${reqSeqRef.current}`,
+      requestId: `search_page_${Date.now()}_${++searchSequence}`,
       retryPluginId,
     });
-  };
+  }, [client, query, source]);
 
-  // Ensure entering Search page directly or changing enabled catalogs refreshes results cleanly
   useEffect(() => {
-    if (
-      nav.searchSource !== 'all' &&
-      !activeCatalogs.some((p) => p.id === nav.searchSource)
-    ) {
-      nav.setSearchSource('all');
-      runSearch(nav.searchQuery, 'all');
-      return;
-    }
-    if (!searchState || searchState.query !== nav.searchQuery) {
-      runSearch(nav.searchQuery, nav.searchSource);
-    }
-  }, [nav.searchSource, activeCatalogs.length]);
+    if (nav.searchSource !== source) nav.setSearchSource(source);
+    const key = JSON.stringify([query, source, catalogKey]);
+    if (lastInitialSearch.current === key) return;
+    lastInitialSearch.current = key;
+    runSearch();
+  }, [nav.searchSource, nav.setSearchSource, source, query, catalogKey, runSearch]);
 
   const items = searchState?.items ?? [];
   const providers = searchState?.providers ?? [];
-
-  const selectedPlugin = activeCatalogs.find((p) => p.id === nav.searchSource);
 
   return (
     <>
@@ -69,10 +62,7 @@ export const SearchPage: React.FC = () => {
             <button
               type="button"
               className="var-chip"
-              onClick={() => {
-                nav.setSearchSource('all');
-                runSearch(nav.searchQuery, 'all');
-              }}
+              onClick={() => nav.setSearchSource('all')}
               title="点击恢复全部曲库"
             >
               已筛选：{selectedPlugin?.short || '指定曲库'} ×
@@ -99,10 +89,7 @@ export const SearchPage: React.FC = () => {
               key={tag}
               type="button"
               className="var-chip"
-              onClick={() => {
-                nav.setSearchQuery(tag);
-                runSearch(tag, nav.searchSource);
-              }}
+              onClick={() => nav.setSearchQuery(tag)}
             >
               {tag}
             </button>
@@ -148,7 +135,7 @@ export const SearchPage: React.FC = () => {
                       type="button"
                       className="provider-retry-btn"
                       onClick={() =>
-                        runSearch(nav.searchQuery, nav.searchSource, null, prov.pluginId)
+                        runSearch(null, prov.pluginId)
                       }
                     >
                       重试
@@ -167,7 +154,7 @@ export const SearchPage: React.FC = () => {
               <button
                 type="button"
                 className="btn"
-                onClick={() => runSearch(nav.searchQuery, nav.searchSource)}
+                onClick={() => runSearch()}
               >
                 全部重试
               </button>
@@ -175,6 +162,7 @@ export const SearchPage: React.FC = () => {
           )}
 
           <TrackList
+            key={JSON.stringify([nav.searchQuery, nav.searchSource])}
             tracks={items}
             showSourceTag
             emptyText={
@@ -190,7 +178,7 @@ export const SearchPage: React.FC = () => {
                 type="button"
                 className="btn"
                 onClick={() =>
-                  runSearch(nav.searchQuery, nav.searchSource, searchState.nextCursor)
+                  runSearch(searchState.nextCursor)
                 }
               >
                 加载更多结果

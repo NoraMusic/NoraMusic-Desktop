@@ -57,6 +57,12 @@ export class MediaBroker {
   }
 
   async handle(request: Request): Promise<Response> {
+    const response = await this.serve(request);
+    response.headers.set('Access-Control-Allow-Origin', 'app://audio');
+    return response;
+  }
+
+  private async serve(request: Request): Promise<Response> {
     const token = mediaToken(request.url);
     const lease = token && this.leases.get(token);
     if (!lease) return new Response(null, { status: 404 });
@@ -121,7 +127,7 @@ function byteRange(header: string, size: number): { start: number; end: number }
   return { start: from, end: to };
 }
 
-async function openLocal(
+export async function openLocal(
   media: FileMedia,
   method: 'GET' | 'HEAD',
   range: string | undefined,

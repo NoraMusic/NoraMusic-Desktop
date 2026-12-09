@@ -1,17 +1,21 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, realpath, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative } from 'node:path';
 import { trackKeyToId } from '../../shared';
+import { isPlaceholderArtwork, NO_ARTWORK, updatePlaylistTracks } from '../../shared/playlistArtwork';
 import type {
   LibraryRootDTO, LibrarySnapshot, LocalScanProgress, LyricTimeline, PlayHistoryEntry,
-  PlaylistDetail, PlaylistSummary, TrackKey, TrackSummary,
+  PlaylistBatchResult, PlaylistCoverDraft, PlaylistDetail, PlaylistPatch, PlaylistSummary, TrackKey, TrackSummary,
 } from '../../shared';
+import type { ArtworkSource } from '../catalog/remoteArtwork';
+import { hasCatalogTrackArtwork, withTrackArtwork } from '../catalog/trackArtwork';
 import { HostError } from '../runtime/hostError';
 import type { DesktopStorage, StorageEntry } from './storage';
 import { localMime, pathKey, readLocalMetadata, verifyLocalPath, walkAudio } from './localFiles';
 import { parseLrc } from './lyrics';
+import { readPlaylistCover } from './playlistCover';
 
-export const NO_ARTWORK = { kind: 'asset', url: 'app://noramusic/placeholder.svg' } as const;
+export { NO_ARTWORK } from '../../shared/playlistArtwork';
 const FAVORITES = 'pl_fav';
 const SCAN_LIMIT = 20_000;
 
@@ -19,16 +23,30 @@ interface LocalTrack {
   track: TrackSummary;
   path: string;
   rootId: string;
+  fingerprint?: string;
   lyrics?: { text: string; source: 'lrc' | 'embedded' };
 }
 interface Root { dto: LibraryRootDTO; path: string }
 interface HistoryRecord { playId: string; trackId: string; playedAtMs: number }
 export interface RemoteTrack {
   track: TrackSummary;
+  artworkSource?: TrackArtworkSource;
   lyricText?: string;
   lyricHints?: Record<string, Record<string, string>>;
   sourceBinding?: Record<string, unknown>;
   sourceBindingProviderId?: string;
+}
+
+export interface TrackArtworkSource extends ArtworkSource {
+  provider: string;
+  principal?: string;
+}
+
+export interface CloudCollectionChanges {
+  tracks: TrackSummary[];
+  favorites: Array<{ id: string; present: boolean }>;
+  playlists: Array<{ id: string; value?: PlaylistSummary }>;
+  storage: StorageEntry;
 }
 
 export class LibraryService {
@@ -41,11 +59,13 @@ export class LibraryService {
   private scan: LocalScanProgress | null = null;
   private scanController?: AbortController;
   private writes: Promise<unknown> = Promise.resolve();
+  private readonly covers = new Map<string, PlaylistCoverDraft>();
 
   constructor(
     private readonly storage: DesktopStorage,
     private readonly artDir: string,
     private readonly onChanged: (snapshot: LibrarySnapshot) => void,
+    private readonly onCollectionsChanged?: () => void,
   ) {}
 
   async restore(): Promise<void> {
@@ -60,6 +80,8 @@ export class LibraryService {
     this.favorites = new Set(favorite);
     this.playlists = new Map(playlists.map((item) => [item.id, item]));
     this.history = new Map(history.map((record) => [record.playId, record]));
+    const covers = await readdir(this.artDir).catch(() => []);
+    await this.cleanArtwork(covers.filter((name) => name.startsWith('pl-')).map(localArt));
     this.changed();
   }
 
@@ -81,7 +103,7 @@ export class LibraryService {
     }
     return {
       favoriteTrackIds: [...this.favorites],
-      playlists: [this.favoritePlaylist(), ...this.playlists.values()],
+      playlists: [this.favoritePlaylist(), ...Array.from(this.playlists.values(), (playlist) => this.presentPlaylist(playlist))],
       recentHistory,
       local: {
         roots: [...this.roots.values()].map(({ dto }) => ({ ...dto, trackCount: counts.get(dto.rootId) ?? 0 })),
@@ -91,16 +113,29 @@ export class LibraryService {
     };
   }
 
+  knownTracks(): { track: TrackSummary; path?: string }[] {
+    return [...this.tracks.values(), ...Array.from(this.remote.values(), ({ track }) => ({ track: withTrackArtwork(track) }))];
+  }
+
   track(key: TrackKey): TrackSummary | undefined {
     return this.trackById(trackKeyToId(key));
   }
 
   trackById(id: string): TrackSummary | undefined {
+    const track = this.rawTrackById(id);
+    return track && withTrackArtwork(track);
+  }
+
+  private rawTrackById(id: string): TrackSummary | undefined {
     return this.tracks.get(id)?.track ?? this.remote.get(id)?.track;
   }
 
   remoteTrack(key: TrackKey): RemoteTrack | undefined {
-    return this.remote.get(trackKeyToId(key));
+    return this.remoteTrackById(trackKeyToId(key));
+  }
+
+  remoteTrackById(id: string): RemoteTrack | undefined {
+    return this.remote.get(id);
   }
 
   findRemoteTrack(platforms: string[], requiresLxBinding = true): TrackSummary | undefined {
@@ -123,8 +158,11 @@ export class LibraryService {
         const qualities = omittedProvider && previous.track.qualities?.length
           ? [...new Set([...(item.track.qualities ?? []), ...previous.track.qualities])]
           : item.track.qualities;
+        const keepArtwork = isPlaceholderArtwork(item.track.artwork);
         return {
-          track: { ...item.track, qualities, providerIds: [...new Set([...providers, ...previousProviders])] },
+          track: { ...item.track, ...(keepArtwork && { artwork: previous.track.artwork }),
+            qualities, providerIds: [...new Set([...providers, ...previousProviders])] },
+          artworkSource: item.artworkSource ?? (keepArtwork ? previous.artworkSource : undefined),
           lyricText: item.lyricText ?? previous.lyricText,
           lyricHints: item.lyricHints ? { ...previous.lyricHints, ...item.lyricHints } : previous.lyricHints,
           sourceBinding: item.sourceBinding ?? previous.sourceBinding,
@@ -133,9 +171,29 @@ export class LibraryService {
             : previous.sourceBindingProviderId ?? previous.track.providerId,
         };
       });
-      await this.storage.write(next.map((item) => ({ namespace: 'remote', id: item.track.id, value: item })));
-      for (const item of next) this.remote.set(item.track.id, item);
+      await this.storeRemote(next);
     });
+  }
+
+  async rememberTrackArtwork(id: string, artwork: TrackSummary['artwork'], source: TrackArtworkSource,
+    previousSource: TrackArtworkSource | undefined, signal: AbortSignal): Promise<void> {
+    await this.serialize(async () => {
+      signal.throwIfAborted();
+      const row = this.remote.get(id);
+      if (!row || !hasCatalogTrackArtwork(row.track) || row.artworkSource !== previousSource) return;
+      await this.storeRemote([{ ...row, track: { ...row.track, artwork }, artworkSource: source }]);
+    });
+  }
+
+  private async storeRemote(items: RemoteTrack[]): Promise<void> {
+    const coverChanges = new Set(items.filter(({ track }) =>
+      track.artwork.url !== this.rawTrackById(track.id)?.artwork.url).map(({ track }) => track.id));
+    const affected = coverChanges.size ? [...this.playlists.values()].filter((playlist) =>
+      !playlist.customArtwork && playlist.trackIds.some((id) => coverChanges.has(id))) : [];
+    const priorCovers = affected.map((playlist) => this.presentPlaylist(playlist).artwork.url);
+    await this.storage.write(items.map((item) => ({ namespace: 'remote', id: item.track.id, value: item })));
+    for (const item of items) this.remote.set(item.track.id, item);
+    if (affected.some((playlist, index) => this.presentPlaylist(playlist).artwork.url !== priorCovers[index])) this.changed();
   }
 
   async mediaFor(key: TrackKey): Promise<{ root: string; path: string; mime: string }> {
@@ -146,12 +204,12 @@ export class LibraryService {
     if (local && local.rootId && root && mime) {
       try {
         const path = await verifyLocalPath(root.path, local.path);
+        if (this.roots.get(local.rootId) !== root) throw new Error('Directory removed');
         return { root: root.path, path, mime };
       } catch {
         if (!local.track.localFileMissing) {
           const missing = { ...local, track: { ...local.track, localFileMissing: true } };
-          await this.saveFile(missing);
-          this.changed();
+          await this.saveFile(missing, local);
         }
       }
     }
@@ -169,37 +227,51 @@ export class LibraryService {
     };
   }
 
+  async reloadLyrics(key: TrackKey | undefined, playId: string | null, offsetMs: number): Promise<LyricTimeline> {
+    if (key?.kind === 'local') {
+      const media = await this.mediaFor(key);
+      const metadata = await readLocalMetadata(media.root, media.path);
+      const row = this.tracks.get(trackKeyToId(key));
+      if (row) await this.saveFile({ ...row, lyrics: metadata.lyrics }, row);
+    }
+    return this.lyrics(key, playId, offsetMs);
+  }
+
   async importFolder(folder: string): Promise<LibrarySnapshot> {
-    if (this.scanController) throw new HostError('UNKNOWN', '正在导入另一个目录。', true);
+    return this.runScan(async () => {
+      const path = await realpath(folder);
+      if (!(await stat(path)).isDirectory()) throw new HostError('UNKNOWN', '请选择音乐目录。');
+      return [await this.addRoot(path)];
+    });
+  }
+
+  async rescanRoot(rootId?: string): Promise<LibrarySnapshot> {
+    return this.runScan(() => {
+      if (rootId === undefined) return [...this.roots.values()];
+      const root = this.roots.get(rootId);
+      if (!root) throw new HostError('UNKNOWN', '本地目录不存在。');
+      return [root];
+    });
+  }
+
+  private async runScan(selectRoots: () => Root[] | Promise<Root[]>): Promise<LibrarySnapshot> {
+    if (this.scanController) throw new HostError('UNKNOWN', '正在扫描目录。', true);
     const controller = new AbortController();
     this.scanController = controller;
     try {
-      const path = await realpath(folder);
-      if (!(await stat(path)).isDirectory()) throw new HostError('UNKNOWN', '请选择音乐目录。');
-      const root = await this.addRoot(path);
       const existing = new Map([...this.tracks.values()].map((item) => [pathKey(item.path), item]));
-      const batch: LocalTrack[] = [];
-      let scanned = 0;
-      this.scan = { active: true, rootName: root.dto.displayName, scanned, total: 0 };
-      this.changed();
-      try {
-        for await (const file of walkAudio(path, controller.signal)) {
-          if (++scanned > SCAN_LIMIT) break;
-          const safe = await verifyLocalPath(path, file).catch(() => undefined);
-          if (safe) {
-            const previous = existing.get(pathKey(safe));
-            if (!previous || previous.track.localFileMissing) {
-              const next = await this.buildFile(root, safe, previous?.track.key);
-              batch.push(next);
-              existing.set(pathKey(safe), next);
-            }
-          }
-          if (scanned % 25 === 0) await this.flushScan(batch, root, scanned);
+      const failures: string[] = [];
+      for (const root of await selectRoots()) {
+        controller.signal.throwIfAborted();
+        try {
+          await this.scanRoot(root, existing, controller.signal);
+        } catch (error) {
+          controller.signal.throwIfAborted();
+          failures.push(root.dto.displayName);
         }
-      } catch (error) {
-        if (!controller.signal.aborted) throw error;
       }
-      await this.flushScan(batch, root, Math.min(scanned, SCAN_LIMIT));
+      controller.signal.throwIfAborted();
+      if (failures.length) throw new HostError('UNKNOWN', `无法完整扫描目录：${failures.join('、')}。请检查目录访问权限。`, true);
     } finally {
       this.scanController = undefined;
       this.scan = null;
@@ -210,9 +282,90 @@ export class LibraryService {
 
   cancelScan(): void { this.scanController?.abort(); }
 
+  private async scanRoot(root: Root, existing: Map<string, LocalTrack>, signal: AbortSignal): Promise<void> {
+    const batch: LocalTrack[] = [];
+    const seen = new Set<string>();
+    let scanned = 0;
+    let complete = true;
+    this.scan = { active: true, rootName: root.dto.displayName, scanned, total: 0 };
+    this.changed();
+    const resolved = await realpath(root.path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined;
+      throw error;
+    });
+    if (resolved && pathKey(resolved) !== pathKey(root.path)) throw new Error('Authorized root was replaced');
+    try {
+      if (resolved && (await stat(resolved)).isDirectory()) {
+        for await (const file of walkAudio(root.path, signal)) {
+          if (scanned === SCAN_LIMIT) { complete = false; break; }
+          scanned++;
+          const safe = await verifyLocalPath(root.path, file).catch(() => undefined);
+          if (safe) {
+            const location = pathKey(safe);
+            seen.add(location);
+            const previous = existing.get(location);
+            const fingerprint = await this.fingerprint(safe);
+            if (!previous || (previous.rootId === root.dto.rootId
+              && (!previous.track.audioSpecs || previous.fingerprint !== fingerprint || previous.track.localFileMissing))) {
+              const item = await this.buildFile(root, safe, previous?.track.key, fingerprint);
+              batch.push(item);
+              existing.set(location, item);
+            }
+          } else {
+            // An unreadable path may still exist. Only an exhaustive scan can mark missing files.
+            complete = false;
+          }
+          if (scanned % 25 === 0) await this.flushScan(batch, root, scanned);
+        }
+      }
+      if (complete && !signal.aborted) {
+        for (const [location, item] of existing) {
+          if (item.rootId === root.dto.rootId && !item.track.localFileMissing && !seen.has(location)) {
+            const missing = { ...item, track: { ...item.track, localFileMissing: true } };
+            batch.push(missing);
+            existing.set(location, missing);
+          }
+        }
+      }
+    } finally {
+      await this.flushScan(batch, root, scanned);
+    }
+  }
+
+  async removeRoot(rootId: string): Promise<LibrarySnapshot> {
+    return this.serialize(async () => {
+      if (this.scanController) throw new HostError('UNKNOWN', '请先结束正在运行的扫描。', true);
+      if (!this.roots.has(rootId)) throw new HostError('UNKNOWN', '本地目录不存在。');
+      const files = [...this.tracks.values()].filter((file) => file.rootId === rootId);
+      const ids = new Set(files.map((file) => file.track.id));
+      const favorites = [...ids].filter((id) => this.favorites.has(id));
+      const history = [...this.history.values()].filter((entry) => ids.has(entry.trackId));
+      const previous = [...this.playlists.values()].filter((pl) => pl.trackIds.some((id) => ids.has(id)));
+      const playlists = previous.map((pl) => this.withTracks(pl, pl.trackIds.filter((id) => !ids.has(id))));
+      await this.storage.write([
+        { namespace: 'root', id: rootId },
+        ...files.map(({ track }) => ({ namespace: 'file', id: track.id })),
+        ...favorites.map((id) => ({ namespace: 'favorite', id })),
+        ...history.map(({ playId }) => ({ namespace: 'history', id: playId })),
+        ...playlists.map((value) => ({ namespace: 'playlist', id: value.id, value })),
+      ]);
+      this.roots.delete(rootId);
+      for (const id of ids) this.tracks.delete(id);
+      for (const id of favorites) this.favorites.delete(id);
+      for (const { playId } of history) this.history.delete(playId);
+      for (const playlist of playlists) this.playlists.set(playlist.id, playlist);
+      await this.cleanArtwork([...files.map(({ track }) => track.artwork), ...previous.map((pl) => pl.artwork)]);
+      this.changed();
+      if (favorites.length || playlists.length) this.onCollectionsChanged?.();
+      return this.snapshot();
+    });
+  }
+
   async relocate(fileId: string, chosenPath: string): Promise<LibrarySnapshot> {
     const key: TrackKey = { kind: 'local', fileId };
-    if (!this.tracks.has(trackKeyToId(key))) throw new HostError('LOCAL_FILE_MISSING', '曲目不存在。');
+    const previous = this.tracks.get(trackKeyToId(key));
+    if (!previous) throw new HostError('LOCAL_FILE_MISSING', '曲目不存在。');
+    if (this.scanController) throw new HostError('UNKNOWN', '请在扫描结束后重新定位。', true);
     if (!localMime(chosenPath) || !(await lstat(chosenPath)).isFile()) {
       throw new HostError('UNKNOWN', '请选择支持的音频文件。');
     }
@@ -223,8 +376,7 @@ export class LibraryService {
       throw new HostError('UNKNOWN', '此文件已存在于资料库。');
     }
     const item = await this.buildFile(root, await verifyLocalPath(root.path, path), key);
-    await this.saveFile(item);
-    this.changed();
+    if (!await this.saveFile(item, previous)) throw new HostError('STALE_REVISION', '本地曲目已变更，请重试。', true);
     return this.snapshot();
   }
 
@@ -236,28 +388,36 @@ export class LibraryService {
       if (favorite) this.favorites.add(id);
       else this.favorites.delete(id);
       this.changed();
+      this.onCollectionsChanged?.();
       return this.snapshot();
     });
   }
 
-  async createPlaylist(name: string): Promise<PlaylistSummary> {
+  async createPlaylist(name: string, keys: readonly TrackKey[] = []): Promise<PlaylistSummary> {
+    name = this.playlistName(name);
     return await this.serialize(async () => {
-      const playlist: PlaylistSummary = {
-        id: randomUUID(), name, subtitle: '0 首歌曲', description: '', curator: '本地',
+      const trackIds = [...new Set(keys.map((key) => this.requireTrack(key).id))];
+      const playlist = this.withTracks({
+        id: randomUUID(), name, subtitle: '', description: '', curator: '本地',
         trackIds: [], trackCount: 0, artwork: NO_ARTWORK, custom: true,
-      };
+      }, trackIds);
       await this.storePlaylist(playlist);
       this.changed();
-      return playlist;
+      this.onCollectionsChanged?.();
+      return this.presentPlaylist(playlist);
     });
   }
 
   async deletePlaylist(id: string): Promise<LibrarySnapshot> {
     return await this.serialize(async () => {
-      this.requirePlaylist(id);
+      const playlist = this.requirePlaylist(id);
       await this.storage.write([{ namespace: 'playlist', id }]);
       this.playlists.delete(id);
+      const draft = this.covers.get(id);
+      this.covers.delete(id);
+      await this.cleanArtwork([playlist.artwork, ...(draft ? [draft.artwork] : [])]);
       this.changed();
+      this.onCollectionsChanged?.();
       return this.snapshot();
     });
   }
@@ -266,7 +426,7 @@ export class LibraryService {
     const playlist = id === FAVORITES ? this.favoritePlaylist() : this.playlists.get(id);
     if (!playlist) return;
     return {
-      playlist,
+      playlist: this.presentPlaylist(playlist),
       tracks: playlist.trackIds.flatMap((trackId) => {
         const track = this.trackById(trackId);
         return track ? [track] : [];
@@ -275,18 +435,94 @@ export class LibraryService {
   }
 
   async editPlaylist(id: string, key: TrackKey, add: boolean): Promise<PlaylistSummary> {
-    if (id === FAVORITES) {
-      await this.favorite(key, add);
-      return this.favoritePlaylist();
-    }
+    return (await this.editTracks(id, [key], add)).playlist;
+  }
+
+  addTracksToPlaylist(id: string, keys: TrackKey[]): Promise<PlaylistBatchResult> {
+    return this.editTracks(id, keys, true);
+  }
+
+  removeTracksFromPlaylist(id: string, keys: TrackKey[]): Promise<PlaylistBatchResult> {
+    return this.editTracks(id, keys, false);
+  }
+
+  private async editTracks(id: string, keys: TrackKey[], add: boolean): Promise<PlaylistBatchResult> {
     return await this.serialize(async () => {
+      const isFavorites = id === FAVORITES;
+      const playlist = isFavorites ? this.favoritePlaylist() : this.requirePlaylist(id);
+      const present = new Set(playlist.trackIds);
+      const requested = [...new Set(keys.map((key) => add ? this.requireTrack(key).id : trackKeyToId(key)))];
+      const changed = requested.filter((trackId) => present.has(trackId) !== add);
+      if (!changed.length) return { playlist: this.presentPlaylist(playlist), changed: 0, skipped: keys.length };
+      let next: PlaylistSummary;
+      if (isFavorites) {
+        await this.storage.write(changed.map((id) => ({ namespace: 'favorite', id, value: add ? id : undefined })));
+        for (const id of changed) {
+          if (add) this.favorites.add(id);
+          else this.favorites.delete(id);
+        }
+        next = this.favoritePlaylist();
+      } else {
+        const removed = new Set(changed);
+        next = this.withTracks(playlist, add ? [...playlist.trackIds, ...changed] : playlist.trackIds.filter((id) => !removed.has(id)));
+        await this.storePlaylist(next);
+      }
+      this.collectionsChanged();
+      return { playlist: this.presentPlaylist(next), changed: changed.length, skipped: keys.length - changed.length };
+    });
+  }
+
+  async stagePlaylistCover(id: string, path: string): Promise<PlaylistCoverDraft> {
+    const { bytes, extension } = await readPlaylistCover(path);
+    return this.serialize(async () => {
+      this.requirePlaylist(id);
+      const token = randomUUID();
+      const name = `pl-${token}.${extension}`;
+      await this.writeArtwork(name, bytes);
+      const draft = { token, artwork: localArt(name) };
+      const previous = this.covers.get(id);
+      this.covers.set(id, draft);
+      if (previous) await this.cleanArtwork([previous.artwork]);
+      return draft;
+    });
+  }
+
+  async updatePlaylist(id: string, patch: PlaylistPatch): Promise<PlaylistSummary> {
+    return this.serialize(async () => {
       const playlist = this.requirePlaylist(id);
-      const trackId = this.requireTrack(key).id;
-      const trackIds = add ? [...new Set([...playlist.trackIds, trackId])] : playlist.trackIds.filter((value) => value !== trackId);
-      const next = { ...playlist, trackIds, trackCount: trackIds.length, subtitle: `${trackIds.length} 首歌曲` };
+      const name = patch.name === undefined ? playlist.name : this.playlistName(patch.name);
+      const description = patch.description ?? playlist.description;
+      if (typeof description !== 'string' || Array.from(description).length > 2048 || description.includes('\0')) {
+        throw new HostError('UNKNOWN', '歌单简介最多 2048 字。');
+      }
+      const draft = this.covers.get(id);
+      let next = { ...playlist, name, description };
+      if (patch.coverToken === null) {
+        next = this.withTracks({ ...next, artwork: NO_ARTWORK, customArtwork: undefined, artworkTrackId: undefined }, next.trackIds);
+      } else if (patch.coverToken !== undefined) {
+        if (!draft || draft.token !== patch.coverToken) throw new HostError('UNKNOWN', '封面预览已失效，请重新选择。', true);
+        next = { ...next, artwork: draft.artwork, customArtwork: true, artworkTrackId: undefined };
+      }
       await this.storePlaylist(next);
-      this.changed();
-      return next;
+      this.covers.delete(id);
+      await this.cleanArtwork([playlist.artwork, ...(draft ? [draft.artwork] : [])]);
+      this.collectionsChanged();
+      return this.presentPlaylist(next);
+    });
+  }
+
+  async reorderPlaylist(id: string, trackIds: string[]): Promise<PlaylistSummary> {
+    return this.serialize(async () => {
+      const playlist = this.requirePlaylist(id);
+      const previous = new Set(playlist.trackIds);
+      if (trackIds.length !== playlist.trackIds.length || new Set(trackIds).size !== trackIds.length
+        || trackIds.some((trackId) => !previous.has(trackId))) {
+        throw new HostError('STALE_REVISION', '歌单曲目已变更，请刷新后重试。', true);
+      }
+      const next = this.withTracks(playlist, [...trackIds]);
+      await this.storePlaylist(next);
+      this.collectionsChanged();
+      return this.presentPlaylist(next);
     });
   }
 
@@ -306,6 +542,37 @@ export class LibraryService {
     });
   }
 
+  cloudCollections(): Pick<LibrarySnapshot, 'favoriteTrackIds' | 'playlists'> {
+    return { favoriteTrackIds: [...this.favorites], playlists: [...this.playlists.values()] };
+  }
+
+  async applyCloudCollections(build: () => CloudCollectionChanges): Promise<void> {
+    await this.serialize(async () => {
+      const { tracks, favorites, playlists, storage } = build();
+      const remote = new Map(tracks.filter((track) => !this.remote.has(track.id)).map((track) => [track.id, { track }]));
+      const updatedPlaylists = playlists.map(({ id, value }) => ({
+        id, value: value && updatePlaylistTracks(value, value.trackIds, (trackId) =>
+          this.rawTrackById(trackId)?.artwork ?? remote.get(trackId)?.track.artwork),
+      }));
+      await this.storage.write([
+        storage,
+        ...Array.from(remote, ([id, value]) => ({ namespace: 'remote', id, value })),
+        ...favorites.map(({ id, present }) => ({ namespace: 'favorite', id, value: present ? id : undefined })),
+        ...updatedPlaylists.map(({ id, value }) => ({ namespace: 'playlist', id, value })),
+      ]);
+      for (const [id, value] of remote) this.remote.set(id, value);
+      for (const { id, present } of favorites) {
+        if (present) this.favorites.add(id);
+        else this.favorites.delete(id);
+      }
+      for (const { id, value } of updatedPlaylists) {
+        if (value) this.playlists.set(id, value);
+        else this.playlists.delete(id);
+      }
+      if (favorites.length || playlists.length) this.changed();
+    });
+  }
+
   private async addRoot(path: string): Promise<Root> {
     return await this.serialize(async () => {
       const same = [...this.roots.values()].find((root) => pathKey(root.path) === pathKey(path));
@@ -318,42 +585,118 @@ export class LibraryService {
     });
   }
 
-  private async buildFile(root: Root, path: string, previous?: TrackKey): Promise<LocalTrack> {
+  private async fingerprint(path: string): Promise<string> {
+    const info = await stat(path);
+    return `${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+  }
+
+  private async buildFile(root: Root, path: string, previous?: TrackKey, fingerprint?: string): Promise<LocalTrack> {
+    fingerprint ??= await this.fingerprint(path);
     const info = await readLocalMetadata(root.path, path);
     const key: TrackKey = previous?.kind === 'local' ? previous : { kind: 'local', fileId: randomUUID() };
     let artwork: TrackSummary['artwork'] = NO_ARTWORK;
     if (info.picture) {
       const ext = info.picture.type === 'image/png' ? 'png' : info.picture.type === 'image/webp' ? 'webp' : 'jpg';
-      const name = `${key.fileId}.${ext}`;
-      await mkdir(this.artDir, { recursive: true });
-      await writeFile(join(this.artDir, name), info.picture.data);
-      artwork = { kind: 'local', url: `app://noramusic/local-art/${name}` };
+      const name = `${randomUUID()}.${ext}`;
+      await this.writeArtwork(name, info.picture.data);
+      artwork = localArt(name);
     }
     return {
-      path, rootId: root.dto.rootId, lyrics: info.lyrics,
+      path, rootId: root.dto.rootId, lyrics: info.lyrics, fingerprint,
       track: {
         key, id: trackKeyToId(key), title: info.title, artists: info.artists,
         artistText: info.artists.join('、'), album: info.album, durationMs: info.durationMs,
         artwork, localRootId: root.dto.rootId, localDisplayPath: relative(root.path, path),
+        audioSpecs: info.audioSpecs, srLabel: info.srLabel, sizeLabel: info.sizeLabel, qualityBadge: info.qualityBadge,
         seekableHint: true,
       },
     };
   }
 
   private async flushScan(batch: LocalTrack[], root: Root, scanned: number): Promise<void> {
-    await this.serialize(async () => {
-      await this.storage.write(batch.map((value) => ({ namespace: 'file', id: value.track.id, value })));
-      for (const item of batch.splice(0)) this.tracks.set(item.track.id, item);
-    });
-    this.scan = { active: true, rootName: root.dto.displayName, scanned, total: scanned };
+    if (batch.length) await this.serialize(() => this.saveFiles(batch.splice(0)));
+    this.scan = { active: true, rootName: root.dto.displayName, scanned, total: 0 };
     this.changed();
   }
 
-  private async saveFile(item: LocalTrack): Promise<void> {
-    await this.serialize(async () => {
-      await this.storage.write([{ namespace: 'file', id: item.track.id, value: item }]);
-      this.tracks.set(item.track.id, item);
+  private async saveFile(item: LocalTrack, previous: LocalTrack): Promise<boolean> {
+    return this.serialize(async () => {
+      if (!this.roots.has(item.rootId) || this.tracks.get(item.track.id) !== previous) {
+        await this.cleanArtwork([item.track.artwork]);
+        return false;
+      }
+      await this.saveFiles([item]);
+      this.changed();
+      return true;
     });
+  }
+
+  private async saveFiles(files: LocalTrack[]): Promise<void> {
+    const art = new Map(files.filter(({ track }) => this.tracks.get(track.id)?.track.artwork.url !== track.artwork.url)
+      .map(({ track }) => [track.id, track.artwork]));
+    const oldArt = files.flatMap(({ track }) => this.tracks.get(track.id)?.track.artwork ?? []);
+    const playlists = art.size ? [...this.playlists.values()]
+      .filter((pl) => pl.trackIds.some((id) => art.has(id)))
+      .map((pl) => updatePlaylistTracks(pl, pl.trackIds, (id) => art.get(id) ?? this.rawTrackById(id)?.artwork))
+      .filter((pl) => pl.artwork.url !== this.playlists.get(pl.id)?.artwork.url || pl.artworkTrackId !== this.playlists.get(pl.id)?.artworkTrackId)
+      : [];
+    try {
+      await this.storage.write([
+        ...files.map((value) => ({ namespace: 'file', id: value.track.id, value })),
+        ...playlists.map((value) => ({ namespace: 'playlist', id: value.id, value })),
+      ]);
+    } catch (error) {
+      await this.cleanArtwork([...art.values()]);
+      throw error;
+    }
+    for (const item of files) this.tracks.set(item.track.id, item);
+    for (const playlist of playlists) this.playlists.set(playlist.id, playlist);
+    await this.cleanArtwork(oldArt);
+  }
+
+  private async writeArtwork(name: string, bytes: Uint8Array): Promise<void> {
+    await mkdir(this.artDir, { recursive: true });
+    const root = join(await realpath(dirname(this.artDir)), basename(this.artDir));
+    if (await realpath(root) !== root) throw new HostError('UNKNOWN', '无法安全写入封面目录。');
+    await writeFile(join(root, name), bytes, { flag: 'wx', mode: 0o600 });
+  }
+
+  private async cleanArtwork(refs: TrackSummary['artwork'][]): Promise<void> {
+    const names = new Set(refs.flatMap(({ url }) => /^app:\/\/noramusic\/local-art\/((?:pl-)?[a-f0-9-]{36}\.(?:jpg|png|webp))$/.exec(url)?.[1] ?? []));
+    if (!names.size) return;
+    for (const { track } of this.tracks.values()) names.delete(track.artwork.url.split('/').pop() ?? '');
+    for (const { artwork } of this.playlists.values()) names.delete(artwork.url.split('/').pop() ?? '');
+    for (const { artwork } of this.covers.values()) names.delete(artwork.url.split('/').pop() ?? '');
+    if (!names.size) return;
+    const parent = await realpath(dirname(this.artDir)).catch(() => undefined);
+    if (!parent) return;
+    const root = join(parent, basename(this.artDir));
+    if (await realpath(root).catch(() => undefined) !== root) return;
+    await Promise.all([...names].map((name) => rm(join(root, name), { force: true }).catch(() => {})));
+  }
+
+  private withTracks(playlist: PlaylistSummary, trackIds: string[]): PlaylistSummary {
+    return updatePlaylistTracks(playlist, trackIds, (id) => this.rawTrackById(id)?.artwork);
+  }
+
+  private presentPlaylist(playlist: PlaylistSummary): PlaylistSummary {
+    if (playlist.systemFavorites || playlist.customArtwork || (!playlist.artworkTrackId && !isPlaceholderArtwork(playlist.artwork))) return playlist;
+    const selected = this.withTracks(playlist, playlist.trackIds);
+    const id = selected.artworkTrackId ?? playlist.trackIds.find((trackId) => this.remote.has(trackId));
+    const track = id && this.trackById(id);
+    return track ? { ...selected, artwork: track.artwork, artworkTrackId: track.id } : selected;
+  }
+
+  private playlistName(value: string): string {
+    if (typeof value !== 'string' || !value.trim() || Array.from(value).length > 120 || value.includes('\0')) {
+      throw new HostError('UNKNOWN', '请输入 1–120 字的歌单名称。');
+    }
+    return value.trim();
+  }
+
+  private collectionsChanged(): void {
+    this.changed();
+    this.onCollectionsChanged?.();
   }
 
   private async storePlaylist(playlist: PlaylistSummary): Promise<void> {
@@ -376,7 +719,7 @@ export class LibraryService {
 
   private requirePlaylist(id: string): PlaylistSummary {
     const found = this.playlists.get(id);
-    if (!found) throw new HostError('UNKNOWN', '自建歌单不存在。');
+    if (!found?.custom) throw new HostError('UNKNOWN', '自建歌单不存在。');
     return found;
   }
 
@@ -388,3 +731,5 @@ export class LibraryService {
 
   private changed(): void { this.onChanged(this.snapshot()); }
 }
+
+const localArt = (name: string) => ({ kind: 'local', url: `app://noramusic/local-art/${name}` } as const);

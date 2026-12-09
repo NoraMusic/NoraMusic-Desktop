@@ -1,21 +1,26 @@
+import { DEFAULT_CLOUD_SETTINGS } from '../../shared/cloud';
+import { DEFAULT_AI_SETTINGS, DEFAULT_NETWORK_SETTINGS } from '../../shared/remoteSettings';
+import { DEFAULT_STORAGE_SETTINGS } from '../../shared/storageSettings';
 import type {
   AppCapabilities,
   DesktopSettings,
   ShortcutBinding,
   WindowRole,
 } from '../../shared';
+import { DEFAULT_AUDIO_SETTINGS } from '../../shared/audioSettings';
+import { DEFAULT_BACKGROUND, DEFAULT_LYRIC_BEHAVIOR } from '../../shared/settings';
 import type { HostBootstrapSnapshot } from '../contracts/plugin';
 
 export const DEFAULT_CAPABILITIES: AppCapabilities = {
-  downloads: false,
-  cloudSync: false,
-  together: false,
+  downloads: true,
+  cloudSync: true,
+  together: true,
   recognize: false,
-  aiAssistant: false,
-  proEq: false,
-  dlna: false,
-  customBg: false,
-  networkProxy: false,
+  aiAssistant: true,
+  proEq: true,
+  dlna: true,
+  customBg: true,
+  networkProxy: true,
   ceruSourceProtocol: true,
 };
 
@@ -39,6 +44,13 @@ export const DEFAULT_SETTINGS: DesktopSettings = {
   accentIdx: 0,
   osStyle: process.platform === 'darwin' ? 'macos' : 'windows',
   glassLevel: 'standard',
+  ...DEFAULT_BACKGROUND,
+  ...DEFAULT_AUDIO_SETTINGS,
+  ...DEFAULT_NETWORK_SETTINGS,
+  ...DEFAULT_AI_SETTINGS,
+  ...DEFAULT_CLOUD_SETTINGS,
+  ...DEFAULT_STORAGE_SETTINGS,
+  ...DEFAULT_LYRIC_BEHAVIOR,
   prefQuality: 'flac',
   crossfade: false,
   lyricOffsetMs: 0,
@@ -75,6 +87,7 @@ export function createEmptyBootstrapSnapshot(role: WindowRole = 'main'): HostBoo
       desktopLyricVisible: false,
       desktopLyricLocked: false,
       isElectron: true,
+      platform: process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'other',
     },
     player: {
       revision: 0,

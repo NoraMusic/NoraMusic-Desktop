@@ -1,17 +1,17 @@
 import React, { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
-import type { DiscoverSection, HomeRoute } from '../../shared';
+import type { DiscoverSection, HomeRoute, PluginKind } from '../../shared';
 
 export type MainView =
   | 'discover'
-  | 'together'
   | 'my_playlists'
   | 'playlist_detail'
   | 'recent'
   | 'local'
+  | 'together'
   | 'search'
   | 'settings';
 
-export type LocalTab = 'all' | 'downloaded' | 'cached' | 'tasks';
+export type LocalTab = 'all' | 'downloaded' | 'cached' | 'tasks' | 'missing';
 export type SettingsTab =
   | 'appearance'
   | 'audio'
@@ -41,6 +41,8 @@ interface NavigationState extends RouteEntry {
   playlistCategory: string | null;
   searchQuery: string;
   searchSource: string; // 'all' or pluginId
+  pluginCategory: 'all' | PluginKind;
+  pluginQuery: string;
   canGoBack: boolean;
   canGoForward: boolean;
   transitionDir: 'none' | 'left' | 'right';
@@ -54,8 +56,11 @@ interface NavigationContextValue extends NavigationState {
   setDiscoverPlugin: (pluginId: string) => void;
   setPlaylistCategory: (cat: string | null) => void;
   setLocalTab: (tab: LocalTab) => void;
-  openSettingsTab: (tab: SettingsTab, pluginSub?: PluginSubTab) => void;
+  openSettingsTab: (tab: SettingsTab, pluginSub?: PluginSubTab, category?: 'all' | PluginKind) => void;
   setPluginSubTab: (sub: PluginSubTab) => void;
+  setPluginCategory: (category: 'all' | PluginKind) => void;
+  setPluginQuery: (query: string) => void;
+  openSearch: (query: string, source?: string) => void;
   setSearchQuery: (q: string) => void;
   setSearchSource: (source: string) => void;
   goBack: () => void;
@@ -102,6 +107,8 @@ export const NavigationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const [playlistCategory, setPlaylistCategory] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchSource, setSearchSource] = useState('all');
+  const [pluginCategory, setPluginCategory] = useState<'all' | PluginKind>('all');
+  const [pluginQuery, setPluginQuery] = useState('');
   const [transitionDir, setTransitionDir] = useState<'none' | 'left' | 'right'>('none');
 
   const scrollPositionsRef = useRef<Map<string, number>>(new Map());
@@ -154,13 +161,24 @@ export const NavigationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const setLocalTab = useCallback((localTab: LocalTab) => pushEntry({ view: 'local', localTab }), [pushEntry]);
 
+  const openSearch = useCallback((query: string, source?: string) => {
+    setSearchQuery(query);
+    if (source !== undefined) setSearchSource(source);
+    pushEntry({ view: 'search' });
+  }, [pushEntry]);
+
   const openSettingsTab = useCallback(
-    (settingsTab: SettingsTab, pluginSub?: PluginSubTab) =>
+    (settingsTab: SettingsTab, pluginSub?: PluginSubTab, category?: 'all' | PluginKind) => {
+      if (category) {
+        setPluginCategory(category);
+        setPluginQuery('');
+      }
       pushEntry({
         view: 'settings',
         settingsTab,
         ...(pluginSub ? { pluginSubTab: pluginSub } : {}),
-      }),
+      });
+    },
     [pushEntry]
   );
 
@@ -197,6 +215,8 @@ export const NavigationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       playlistCategory,
       searchQuery,
       searchSource,
+      pluginCategory,
+      pluginQuery,
       canGoBack: historyIdx > 0,
       canGoForward: historyIdx < history.length - 1,
       transitionDir,
@@ -209,6 +229,9 @@ export const NavigationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       setLocalTab,
       openSettingsTab,
       setPluginSubTab,
+      setPluginCategory,
+      setPluginQuery,
+      openSearch,
       setSearchQuery,
       setSearchSource,
       goBack,
@@ -222,6 +245,8 @@ export const NavigationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       playlistCategory,
       searchQuery,
       searchSource,
+      pluginCategory,
+      pluginQuery,
       historyIdx,
       history.length,
       transitionDir,
@@ -233,6 +258,7 @@ export const NavigationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       setLocalTab,
       openSettingsTab,
       setPluginSubTab,
+      openSearch,
       goBack,
       goForward,
       saveScrollTop,

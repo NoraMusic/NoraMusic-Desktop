@@ -1,626 +1,443 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { useDesktopClient, useLibrarySnapshot } from '../client';
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import type { DownloadTask, MusicSourceDTO, PlaylistSummary, Quality, TrackSummary } from '../../shared';
+import { QUALITY_CHOICES, QUALITY_ORDER } from '../../shared/storageSettings';
+import { NO_ARTWORK, updatePlaylistTracks } from '../../shared/playlistArtwork';
+import { useDesktopClient, useDesktopSettings, useLibrarySnapshot, useSourcesSnapshot } from '../client';
+import { useStorage } from '../client/useStorage';
+import { useTogether } from '../client/useTogether';
+import { roomCanManage } from '../../shared/together';
 import { useNavigation } from '../state/NavigationContext';
-import { DOWNLOAD_QUALITIES, usePreferences } from '../state/PreferencesContext';
-import { useUI } from '../state/UIContext';
-import { ChevRightIcon, HeartIcon, ModeIcon, PlayIcon, PlusIcon, TrashIcon } from './Icons';
+import { useTrackActions } from '../state/useTrackActions';
+import { useUI, type ContextMenuState } from '../state/UIContext';
+import { requireResult } from './LibraryDialogs';
+import { ArtistIcon, CheckIcon, ChevRightIcon, DownloadIcon, FolderIcon, HeartIcon, ModeIcon, MoreIcon, PlayIcon, PlusIcon, TrashIcon, formatDurationMs } from './Icons';
 
-function fmtDur(sec?: number): string {
-  if (!sec || !Number.isFinite(sec)) return '--:--';
-  const m = Math.floor(sec / 60);
-  const s = Math.floor(sec % 60);
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+type Submenu = 'playlist' | 'download' | 'artist';
+type MenuState = NonNullable<ContextMenuState>;
+const EDGE = 8;
+const GAP = 4;
+const DOWNLOAD_TIERS = { flac24bit: 'Hi-Res', flac: 'SQ', '320k': 'HQ', '128k': 'STD' };
+
+function clampMenu(position: number, size: number, limit: number) {
+  return Math.max(EDGE, Math.min(position, limit - size - EDGE));
 }
 
-export const ContextMenu: React.FC = () => {
+function menuButtons(menu: HTMLElement | null) {
+  return Array.from(menu?.querySelectorAll<HTMLButtonElement>(':scope > button[role]') ?? []);
+}
+
+function describeQuality(track: TrackSummary, source: MusicSourceDTO | undefined, tasks: DownloadTask[], quality: Quality) {
+  const active = activeDownload(tasks, quality);
+  if (active?.status === 'queued') return '等待中';
+  if (active?.status === 'downloading') {
+    return active.totalBytes ? `下载中 ${Math.min(100, Math.round(active.receivedBytes / active.totalBytes * 100))}%` : '下载中';
+  }
+  const complete = completedDownload(tasks, quality);
+  if (complete) return complete.quality === quality ? '已下载' : '已下载 · 降级';
+  if (!source?.supportedInV1) return '未选用音源';
+  if (source.handshakeStatus === 'needsPermission') return '待授权';
+  if (!source.platforms.includes(track.key.kind === 'remote' ? track.key.platform : '')) return '平台不可用';
+  const available = QUALITY_ORDER.filter((item) => (!track.qualities?.length || track.qualities.includes(item))
+    && (!source.qualities.length || source.qualities.includes(item)));
+  if (available.includes(quality)) return '可下载';
+  if (available.some((item) => QUALITY_ORDER.indexOf(item) < QUALITY_ORDER.indexOf(quality))) return '音源可能降级';
+  return '音质不可用';
+}
+
+function activeDownload(tasks: DownloadTask[], quality: Quality) {
+  return tasks.find((task) => task.requestedQuality === quality && (task.status === 'queued' || task.status === 'downloading'));
+}
+
+function completedDownload(tasks: DownloadTask[], quality: Quality) {
+  return tasks.find((task) => task.status === 'completed' && task.quality === quality)
+    ?? tasks.find((task) => task.status === 'completed' && task.requestedQuality === quality);
+}
+
+function PlaylistCover({ playlist }: { playlist: PlaylistSummary }) {
+  return playlist.systemFavorites
+    ? <span className="fav-artwork ctx-cover"><HeartIcon size={11} filled /></span>
+    : <img className="ctx-cover" src={playlist.artwork.url} alt="" />;
+}
+
+function Leading({ icon, label }: { icon: React.ReactNode; label: string }) {
+  return <span className="ctx-item-l">
+    <span className="ctx-ic">{icon}</span>
+    <span className="ellipsis" title={label}>{label}</span>
+  </span>;
+}
+
+function MenuHeading({ cover, title, subtitle }: { cover: React.ReactNode; title: string; subtitle: string }) {
+  return <div className="ctx-head" aria-hidden="true">
+    <div className="ctx-thumb">{cover}</div>
+    <div className="ctx-meta">
+      <div className="ctx-title ellipsis">{title}</div>
+      <div className="ctx-sub ellipsis">{subtitle}</div>
+    </div>
+  </div>;
+}
+
+function OpenMenu({ ctx }: { ctx: MenuState }) {
   const client = useDesktopClient();
   const library = useLibrarySnapshot();
+  const settings = useDesktopSettings();
+  const storage = useStorage();
+  const together = useTogether();
+  const { sources } = useSourcesSnapshot();
   const nav = useNavigation();
   const ui = useUI();
-  const { startDownloadTrack, downloadPlaylistAll, removeDownloadedTrack, removeCachedTrack } =
-    usePreferences();
+  const { relocate, reportError, revealLabel } = useTrackActions();
+  const rootRef = useRef<HTMLDivElement>(null);
+  const subRef = useRef<HTMLDivElement>(null);
+  const hoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const focusSub = useRef<Submenu | null>(null);
+  const [selection, setSelection] = useState<{ ctx: MenuState; kind: Submenu } | null>(null);
+  const openSub = selection?.ctx === ctx ? selection.kind : null;
+  const playlist = ctx.kind === 'playlist' ? library.playlists.find((pl) => pl.id === ctx.playlist.id) ?? ctx.playlist : undefined;
 
-  const menuRef = useRef<HTMLDivElement | null>(null);
-  const [openSub, setOpenSub] = useState<'playlist' | 'download' | null>(null);
-  const [coords, setCoords] = useState<{
-    left: number;
-    top: number;
-    flipX: boolean;
-    flipY: boolean;
-  }>({
-    left: 0,
-    top: 0,
-    flipX: false,
-    flipY: false,
-  });
+  const cancelHover = useCallback(() => {
+    clearTimeout(hoverTimer.current);
+    hoverTimer.current = undefined;
+  }, []);
 
-  const ctx = ui.contextMenu;
+  const position = useCallback(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const { innerWidth, innerHeight } = window;
+    const { width, height } = root.getBoundingClientRect();
+    const left = clampMenu(ctx.x + width <= innerWidth - EDGE ? ctx.x : ctx.x - width, width, innerWidth);
+    const top = clampMenu(ctx.y + height <= innerHeight - EDGE ? ctx.y : ctx.y - height, height, innerHeight);
+    root.style.left = `${left}px`;
+    root.style.top = `${top}px`;
+
+    const sub = subRef.current;
+    const trigger = root.querySelector(`[data-submenu="${openSub}"]`);
+    if (!sub || !trigger) return;
+    const anchor = trigger.getBoundingClientRect();
+    const measured = sub.getBoundingClientRect();
+    const right = left + width + GAP;
+    const roomRight = innerWidth - EDGE - right;
+    const roomLeft = left - GAP - EDGE;
+    const useRight = roomRight >= measured.width || roomRight >= roomLeft;
+    const x = useRight ? right : left - measured.width - GAP;
+    const down = Math.max(top, anchor.top - 6);
+    const y = down + measured.height <= innerHeight - EDGE ? down : anchor.bottom + 6 - measured.height;
+    sub.style.left = `${clampMenu(x, measured.width, innerWidth)}px`;
+    sub.style.top = `${clampMenu(y, measured.height, innerHeight)}px`;
+  }, [ctx, openSub]);
 
   useLayoutEffect(() => {
-    if (!ctx) return;
-    setOpenSub(null);
-    const w = 248;
-    const h = ctx.kind === 'playlist' ? 240 : 340;
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const flipX = ctx.x + w > vw - 12;
-    const flipY = ctx.y + h > vh - 12;
-    setCoords({
-      left: Math.max(10, flipX ? ctx.x - w : ctx.x),
-      top: Math.max(10, flipY ? ctx.y - h : ctx.y),
-      flipX,
-      flipY,
-    });
-  }, [ctx]);
+    position();
+    window.addEventListener('resize', position);
+    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(position);
+    if (rootRef.current) resize?.observe(rootRef.current);
+    if (subRef.current) resize?.observe(subRef.current);
+    return () => { window.removeEventListener('resize', position); resize?.disconnect(); };
+  }, [position]);
 
-  useEffect(() => {
-    if (!ctx) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-      const items = Array.from(
-        menuRef.current?.querySelectorAll<HTMLButtonElement>(
-          ':scope > .ctx-item, :scope > .ctx-sub-wrap > .ctx-item'
-        ) || []
-      );
-      if (items.length === 0) return;
-      e.preventDefault();
-      const idx = items.indexOf(document.activeElement as HTMLButtonElement);
-      const next =
-        e.key === 'ArrowDown'
-          ? (idx + 1) % items.length
-          : (idx - 1 + items.length) % items.length;
-      items[next]?.focus();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [ctx]);
+  useLayoutEffect(() => {
+    focusSub.current = null;
+    menuButtons(rootRef.current)[0]?.focus({ preventScroll: true });
+    return cancelHover;
+  }, [ctx, cancelHover]);
 
-  if (!ctx) return null;
+  useLayoutEffect(() => {
+    if (openSub && focusSub.current === openSub) {
+      menuButtons(subRef.current)[0]?.focus();
+      focusSub.current = null;
+    }
+  }, [openSub]);
 
-  const close = () => ui.closeFloatingMenus(true);
-  const origin = `${coords.flipX ? 'right' : 'left'} ${coords.flipY ? 'bottom' : 'top'}`;
+  const close = () => {
+    if (ctx.trigger.isConnected) ctx.trigger.focus({ preventScroll: true });
+    ui.closeFloatingMenus(true);
+  };
+  const chooseSub = (kind: Submenu | null) => setSelection(kind ? { ctx, kind } : null);
+  const openFromKeyboardOrClick = (kind: Submenu) => {
+    cancelHover();
+    if (openSub === kind) menuButtons(subRef.current)[0]?.focus();
+    else {
+      focusSub.current = kind;
+      chooseSub(kind);
+    }
+  };
+  const hoverRootItem = (kind: Submenu | null) => {
+    cancelHover();
+    if (openSub === kind) return;
+    if (!openSub) chooseSub(kind);
+    else hoverTimer.current = setTimeout(() => {
+      // The pointer can cross another row on its way to a submenu.
+      if (subRef.current?.contains(document.activeElement)) return;
+      chooseSub(kind);
+    }, 200);
+  };
 
-  if (ctx.kind === 'playlist') {
-    const pl = library.playlists.find((p) => p.id === ctx.playlistId);
-    if (!pl) return null;
-    return (
-      <div
-        ref={menuRef}
-        id="ctx-menu"
-        className="glass-menu lg-surface"
-        role="menu"
-        style={{ left: coords.left, top: coords.top, transformOrigin: origin }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="ctx-head">
-          <div className="ctx-thumb">
-            {pl.systemFavorites ? (
-              <div className="fav-artwork" style={{ width: '100%', height: '100%' }}>
-                <HeartIcon size={16} filled />
-              </div>
-            ) : (
-              <img className="img-fill" src={pl.artwork.url} alt="" />
-            )}
-          </div>
-          <div className="ctx-meta">
-            <div className="ctx-title ellipsis">{pl.name}</div>
-            <div className="ctx-sub ellipsis">{pl.trackCount} 首歌曲</div>
-          </div>
-        </div>
+  const onKeyDown = (event: React.KeyboardEvent) => {
+    const focused = document.activeElement as HTMLButtonElement | null;
+    const inSubmenu = Boolean(subRef.current?.contains(focused));
+    const kind = focused?.dataset.submenu as Submenu | undefined;
+    const items = menuButtons(inSubmenu ? subRef.current : rootRef.current);
+    if (event.key === 'Tab') { close(); return; }
+    switch (event.key) {
+      case 'Escape': close(); break;
+      case 'ArrowRight':
+        if (kind && !inSubmenu) openFromKeyboardOrClick(kind);
+        break;
+      case 'ArrowLeft':
+        if (openSub) {
+          cancelHover();
+          rootRef.current?.querySelector<HTMLButtonElement>(`[data-submenu="${openSub}"]`)?.focus();
+          chooseSub(null);
+        }
+        break;
+      case 'Home':
+      case 'End':
+      case 'ArrowDown':
+      case 'ArrowUp': {
+        if (!items.length) return;
+        cancelHover();
+        if (!inSubmenu) chooseSub(null);
+        const index = focused ? items.indexOf(focused) : -1;
+        const next = (event.key === 'Home' || (index < 0 && event.key === 'ArrowDown')) ? 0
+          : (event.key === 'End' || index < 0) ? items.length - 1
+            : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+        items[next].focus();
+        break;
+      }
+      default: return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+  };
 
-        <button
-          type="button"
-          className="ctx-item"
-          role="menuitem"
-          onClick={async () => {
-            close();
-            const res = await client.player.playPlaylist({ playlistId: pl.id, shuffle: false });
-            if (!res.ok) ui.showToast(res.error.message);
-          }}
-        >
-          <span className="ctx-item-l">
-            <span className="ctx-ic">
-              <PlayIcon size={13} />
-            </span>
-            <span>顺序播放歌单</span>
-          </span>
-        </button>
-
-        <button
-          type="button"
-          className="ctx-item"
-          role="menuitem"
-          onClick={async () => {
-            close();
-            const res = await client.player.playPlaylist({ playlistId: pl.id, shuffle: true });
-            if (!res.ok) ui.showToast(res.error.message);
-          }}
-        >
-          <span className="ctx-item-l">
-            <span className="ctx-ic">
-              <ModeIcon mode="shuffle" size={13} />
-            </span>
-            <span>随机播放歌单</span>
-          </span>
-        </button>
-
-        <button
-          type="button"
-          className="ctx-item"
-          role="menuitem"
-          onClick={async () => {
-            close();
-            const detail = await client.library.getPlaylistDetail({ playlistId: pl.id });
-            if (detail.ok && detail.data.tracks.length > 0) {
-              for (let i = detail.data.tracks.length - 1; i >= 0; i -= 1) {
-                const tr = detail.data.tracks[i];
-                await client.queue.enqueueNext({
-                  key: tr.key,
-                  commandId: `enq_pl_${pl.id}_${i}_${Date.now()}`,
-                });
-              }
-              ui.showToast(`已将「${pl.name}」全部 ${detail.data.tracks.length} 首加入下一首`);
-            } else {
-              ui.showToast('歌单暂无可加入的曲目');
-            }
-          }}
-        >
-          <span className="ctx-item-l">
-            <span className="ctx-ic">
-              <PlusIcon size={13} />
-            </span>
-            <span>全部加入下一首</span>
-          </span>
-        </button>
-
-        <button
-          type="button"
-          className="ctx-item"
-          role="menuitem"
-          onClick={async () => {
-            close();
-            const detail = await client.library.getPlaylistDetail({ playlistId: pl.id });
-            if (detail.ok && detail.data.tracks.length > 0) {
-              const added = downloadPlaylistAll(
-                detail.data.tracks.map((t) => ({
-                  id: t.id,
-                  title: t.title,
-                  artist: t.artistText,
-                  cover: t.artwork.url,
-                })),
-                'flac'
-              );
-              ui.showToast(
-                added > 0
-                  ? `已将 ${added} 首曲目加入 FLAC 下载队列`
-                  : '歌单曲目已在下载队列或已下载'
-              );
-            } else {
-              ui.showToast('歌单暂无可下载曲目');
-            }
-          }}
-        >
-          <span className="ctx-item-l">
-            <span className="ctx-ic">
-              <svg
-                width="13"
-                height="13"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="7 10 12 15 17 10" />
-                <line x1="12" y1="15" x2="12" y2="3" />
-              </svg>
-            </span>
-            <span>全部下载 (FLAC)</span>
-          </span>
-        </button>
-
-        {pl.custom && (
-          <>
-            <div className="ctx-sep" />
-            <button
-              type="button"
-              className="ctx-item danger"
-              role="menuitem"
-              onClick={async () => {
-                close();
-                const res = await client.library.deletePlaylist({ playlistId: pl.id });
-                if (res.ok) {
-                  ui.showToast(`已删除歌单「${pl.name}」`);
-                  nav.go('my_playlists');
-                }
-              }}
-            >
-              <span className="ctx-item-l">
-                <span className="ctx-ic">
-                  <TrashIcon size={13} />
-                </span>
-                <span>删除此歌单</span>
-              </span>
-            </button>
-          </>
-        )}
-      </div>
-    );
-  }
-
-  const { track, contextPlaylistId, localView } = ctx;
-  const isFav = library.favoriteTrackIds.includes(track.id);
-  const favPlaylist = library.playlists.find((p) => p.systemFavorites);
-  const customPlaylists = library.playlists.filter((p) => p.custom);
-  const losslessQualities = DOWNLOAD_QUALITIES.filter((q) => q.lossless);
-  const compressedQualities = DOWNLOAD_QUALITIES.filter((q) => !q.lossless);
-
-  return (
-    <div
-      ref={menuRef}
-      id="ctx-menu"
-      className="glass-menu lg-surface"
-      role="menu"
-      style={{ left: coords.left, top: coords.top, transformOrigin: origin }}
-      onClick={(e) => e.stopPropagation()}
-    >
-      <div className="ctx-head">
-        <div className="ctx-thumb">
-          <img className="img-fill" src={track.artwork.url} alt="" />
-        </div>
-        <div className="ctx-meta">
-          <div className="ctx-title ellipsis">{track.title}</div>
-          <div className="ctx-sub ellipsis">
-            {track.artistText} · {fmtDur(track.durationMs ? track.durationMs / 1000 : undefined)}
-          </div>
-        </div>
-      </div>
-
-      <button
-        type="button"
-        className="ctx-item"
-        role="menuitem"
-        onClick={async () => {
-          close();
-          const res = await client.player.playTrack({ key: track.key });
-          if (!res.ok) {
-            ui.showToast(res.error.message);
-            if (res.error.action === 'chooseSource') nav.openSettingsTab('sources');
-          }
-        }}
-      >
-        <span className="ctx-item-l">
-          <span className="ctx-ic">
-            <PlayIcon size={13} />
-          </span>
-          <span>立即播放</span>
-        </span>
-      </button>
-
-      <button
-        type="button"
-        className="ctx-item"
-        role="menuitem"
-        onClick={async () => {
-          close();
-          await client.queue.enqueueNext({ key: track.key, commandId: `enq_${Date.now()}` });
-          ui.showToast(`已将「${track.title}」加入下一首播放`);
-        }}
-      >
-        <span className="ctx-item-l">
-          <span className="ctx-ic">
-            <PlusIcon size={13} />
-          </span>
-          <span>下一首播放</span>
-        </span>
-      </button>
-
-      <button
-        type="button"
-        className={`ctx-item ${isFav ? 'liked' : ''}`}
-        role="menuitem"
-        onClick={async () => {
-          close();
-          await client.library.setFavorite({ key: track.key, favorite: !isFav });
-          ui.showToast(!isFav ? '已添加到「喜爱的歌曲」' : '已从「喜爱的歌曲」移除');
-        }}
-      >
-        <span className="ctx-item-l">
-          <span className="ctx-ic">
-            <HeartIcon size={13} filled={isFav} />
-          </span>
-          <span>{isFav ? '取消喜爱' : '添加到喜爱的歌曲'}</span>
-        </span>
-      </button>
-
-      <div className="ctx-sep" />
-
-      <div
-        className={`ctx-sub-wrap ${openSub === 'playlist' ? 'open' : ''}`}
-        onMouseEnter={() => setOpenSub('playlist')}
-        onMouseLeave={() => setOpenSub((cur) => (cur === 'playlist' ? null : cur))}
-      >
-        <button
-          type="button"
-          className="ctx-item"
-          role="menuitem"
-          aria-haspopup="menu"
-          onClick={() => setOpenSub((cur) => (cur === 'playlist' ? null : 'playlist'))}
-        >
-          <span className="ctx-item-l">
-            <span className="ctx-ic">
-              <PlusIcon size={13} />
-            </span>
-            <span>添加到歌单</span>
-          </span>
-          <ChevRightIcon size={12} />
-        </button>
-        <div className={`ctx-submenu lg-surface ${coords.flipX ? 'flip-left' : ''}`} role="menu">
-          <button
-            type="button"
-            className="ctx-item"
-            role="menuitem"
-            onClick={() => {
-              close();
-              ui.openModal({ kind: 'createPlaylist', initialTab: 'create' });
-            }}
-          >
-            <PlusIcon size={12} />
-            <span>新建歌单…</span>
-          </button>
-          <div className="ctx-sep" />
-          {favPlaylist && (
-            <button
-              type="button"
-              className="ctx-item"
-              role="menuitem"
-              onClick={async () => {
-                close();
-                await client.library.setFavorite({ key: track.key, favorite: true });
-                ui.showToast('已添加到「喜爱的歌曲」');
-              }}
-            >
-              <span
-                className="fav-artwork"
-                style={{ width: 20, height: 20, borderRadius: 4, flexShrink: 0 }}
-              >
-                <HeartIcon size={11} filled />
-              </span>
-              <span className="ellipsis">{favPlaylist.name}</span>
-            </button>
-          )}
-          {customPlaylists.map((pl) => (
-            <button
-              key={pl.id}
-              type="button"
-              className="ctx-item"
-              role="menuitem"
-              onClick={async () => {
-                close();
-                const res = await client.library.addToPlaylist({
-                  playlistId: pl.id,
-                  key: track.key,
-                  commandId: `add_${pl.id}_${track.id}_${Date.now()}`,
-                });
-                if (res.ok) ui.showToast(`已添加到「${pl.name}」`);
-              }}
-            >
-              <img
-                src={pl.artwork.url}
-                alt=""
-                style={{ width: 20, height: 20, borderRadius: 4, objectFit: 'cover', flexShrink: 0 }}
-              />
-              <span className="ellipsis">{pl.name}</span>
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div
-        className={`ctx-sub-wrap ${openSub === 'download' ? 'open' : ''}`}
-        onMouseEnter={() => setOpenSub('download')}
-        onMouseLeave={() => setOpenSub((cur) => (cur === 'download' ? null : cur))}
-      >
-        <button
-          type="button"
-          className="ctx-item"
-          role="menuitem"
-          aria-haspopup="menu"
-          onClick={() => setOpenSub((cur) => (cur === 'download' ? null : 'download'))}
-        >
-          <span className="ctx-item-l">
-            <span className="ctx-ic">
-              <svg
-                width="13"
-                height="13"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="7 10 12 15 17 10" />
-                <line x1="12" y1="15" x2="12" y2="3" />
-              </svg>
-            </span>
-            <span>下载音频</span>
-          </span>
-          <ChevRightIcon size={12} />
-        </button>
-        <div
-          className={`ctx-submenu lg-surface ${coords.flipX ? 'flip-left' : ''}`}
-          role="menu"
-          style={{ minWidth: 230 }}
-        >
-          <div className="ctx-sub-title">选择下载音质</div>
-          {losslessQualities.map((q) => (
-            <button
-              key={q.id}
-              type="button"
-              className="dl-opt-item"
-              role="menuitem"
-              onClick={() => {
-                close();
-                startDownloadTrack(
-                  {
-                    id: track.id,
-                    title: track.title,
-                    artist: track.artistText,
-                    cover: track.artwork.url,
-                  },
-                  q.id
-                );
-                ui.showToast(`已开始下载「${track.title}」(${q.name})`);
-              }}
-            >
-              <span className="dl-tier-pill mono">{q.tier}</span>
-              <span style={{ flex: 1, minWidth: 0, textAlign: 'left' }}>
-                <div className="dl-opt-name">{q.name}</div>
-                <div className="dl-opt-spec">{q.spec}</div>
-              </span>
-              <span className="dl-opt-size mono">{q.size}</span>
-            </button>
-          ))}
-          <div className="ctx-sep" />
-          {compressedQualities.map((q) => (
-            <button
-              key={q.id}
-              type="button"
-              className="dl-opt-item"
-              role="menuitem"
-              onClick={() => {
-                close();
-                startDownloadTrack(
-                  {
-                    id: track.id,
-                    title: track.title,
-                    artist: track.artistText,
-                    cover: track.artwork.url,
-                  },
-                  q.id
-                );
-                ui.showToast(`已开始下载「${track.title}」(${q.name})`);
-              }}
-            >
-              <span className="dl-tier-pill mono">{q.tier}</span>
-              <span style={{ flex: 1, minWidth: 0, textAlign: 'left' }}>
-                <div className="dl-opt-name">{q.name}</div>
-                <div className="dl-opt-spec">{q.spec}</div>
-              </span>
-              <span className="dl-opt-size mono">{q.size}</span>
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <button
-        type="button"
-        className="ctx-item"
-        role="menuitem"
-        onClick={() => {
-          close();
-          const artist = track.artists[0] || track.artistText;
-          nav.setSearchQuery(artist);
-          nav.go('search');
-          void client.catalog.search({
-            query: artist,
-            scope: { kind: 'all' },
-            cursor: null,
-            requestId: `artist_${Date.now()}`,
-          });
-        }}
-      >
-        <span>前往艺人：{track.artists[0] || track.artistText}</span>
-      </button>
-
-      {track.key.kind === 'local' && track.localFileMissing && (
-        <button
-          type="button"
-          className="ctx-item"
-          role="menuitem"
-          onClick={async () => {
-            close();
-            if (track.key.kind !== 'local') return;
-            if (client.isElectron) {
-              const res = await client.library.relocateLocalFile({ fileId: track.key.fileId });
-              if (res.ok) {
-                ui.showToast(`已重新定位「${track.title}」`);
-              } else if (res.error.code !== 'CANCELLED') {
-                ui.showToast(res.error.message);
-              }
-            } else {
-              ui.openModal({
-                kind: 'relocateLocalFile',
-                fileId: track.key.fileId,
-                trackTitle: track.title,
-                oldPath: track.localDisplayPath,
-              });
-            }
-          }}
-        >
-          <span>重新定位本地文件</span>
-        </button>
-      )}
-
-      {localView && (
-        <>
-          <div className="ctx-sep" />
-          <button
-            type="button"
-            className="ctx-item danger"
-            role="menuitem"
-            onClick={() => {
-              close();
-              if (localView === 'cached') {
-                removeCachedTrack(track.id);
-                ui.showToast(`已清除「${track.title}」缓存`);
-              } else {
-                removeDownloadedTrack(track.id);
-                ui.showToast(`已删除本地下载「${track.title}」`);
-              }
-            }}
-          >
-            <span className="ctx-item-l">
-              <span className="ctx-ic">
-                <TrashIcon size={13} />
-              </span>
-              <span>{localView === 'cached' ? '清除此曲缓存' : '删除本地下载'}</span>
-            </span>
-          </button>
-        </>
-      )}
-
-      {contextPlaylistId && (
-        <>
-          <div className="ctx-sep" />
-          <button
-            type="button"
-            className="ctx-item danger"
-            role="menuitem"
-            onClick={async () => {
-              close();
-              const res = await client.library.removeFromPlaylist({
-                playlistId: contextPlaylistId,
-                key: track.key,
-              });
-              if (res.ok) ui.showToast('已从当前歌单移除');
-            }}
-          >
-            <span className="ctx-item-l">
-              <span className="ctx-ic">
-                <TrashIcon size={13} />
-              </span>
-              <span>从当前列表移除</span>
-            </span>
-          </button>
-        </>
-      )}
-    </div>
+  const item = (label: string, icon: React.ReactNode, act: () => void | Promise<void>, className = '') => (
+    <button type="button" role="menuitem" tabIndex={-1} className={`ctx-item ${className}`}
+      onPointerEnter={(event) => { if (event.pointerType !== 'touch') hoverRootItem(null); }}
+      onClick={() => { close(); void act(); }}>
+      <Leading icon={icon} label={label} />
+    </button>
   );
-};
+  const submenuTrigger = (kind: Submenu, label: string, icon: React.ReactNode) => (
+    <button type="button" role="menuitem" tabIndex={-1} className="ctx-item" data-submenu={kind}
+      aria-haspopup="menu" aria-expanded={openSub === kind} aria-controls={openSub === kind ? 'ctx-submenu' : undefined}
+      onPointerEnter={(event) => { if (event.pointerType !== 'touch') hoverRootItem(kind); }}
+      onClick={() => openFromKeyboardOrClick(kind)}>
+      <Leading icon={icon} label={label} />
+      <ChevRightIcon size={12} />
+    </button>
+  );
+
+  const renderPlaylistMenu = (pl: PlaylistSummary) => {
+    const play = async (shuffle: boolean) => {
+      const result = await client.player.playPlaylist({ playlistId: pl.id, shuffle });
+      if (!result.ok) reportError(result.error);
+    };
+    const enqueue = async () => {
+      const detail = await client.library.getPlaylistDetail({ playlistId: pl.id });
+      if (!detail.ok) { reportError(detail.error); return; }
+      if (!detail.data.tracks.length) { ui.showToast('歌单暂无可加入的曲目'); return; }
+      const result = await client.queue.enqueueBatch({ keys: detail.data.tracks.map((track) => track.key), commandId: crypto.randomUUID() });
+      if (result.ok) ui.showToast(`已将「${pl.name}」的 ${detail.data.tracks.length} 首歌曲加入下一首`);
+      else reportError(result.error);
+    };
+    const quality = QUALITY_CHOICES.find((choice) => choice.value === settings.prefQuality);
+    return <>
+      <MenuHeading cover={<PlaylistCover playlist={pl} />} title={pl.name} subtitle={`${pl.trackCount} 首歌曲`} />
+      {item('顺序播放歌单', <PlayIcon size={13} />, () => play(false))}
+      {item('随机播放歌单', <ModeIcon mode="shuffle" size={13} />, () => play(true))}
+      {item('全部加入下一首', <PlusIcon size={13} />, enqueue)}
+      {item(`全部下载（${quality?.label ?? settings.prefQuality}）`, <DownloadIcon size={13} />, async () => {
+        const result = await client.storage.download({ playlistId: pl.id, quality: settings.prefQuality });
+        if (!result.ok) { reportError(result.error); return; }
+        const { added, skipped, warning } = result.data;
+        ui.showToast(added || skipped ? `已加入 ${added} 首，跳过 ${skipped} 首。${warning?.message ?? ''}` : '歌单暂无可下载的曲目');
+      })}
+      {pl.custom && <>
+        <div className="ctx-sep" role="separator" />
+        {item('编辑歌单信息', <MoreIcon size={13} />, async () => {
+          const detail = await client.library.getPlaylistDetail({ playlistId: pl.id });
+          if (!detail.ok) { reportError(detail.error); return; }
+          const { playlist, tracks } = detail.data;
+          const byId = new Map(tracks.map((track) => [track.id, track.artwork]));
+          const automaticArtwork = updatePlaylistTracks({ ...playlist, artwork: NO_ARTWORK, customArtwork: false },
+            playlist.trackIds, (id) => byId.get(id)).artwork;
+          ui.openModal({ kind: 'editPlaylist', playlist, automaticArtwork });
+        })}
+        {item('删除此歌单', <TrashIcon />, async () => {
+          const result = await client.library.deletePlaylist({ playlistId: pl.id });
+          if (!result.ok) { reportError(result.error); return; }
+          ui.showToast(`已删除歌单「${pl.name}」`);
+          if (nav.view === 'playlist_detail' && nav.playlistId === pl.id) nav.go('my_playlists');
+        }, 'danger')}
+      </>}
+    </>;
+  };
+
+  const renderTrackMenu = (state: Extract<MenuState, { kind: 'track' }>) => {
+    const { track, contextPlaylistId, localView, move } = state;
+    const roomRole = together.snapshot?.members.find(({ userId }) => userId === together.selfId)?.role;
+    const requestSong = !roomCanManage(roomRole) && together.snapshot?.room.songRequestPolicy === 'approval';
+    const isFavorite = library.favoriteTrackIds.includes(track.id);
+    const artists = [...new Set((track.artists.length ? track.artists : [track.artistText]).map((artist) => artist.trim()).filter(Boolean))];
+    const tasks = storage.downloads.filter((task) => task.track.id === track.id);
+    const completed = tasks.filter((task) => task.status === 'completed');
+    const source = sources.find((candidate) => candidate.active);
+    const setFavorite = async () => {
+      const result = await client.library.setFavorite({ key: track.key, favorite: !isFavorite });
+      if (!result.ok) reportError(result.error, track);
+      else ui.showToast(isFavorite ? '已从「喜爱的歌曲」移除' : '已添加到「喜爱的歌曲」');
+    };
+    const revealDownload = async (task: DownloadTask) => {
+      const result = await client.storage.revealDownload(task.id);
+      if (!result.ok) reportError(result.error);
+    };
+    const showPlaylist = (pl: PlaylistSummary) => {
+      const checked = pl.systemFavorites ? isFavorite : pl.trackIds.includes(track.id);
+      return <button key={pl.id} type="button" role="menuitemcheckbox" tabIndex={-1} aria-checked={checked} className="ctx-item"
+        onClick={async () => {
+          close();
+          if (pl.systemFavorites) { await setFavorite(); return; }
+          const input = { playlistId: pl.id, key: track.key };
+          const result = checked ? await client.library.removeFromPlaylist(input) : await client.library.addToPlaylist(input);
+          if (!result.ok) reportError(result.error, track);
+          else ui.showToast(checked ? `已从「${pl.name}」移除` : `已添加到「${pl.name}」`);
+        }}>
+        <span className="ctx-item-l">
+          <PlaylistCover playlist={pl} />
+          <span className="ellipsis" title={pl.name}>{pl.name}</span>
+        </span>
+        <span className="ctx-membership">
+          {checked && <CheckIcon size={13} />}
+          <span aria-label={`${pl.trackCount} 首歌曲`}>{pl.trackCount}</span>
+        </span>
+      </button>;
+    };
+
+    const showSubmenu = () => {
+      switch (openSub) {
+        case 'playlist':
+          return <>
+            <button type="button" role="menuitem" tabIndex={-1} className="ctx-item" onClick={() => {
+              close();
+              ui.openModal({ kind: 'createPlaylist', initialTab: 'create', initialTrack: track });
+            }}><Leading icon={<PlusIcon size={12} />} label="新建歌单…" /></button>
+            <div className="ctx-sep" role="separator" />
+            {library.playlists.filter((pl) => pl.custom || pl.systemFavorites).map(showPlaylist)}
+          </>;
+        case 'download':
+          return <>
+            <div className="ctx-sub-title" aria-hidden="true">选择下载音质</div>
+            {QUALITY_CHOICES.map((choice) => {
+              const active = activeDownload(tasks, choice.value);
+              const downloaded = active ? undefined : completedDownload(tasks, choice.value);
+              const status = describeQuality(track, source, tasks, choice.value);
+              const actual = QUALITY_CHOICES.find((value) => value.value === downloaded?.quality)?.label;
+              const title = active ? '查看下载任务' : downloaded ? `${revealLabel} · ${actual}` : status;
+              return <button key={choice.value} type="button" className="dl-opt-item" role="menuitem" tabIndex={-1} title={title}
+                onClick={async () => {
+                  close();
+                  if (active) { nav.setLocalTab('tasks'); return; }
+                  if (downloaded) { await revealDownload(downloaded); return; }
+                  const result = await client.storage.download({ key: track.key, quality: choice.value });
+                  if (!result.ok) reportError(result.error, track);
+                  else ui.showToast(result.data.added ? `已将「${track.title}」加入下载队列` : '此曲目的所选音质已排队或已下载');
+                }}>
+                <span className={`dl-tier-pill${choice.value === 'flac24bit' ? ' master' : ''}`} aria-hidden="true">{DOWNLOAD_TIERS[choice.value]}</span>
+                <span className="dl-opt-copy">
+                  <span className="dl-opt-name ellipsis">{choice.label}</span>
+                  <span className="dl-opt-spec ellipsis">{choice.spec}</span>
+                </span>
+                <span className="dl-opt-size ellipsis">{status}</span>
+              </button>;
+            })}
+          </>;
+        case 'artist':
+          return artists.map((artist) => <button key={artist} type="button" role="menuitem" tabIndex={-1} className="ctx-item"
+            onClick={() => { close(); nav.openSearch(artist, 'all'); }}>
+            <Leading icon={<ArtistIcon size={13} />} label={artist} />
+          </button>);
+      }
+    };
+
+    return <>
+      <div ref={rootRef} id="ctx-menu" className="glass-menu context-menu-panel" role="menu" aria-label={`${track.title}的曲目菜单`} onScroll={position}>
+        <MenuHeading cover={<img className="img-fill" src={track.artwork.url} alt="" />} title={track.title}
+          subtitle={`${track.artistText} · ${formatDurationMs(track.durationMs)}`} />
+        {item('立即播放', <PlayIcon size={13} />, async () => {
+          const result = await client.player.playTrack({ key: track.key });
+          if (!result.ok) reportError(result.error, track);
+        })}
+        {item('下一首播放', <PlusIcon size={13} />, async () => {
+          const result = await client.queue.enqueueNext({ key: track.key, commandId: crypto.randomUUID() });
+          if (!result.ok) reportError(result.error, track);
+          else ui.showToast(`已将「${track.title}」加入下一首播放`);
+        })}
+        {item(isFavorite ? '取消喜爱' : '添加到喜爱的歌曲', <HeartIcon size={13} filled={isFavorite} />, setFavorite, isFavorite ? 'liked' : '')}
+        <div className="ctx-sep" role="separator" />
+        {submenuTrigger('playlist', '添加到歌单', <PlusIcon size={13} />)}
+        {track.key.kind === 'remote' && track.key.platform !== 'demo' && roomRole && roomRole !== 'guest'
+          && together.connection === 'connected' && item(requestSong ? '点歌到一起听' : '加入一起听队列', <PlusIcon size={13} />, async () => {
+            const result = await client.together.dispatch({ kind: 'add', key: track.key });
+            if (result.ok) ui.showToast(requestSong ? '已提交点歌，等待审批' : '已加入一起听队列');
+            else reportError(result.error);
+          })}
+        {track.key.kind === 'remote' && submenuTrigger('download', '下载音频', <DownloadIcon size={13} />)}
+        {(localView === 'downloaded' || track.key.kind === 'local') && item(revealLabel, <FolderIcon size={13} />, async () => {
+          if (localView === 'downloaded' && completed[0]) { await revealDownload(completed[0]); return; }
+          if (track.key.kind === 'local') {
+            const result = await client.library.revealLocalFile(track.key);
+            if (!result.ok) reportError(result.error, track);
+          } else ui.showToast('没有可定位的已下载文件。');
+        })}
+        {artists.length > 1 ? submenuTrigger('artist', '前往艺人', <ArtistIcon size={13} />)
+          : artists.length === 1 && item(`前往艺人：${artists[0]}`, <ArtistIcon size={13} />, () => nav.openSearch(artists[0], 'all'))}
+        {track.key.kind === 'local' && track.localFileMissing && item('重新定位本地文件', <FolderIcon size={13} />, () => relocate(track))}
+        {track.key.kind === 'local' && item('歌曲信息', <MoreIcon size={13} />, () => ui.openModal({ kind: 'trackInfo', track }))}
+        {move?.up && item('上移', <ChevronMove up />, move.up)}
+        {move?.down && item('下移', <ChevronMove />, move.down)}
+
+        {(localView || contextPlaylistId) && <div className="ctx-sep" role="separator" />}
+        {localView === 'cached' && item('清除此曲缓存', <TrashIcon />, () => ui.openModal({
+          kind: 'confirmLibraryAction', title: '清除歌曲缓存？', label: '确认清除',
+          description: `将删除《${track.title}》的缓存文件。`,
+          confirm: async () => { requireResult(await client.storage.clearCache(track.key)); return '已清除歌曲缓存'; },
+        }), 'danger')}
+        {localView === 'downloaded' && item('删除本地下载', <TrashIcon />, () => ui.openModal({
+          kind: 'confirmLibraryAction', title: '删除歌曲下载？', label: '确认删除',
+          description: `将从磁盘删除《${track.title}》的下载文件及其附带歌词。`,
+          confirm: async () => {
+            const { deleted } = requireResult(await client.storage.deleteDownloads([track.key]));
+            return `已删除 ${deleted} 个下载文件`;
+          },
+        }), 'danger')}
+        {contextPlaylistId && item('从当前列表移除', <TrashIcon />, async () => {
+          const result = await client.library.removeFromPlaylist({ playlistId: contextPlaylistId, key: track.key });
+          ui.showToast(result.ok ? '已从当前歌单移除' : result.error.message);
+        }, 'danger')}
+      </div>
+      {openSub && <div id="ctx-submenu" ref={subRef} className={`ctx-submenu${openSub === 'download' ? ' ctx-download-menu' : ''}`}
+        role="menu" aria-label={openSub === 'download' ? '选择下载音质' : openSub === 'playlist' ? '添加到歌单' : '选择艺人'}
+        onPointerEnter={cancelHover}>
+        {showSubmenu()}
+      </div>}
+    </>;
+  };
+
+  return <div className="context-menu-layer" onKeyDown={onKeyDown} onClick={(event) => event.stopPropagation()}
+    onPointerLeave={() => hoverRootItem(null)}>
+    {ctx.kind === 'track' && renderTrackMenu(ctx)}
+    {playlist && <div ref={rootRef} id="ctx-menu" className="glass-menu context-menu-panel" role="menu" aria-label={`${playlist.name}的歌单菜单`}>
+      {renderPlaylistMenu(playlist)}
+    </div>}
+  </div>;
+}
+
+export function ContextMenu() {
+  const { contextMenu } = useUI();
+  return contextMenu ? <OpenMenu ctx={contextMenu} /> : null;
+}
+
+function ChevronMove({ up = false }: { up?: boolean }) {
+  return <span style={{ display: 'inline-flex', transform: `rotate(${up ? -90 : 90}deg)` }}>
+    <ChevRightIcon size={13} />
+  </span>;
+}

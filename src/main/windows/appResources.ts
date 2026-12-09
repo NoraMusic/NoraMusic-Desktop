@@ -1,6 +1,9 @@
-import { readFile } from 'node:fs/promises';
-import { extname, join } from 'node:path';
-import type { RemoteArtwork } from '../catalog/remoteArtwork';
+import { readFile, realpath } from 'node:fs/promises';
+import { basename, dirname, extname, join } from 'node:path';
+import { artworkTrackId } from '../catalog/trackArtwork';
+import { backgroundType, BACKGROUND_PREFIX } from '../settings/backgroundService';
+import { openLocal } from '../playback/mediaBroker';
+import type { ArtworkImage, RemoteArtwork } from '../catalog/remoteArtwork';
 
 export const APP_ORIGIN = 'app://noramusic';
 export const AUDIO_ORIGIN = 'app://audio';
@@ -12,6 +15,7 @@ const UI_POLICY = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
   "font-src 'self'",
+  "media-src 'self'",
   "connect-src 'none'",
   "base-uri 'none'",
   "form-action 'none'",
@@ -22,6 +26,8 @@ const AUDIO_POLICY = [
   "default-src 'none'",
   "script-src 'self'",
   'media-src nora-media:',
+  "img-src 'self'",
+  "connect-src 'none'",
   "base-uri 'none'",
   "form-action 'none'",
   "frame-ancestors 'none'",
@@ -42,22 +48,48 @@ const MIME: Record<string, string> = {
 
 const PLACEHOLDER = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="12" fill="#39475c"/><path d="M28 25v17a5 5 0 1 1-3-4V20l17-4v22a5 5 0 1 1-3-4V22z" fill="white"/></svg>`;
 
-export function createRendererProtocol(renderer: string, artwork: string, remoteArtwork: RemoteArtwork) {
+export function createRendererProtocol(
+  renderer: string, artwork: string, remoteArtwork: RemoteArtwork,
+  background?: { directory: string; current: () => string },
+  readTrackArtwork?: (id: string) => Promise<ArtworkImage | undefined>,
+) {
   return async (request: Request): Promise<Response> => {
     if (!['GET', 'HEAD'].includes(request.method)) return new Response(null, { status: 405 });
     const url = new URL(request.url);
     if (url.protocol !== 'app:' || url.host !== 'noramusic' || url.username || url.password) return missing();
     const path = url.pathname === '/' ? '/index.html' : url.pathname;
     if (path === '/placeholder.svg') return respond(request, PLACEHOLDER, MIME['.svg'], UI_POLICY);
+    if (path.startsWith(BACKGROUND_PREFIX)) {
+      const mime = backgroundType(path);
+      if (!mime || !background || path !== background.current()) return missing();
+      try {
+        const root = join(await realpath(dirname(background.directory)), basename(background.directory));
+        const response = await openLocal({ kind: 'local', root, path: join(root, path.slice(BACKGROUND_PREFIX.length)), mime },
+          request.method as 'GET' | 'HEAD', request.headers.get('range') ?? undefined, request.signal);
+        response.headers.set('Content-Security-Policy', UI_POLICY);
+        response.headers.set('X-Content-Type-Options', 'nosniff');
+        return response;
+      } catch { return missing(); }
+    }
     const remote = /^\/catalog-art\/([a-f0-9]{64})$/.exec(path);
-    if (remote) {
-      const image = await remoteArtwork.read(remote[1]);
+    const trackId = artworkTrackId(path);
+    if (remote || trackId) {
+      const image = trackId ? await readTrackArtwork?.(trackId) : await remoteArtwork.read(remote![1]);
       if (image) return respond(request, new Uint8Array(image.bytes), image.mime, UI_POLICY);
       return respond(request, PLACEHOLDER, MIME['.svg'], UI_POLICY);
     }
     let file: string;
-    if (/^\/local-art\/[\da-f-]{36}\.(?:jpg|png|webp)$/.test(path)) {
-      file = join(artwork, path.slice('/local-art/'.length));
+    if (/^\/local-art\/(?:pl-)?[\da-f-]{36}\.(?:jpg|png|webp)$/.test(path)) {
+      try {
+        const root = join(await realpath(dirname(artwork)), basename(artwork));
+        const name = path.slice('/local-art/'.length);
+        const response = await openLocal({ kind: 'local', root, path: join(root, name), mime: MIME[extname(name)] },
+          request.method as 'GET' | 'HEAD', undefined, request.signal);
+        response.headers.set('Content-Security-Policy', UI_POLICY);
+        response.headers.set('X-Content-Type-Options', 'nosniff');
+        response.headers.set('Cache-Control', 'no-store');
+        return response;
+      } catch { return missing(); }
     } else if (path === '/index.html' || isBundledAsset(path)) {
       file = join(renderer, path.slice(1));
     } else {
@@ -67,7 +99,18 @@ export function createRendererProtocol(renderer: string, artwork: string, remote
   };
 }
 
-export function createAudioProtocol(desktop: string) {
+export function audioCoverUrl(artwork: string | undefined): string | undefined {
+  if (!artwork) return;
+  try {
+    const url = new URL(artwork, APP_ORIGIN);
+    if (url.protocol !== 'app:' || url.host !== 'noramusic' || url.username || url.password || url.search || url.hash) return;
+    if (!artworkTrackId(url.pathname)
+      && !/^\/(?:local-art\/[a-f0-9-]{36}\.(?:jpg|png|webp)|catalog-art\/[a-f0-9]{64}|assets\/desktop\/cover-[1-5]\.jpg)$/.test(url.pathname)) return;
+    return `${AUDIO_ORIGIN}/cover${url.pathname}`;
+  } catch { return; }
+}
+
+export function createAudioProtocol(desktop: string, cover?: { current: () => string | undefined; read: ReturnType<typeof createRendererProtocol> }) {
   return (request: Request): Promise<Response> | Response => {
     if (!['GET', 'HEAD'].includes(request.method)) return new Response(null, { status: 405 });
     if (request.url === AUDIO_PAGE) {
@@ -75,6 +118,9 @@ export function createAudioProtocol(desktop: string) {
     }
     if (request.url === `${AUDIO_ORIGIN}/audio.js`) {
       return serve(request, join(desktop, 'audio.js'), MIME['.js'], AUDIO_POLICY);
+    }
+    if (cover && request.url === cover.current() && request.url.startsWith(`${AUDIO_ORIGIN}/cover/`)) {
+      return cover.read(new Request(APP_ORIGIN + new URL(request.url).pathname.slice('/cover'.length), { method: request.method, signal: request.signal }));
     }
     return missing();
   };

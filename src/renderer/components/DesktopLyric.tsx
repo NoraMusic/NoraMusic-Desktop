@@ -9,7 +9,8 @@ import {
   useWindowState,
 } from '../client';
 import { LRC_FONT_OPTIONS } from '../data/seed';
-import { usePreferences } from '../state/PreferencesContext';
+import { activeLyricIndex } from '../../shared/lyrics';
+import { TimedLyric } from './TimedLyric';
 import {
   CloseIcon,
   LockIcon,
@@ -33,7 +34,6 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
   const lyrics = useLyricsTimeline();
   const settings = useDesktopSettings();
   const winState = useWindowState();
-  const { prefs } = usePreferences();
 
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -64,24 +64,14 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
     return () => window.removeEventListener('resize', onResize);
   }, [standalone, pos]);
 
-  const activeIdx = useMemo(() => {
-    if (lyrics.lines.length === 0) return -1;
-    const t = position.positionMs + lyrics.offsetMs;
-    let idx = 0;
-    for (let i = 0; i < lyrics.lines.length; i += 1) {
-      if (lyrics.lines[i].startMs <= t) idx = i;
-      else break;
-    }
-    return idx;
-  }, [lyrics.lines, position.positionMs, lyrics.offsetMs]);
+  const lyricPosition = position.positionMs + lyrics.offsetMs;
+  const activeIdx = useMemo(() => lyrics.playId === position.playId ? activeLyricIndex(lyrics.lines, lyricPosition) : -1,
+    [lyrics.lines, lyrics.playId, position.playId, lyricPosition]);
 
   if (!visible) return null;
 
   const currentLine = activeIdx >= 0 ? lyrics.lines[activeIdx] : null;
-  const nextLine =
-    activeIdx >= 0 && lyrics.lines.length > 1
-      ? lyrics.lines[(activeIdx + 1) % lyrics.lines.length]
-      : null;
+  const nextLine = lyrics.lines[activeIdx + 1];
 
   const mainText = currentLine
     ? currentLine.text
@@ -266,7 +256,7 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
         onMouseDown={startDrag}
         onDoubleClick={() => {
           if (nextLine && player.playId && position.seekable) {
-            void client.player.seek({ playId: player.playId, positionMs: nextLine.startMs });
+            void client.player.seek({ playId: player.playId, positionMs: Math.max(0, nextLine.startMs - lyrics.offsetMs) });
           }
         }}
       >
@@ -284,10 +274,11 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
             </div>
           )}
           <div
-            className={`dl-main ${settings.dlUseCustomStyle || !prefs.lrcWordByWord ? 'no-sweep' : ''}`}
+            key={`${lyrics.playId}-${activeIdx}`}
+            className={`dl-main no-sweep ${settings.lrcAnim ? 'lyric-enter' : ''}`}
             style={mainStyle}
           >
-            {mainText}
+            {currentLine ? <TimedLyric line={currentLine} positionMs={lyricPosition} enabled={settings.lrcWordByWord} /> : mainText}
           </div>
           {subText && <div className="dl-sub">{subText}</div>}
         </div>

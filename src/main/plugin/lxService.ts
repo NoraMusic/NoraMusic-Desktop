@@ -22,6 +22,7 @@ interface Source {
   dto: MusicSourceDTO;
   fileName: string;
   pendingApiOriginsOnly?: true;
+  subscriptionUrl?: string;
 }
 
 interface Runtime {
@@ -35,7 +36,7 @@ interface Options {
   network: NetworkBroker;
   root: string;
   transport: GuestTransportFactory;
-  plugins: Pick<PluginService, 'lxImporter' | 'playbackSources' | 'preparePlaybackSource' | 'resolvePlaybackSource' | 'testPlaybackSource' | 'uninstallPlugin'>;
+  plugins: Pick<PluginService, 'lxImporter' | 'playbackSources' | 'preparePlaybackSource' | 'preflightPlaybackSource' | 'resolvePlaybackSource' | 'testPlaybackSource' | 'uninstallPlugin'>;
   changed(state: HostSourcesSnapshot): void;
   activeChanged(change: SourceChange): void;
 }
@@ -141,6 +142,11 @@ export class LxService {
     this.changed();
   }
 
+  cloudSubscriptions(): Array<{ kind: 'source'; name: string; url: string }> {
+    return [...this.rows.values()].flatMap((row) => row.subscriptionUrl
+      ? [{ kind: 'source', name: row.dto.name, url: row.subscriptionUrl }] : []);
+  }
+
   async importFromUrl({ url, name }: { url: string; name?: string }): Promise<MusicSourceDTO> {
     this.requireLegacyAdapter();
     const parsed = httpsUrl(url);
@@ -154,7 +160,7 @@ export class LxService {
     }
     const bytes = await boundedBody(response, MAX_SCRIPT);
     signal.throwIfAborted();
-    return await this.import(bytes, basename(parsed.pathname) || 'source.js', { type: 'url', url: `${parsed.origin}${parsed.pathname}`, name });
+    return await this.import(bytes, basename(parsed.pathname) || 'source.js', { type: 'url', url: `${parsed.origin}${parsed.pathname}`, subscriptionUrl: !parsed.href.includes('?') ? parsed.href : undefined, name });
   }
 
   async importFromFile({ fileName, filePath }: { fileName: string; filePath?: string }): Promise<MusicSourceDTO> {
@@ -343,7 +349,7 @@ export class LxService {
     });
   }
 
-  resolve: ResolveRemote = async (track, preferred, signal, refresh) => {
+  private requireActiveSource(): string {
     const { activeSourceId } = this.epoch.snapshot();
     if (!activeSourceId) {
       if (this.options.plugins.lxImporter()) {
@@ -353,6 +359,32 @@ export class LxService {
       if (!this.options.plugins.playbackSources().length) throw new HostError('SOURCE_REQUIRED', INSTALL_HINT.message, true, INSTALL_HINT.action, INSTALL_HINT.repoId);
       throw new HostError('SOURCE_REQUIRED', '请先选用一个音乐源。', true, 'chooseSource');
     }
+    return activeSourceId;
+  }
+
+  preflightDownload = async (track: TrackSummary, preferred: Quality, verifyUrl: boolean): Promise<void> => {
+    if (track.key.kind !== 'remote') return;
+    const activeSourceId = this.requireActiveSource();
+    const plugin = this.plugin(activeSourceId);
+    const { platform, trackId } = track.key;
+    const binding = this.options.library.remoteTrack(track.key)?.sourceBinding;
+    if (plugin) {
+      this.options.plugins.preflightPlaybackSource(activeSourceId, track, preferred, binding);
+    } else {
+      this.requireLegacyAdapter();
+      const row = this.require(activeSourceId);
+      if (row.dto.pendingOrigins.length) throw new OriginRequired(activeSourceId, row.dto.pendingOrigins[0]);
+      if (!row.dto.supportedInV1 || !row.dto.platforms.includes(platform)) {
+        throw new HostError('SOURCE_UNSUPPORTED_PLATFORM', '当前音源未声明这首歌的平台。', true, 'chooseSource', activeSourceId);
+      }
+      buildMusicInfo(platform, trackId, track.title, track.artistText, track.album, binding);
+    }
+    // Single downloads can also discover permissions that a script requests only during resolution.
+    if (verifyUrl) await this.resolve(track, preferred, this.stopping.signal);
+  };
+
+  resolve: ResolveRemote = async (track, preferred, signal, refresh) => {
+    const activeSourceId = this.requireActiveSource();
     const plugin = this.plugin(activeSourceId);
     const row = plugin ? undefined : this.require(activeSourceId);
     if (row) this.requireLegacyAdapter();
@@ -513,7 +545,7 @@ export class LxService {
     });
   }
 
-  private import(bytes: Buffer, fileName: string, origin: { type: 'file' | 'url'; url?: string; name?: string }): Promise<MusicSourceDTO> {
+  private import(bytes: Buffer, fileName: string, origin: { type: 'file' | 'url'; url?: string; subscriptionUrl?: string; name?: string }): Promise<MusicSourceDTO> {
     return this.serial(async () => {
       this.requireLegacyAdapter();
       const draft = inspectLx(bytes, fileName);
@@ -522,7 +554,15 @@ export class LxService {
         throw new HostError('SOURCE_UNSUPPORTED_PLATFORM', '这是旧版 NoraMusic 联调脚本，请导入你的洛雪音源。');
       }
       const existing = [...this.rows.values()].find(({ dto }) => dto.scriptDigest === draft.dto.scriptDigest);
-      if (existing) return { ...existing.dto, active: this.epoch.snapshot().activeSourceId === existing.dto.id };
+      if (existing) {
+        if (origin.subscriptionUrl && !existing.subscriptionUrl && existing.dto.sourceUrl === origin.url) {
+          const next = { ...existing, subscriptionUrl: origin.subscriptionUrl };
+          await this.save(next, next.dto);
+          this.rows.set(next.dto.id, next);
+          this.changed();
+        }
+        return { ...existing.dto, active: this.epoch.snapshot().activeSourceId === existing.dto.id };
+      }
       if (this.rows.size >= SOURCE_LIMIT) throw new HostError('UNKNOWN', '已保存的音乐源达到上限。');
       const id = randomUUID();
       const name = origin.name ?? draft.dto.name;
@@ -538,7 +578,7 @@ export class LxService {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
         if (sha256(await readBoundedFile(path, MAX_SCRIPT)) !== dto.scriptDigest) throw new HostError('SOURCE_RESOLVE_FAILED', '本机缓存的音源文件已损坏。');
       }
-      const row = { dto, fileName };
+      const row = { dto, fileName, subscriptionUrl: origin.subscriptionUrl };
       await this.save(row, dto);
       this.rows.set(id, row);
       this.changed();

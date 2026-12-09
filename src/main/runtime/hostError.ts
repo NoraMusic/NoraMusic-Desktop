@@ -62,5 +62,5 @@ export function readTrackKey(value: unknown): TrackKey {
   if (key.kind !== 'remote') return invalid();
   const platform = text(key.platform);
   if (!/^[a-z0-9._-]{1,128}$/.test(platform)) return invalid();
-  return { kind: 'remote', platform, trackId: text(key.trackId, 256) };
+  return { kind: 'remote', platform, trackId: text(key.trackId, 512) };
 }

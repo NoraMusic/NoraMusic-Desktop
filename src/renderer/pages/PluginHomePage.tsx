@@ -1,3 +1,4 @@
+import { pageRequest } from '../client/pagePreload';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { HomeActionDTO, HomePageDTO, HomeRoute, PluginDTO } from '../../shared';
 import { useDesktopClient } from '../client';
@@ -72,7 +73,9 @@ function ProviderHome({ route, providerName, feedLabel, pageHeader }: {
     if (!pending) return;
     let alive = true;
     const { cursor } = pending;
-    void client.catalog.getHome({ pluginId, providerKey, pageId, selection, cursor }).then((result) => {
+    const run = () => client.catalog.getHome({ pluginId, providerKey, pageId, selection, cursor });
+    const request = cursor === null ? pageRequest(client, ['home', pluginId, providerKey, pageId, selection], run) : run();
+    void request.then((result) => {
       if (!alive) return;
       if (result.ok) {
         setPages((previous) => [...previous, { page: result.data, cursor }]);
