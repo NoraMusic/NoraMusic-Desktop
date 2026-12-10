@@ -669,6 +669,21 @@ html[data-window-role="main"] {
 .home-image-square { aspect-ratio: 1; }
 .home-image-wide { aspect-ratio: 16 / 9; }
 .home-image-portrait { aspect-ratio: 3 / 4; }
+.home-image-circle { border-radius: 50%; }
+.home-group-artwork-card { position: relative; align-content: start; }
+.home-group-artwork-card > .home-layout { gap: 6px; }
+.home-group-artwork-card > .home-layout > .home-image-button::after { content: ""; position: absolute; inset: 0; }
+.home-group-artwork-card > .home-layout > .home-image-button:is(:hover, :focus-visible) + .home-text { color: var(--accent-text); }
+.home-group-artwork-card > .home-layout > .home-image-button:active .home-image { opacity: 0.85; }
+.home-group-artwork-card > .home-layout > .home-image-button + .home-text { font-weight: 600; }
+.home-group-artwork-header > .home-layout {
+  display: grid;
+  grid-template-columns: clamp(88px, 22cqw, 172px) minmax(0, 1fr);
+  align-items: start;
+  column-gap: clamp(12px, 3cqw, 24px);
+}
+.home-group-artwork-header .home-layout-stack { gap: 6px; }
+.home-group-artwork-header .home-text { max-width: 70ch; }
 .home-feature { border: 0; padding: 0; text-align: left; height: auto; aspect-ratio: 4 / 3; }
 .home-feature-text { display: grid; min-width: 0; }
 .home-feature-text > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -2809,10 +2824,11 @@ html[data-window-role="main"] {
 }
 .home-nav-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  height: 44px;
+  gap: 0 16px;
+  min-height: 44px;
   border-bottom: 1px solid rgba(0, 0, 0, 0.06);
   margin-bottom: 2px;
 }
@@ -2821,13 +2837,13 @@ html[data-window-role="main"] {
 }
 .home-nav-tabs {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 24px;
-  height: 100%;
+  gap: 0 clamp(12px, 3cqw, 24px);
 }
 .home-nav-tab {
   position: relative;
-  height: 100%;
+  min-height: 44px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -2838,14 +2854,13 @@ html[data-window-role="main"] {
   align-items: center;
   cursor: pointer;
   white-space: nowrap;
-  transition: color 150ms ease, font-size 150ms ease;
+  transition: color 150ms ease;
 }
 .home-nav-tab:hover {
   color: var(--text-1);
 }
 .home-nav-tab.active {
   color: var(--text-1);
-  font-size: 15px;
   font-weight: 700;
 }
 .home-nav-tab.active::after {

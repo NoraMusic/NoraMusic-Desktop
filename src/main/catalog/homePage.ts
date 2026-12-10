@@ -53,7 +53,8 @@ export function projectHome(value: unknown, media: HomeMedia): HomePageDTO {
           const layout = enumValue(row.layout, ['stack', 'row', 'grid'] as const);
           const children = list(row.children, depth + 1);
           const columns = layout === 'grid' && row.columns !== undefined ? integer(row.columns, 1, 6) : undefined;
-          nodes.push({ type: 'group', id, layout, columns, children, filter: readFilter(row.filter, children) });
+          const presentation = row.presentation === 'artwork-card' || row.presentation === 'artwork-header' ? row.presentation : undefined;
+          nodes.push({ type: 'group', id, layout, columns, children, filter: readFilter(row.filter, children), presentation });
           break;
         }
         case 'section': {
@@ -79,6 +80,7 @@ export function projectHome(value: unknown, media: HomeMedia): HomePageDTO {
           nodes.push({
             type: 'image', id, artwork: media.artwork(row.artworkUrl, row.artworkLookupUrl, row.artworkLookupOrigins),
             alt: row.action === undefined ? optional(row.alt, 256) ?? '' : text(row.alt, 256),
+            shape: row.shape === 'circle' ? 'circle' : undefined,
             ratio: enumValue(row.ratio ?? 'square', ['square', 'wide', 'portrait'] as const),
             action: row.action === undefined ? undefined : action(row.action),
           });

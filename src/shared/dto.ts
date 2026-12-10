@@ -258,11 +258,11 @@ export interface HomeFilterDTO {
 }
 
 export type HomeNodeDTO =
-  | { type: 'group'; id: string; layout: 'stack' | 'row' | 'grid'; columns?: number; children: HomeNodeDTO[]; filter?: HomeFilterDTO }
+  | { type: 'group'; id: string; layout: 'stack' | 'row' | 'grid'; columns?: number; children: HomeNodeDTO[]; filter?: HomeFilterDTO; presentation?: 'artwork-card' | 'artwork-header' }
   | { type: 'section'; id: string; title?: string; subtitle?: string; link?: { label: string; action: HomeActionDTO }; children: HomeNodeDTO[] }
   | { type: 'text'; id: string; text: string; tone: 'default' | 'muted' | 'accent'; size: 'small' | 'medium' | 'large' }
   | { type: 'spacer'; id: string; size: 'small' | 'medium' | 'large' }
-  | { type: 'image'; id: string; artwork: ArtworkRef; alt: string; ratio: 'square' | 'wide' | 'portrait'; action?: HomeActionDTO }
+  | { type: 'image'; id: string; artwork: ArtworkRef; alt: string; ratio: 'square' | 'wide' | 'portrait'; action?: HomeActionDTO; shape?: 'circle' }
   | { type: 'track'; id: string; track: TrackSummary; style: 'row' | 'card' }
   | { type: 'playlist'; id: string; playlist: PlaylistSummary; style: 'cover' | 'feature' | 'preview'; previewTracks: RankPreviewTrack[] }
   | { type: 'feed'; id: string; pageId: string; selection?: string; label?: string }

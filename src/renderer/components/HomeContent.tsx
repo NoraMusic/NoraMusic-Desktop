@@ -43,7 +43,10 @@ function HomeNode({ node, ...props }: NodeProps) {
     case 'spacer':
       return <div className={`home-spacer home-size-${node.size}`} aria-hidden="true" />;
     case 'image': {
-      const image = <img className={`home-image home-image-${node.ratio}`} src={node.artwork.url} alt={node.alt} loading="lazy" />;
+      const image = <img
+        className={`home-image home-image-${node.ratio}${node.shape === 'circle' ? ' home-image-circle' : ''}`}
+        src={node.artwork.url} alt={node.alt} loading="lazy"
+      />;
       return node.action ? (
         <button type="button" className="home-image-button" onClick={() => run(node.action!)}>{image}</button>
       ) : image;
@@ -169,7 +172,7 @@ function HomeGroup({ node, ...props }: Omit<NodeProps, 'node'> & { node: Extract
   const option = options.find(({ id }) => id === selection) ?? options[0];
   const visible = option ? new Set(option.show) : undefined;
   return (
-    <div className="home-group">
+    <div className={`home-group${node.presentation ? ` home-group-${node.presentation}` : ''}`}>
       {node.filter && <div className="chips">
         <select className="chip discover-filter-select" aria-label={node.filter.label} value={option?.id ?? ''}
           onChange={(event) => setSelection(event.target.value)}>
