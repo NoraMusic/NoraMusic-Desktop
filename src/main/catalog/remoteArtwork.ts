@@ -63,7 +63,7 @@ export class RemoteArtwork {
     };
   }
 
-  async read(id: string): Promise<ArtworkImage | undefined> {
+  async read(id: string, { cacheOnly = false }: { cacheOnly?: boolean } = {}): Promise<ArtworkImage | undefined> {
     const lease = this.leases.get(id);
     if (!lease || lease.signal.aborted || !lease.allows(lease.url.origin)) return;
     const cached = this.images.get(id);
@@ -73,6 +73,11 @@ export class RemoteArtwork {
         this.images.set(id, cached);
         return cached;
       }
+    }
+    if (cacheOnly) {
+      const image = await this.loadCached(lease);
+      if (this.leases.get(id) === lease) return image;
+      return;
     }
     if (lease.request) return await lease.request;
     if ((lease.retryAt ?? 0) > Date.now()) return;
@@ -86,13 +91,19 @@ export class RemoteArtwork {
     return await lease.request;
   }
 
-  private async load(lease: ArtworkLease): Promise<ArtworkImage | undefined> {
+  private async loadCached(lease: ArtworkLease): Promise<ArtworkImage | undefined> {
     const stored = await this.cache?.read(lease.cacheKey);
-    if (lease.signal.aborted) return;
+    if (lease.signal.aborted || !lease.allows(lease.url.origin)) return;
     if (stored?.origins.every(lease.allows)) {
       const mime = rasterType(stored.bytes);
       if (mime) return { ...stored, mime };
     }
+  }
+
+  private async load(lease: ArtworkLease): Promise<ArtworkImage | undefined> {
+    const cached = await this.loadCached(lease);
+    if (cached) return cached;
+    if (lease.signal.aborted) return;
     if (this.pending.length >= 96) return;
     const image = await this.enqueue(lease);
     if (image && !lease.signal.aborted && image.origins.every(lease.allows)) {

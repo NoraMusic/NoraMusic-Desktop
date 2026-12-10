@@ -120,7 +120,10 @@ export class PluginService {
       }
       const live = this.makeLive(installation, artifact, kv.get(kvKey(version)) ?? EMPTY_KV());
       this.live.set(version.manifest.id, live);
-      if (enabled && version.manifest.kind === 'catalog') void this.activateLive(live, true).catch(() => {});
+      if (enabled && version.manifest.kind === 'catalog') {
+        const platforms = artifact.manifest.providers?.flatMap(({ platforms }) => platforms) ?? [];
+        this.options.catalog.trackProviderStartup(platforms, this.activateLive(live, true));
+      }
       if (enabled && artifact.manifest.source && new PermissionLedger(installation.grants).requiredGranted(
         artifact.manifest.id, artifact.principal, artifact.manifest.permissions ?? [],
       )) live.state = 'ready';

@@ -8,7 +8,7 @@ import { HostError, invalid, record, text } from '../runtime/hostError';
 import { applyCloudCollections } from './applyCloudCollections';
 import { CloudApi, CloudHttpError, CLOUD_ROUTES, badCloudResponse, cloudBase, object, parseAccount, parseTokens, type CloudAvatarImage, type SessionTokens } from './cloudApi';
 import {
-  chunks, cloudSubscriptions, entityKey, isSubscription, isVersion, keyHash, legacyRows, libraryTrack, parseSnapshot, planSync, projectLibrary, same, v2Operations,
+  chunks, cloudSubscriptions, cloudTrack, entityKey, isSubscription, isVersion, keyHash, legacyRows, parseSnapshot, planSync, projectLibrary, same, v2Operations,
   type Baseline, type EntityMap, type Pending, type Row,
 } from './cloudEntities';
 
@@ -279,8 +279,8 @@ export class CloudSyncService {
       }
       const snapshot = plan.length ? await this.remoteEntities(signedIn, scope, signal) : remote;
       const final = snapshot.rows;
-      const recentTracks = scope.playlists ? snapshot.recents.map(({ track, playedAtMs }) => ({ track: libraryTrack(track), playedAtMs })) : [];
-      const recentHistory = scope.playlists ? recentTracks.map(({ track, playedAtMs }) => ({
+      const recentTracks = scope.playlists ? snapshot.recents.map(({ track, playedAtMs }) => ({ item: cloudTrack(track), playedAtMs })) : [];
+      const recentHistory = scope.playlists ? recentTracks.map(({ item: { track }, playedAtMs }) => ({
         playId: `cloud-recent:${track.id}:${playedAtMs}`, trackId: track.id, playedAtMs,
       })) : doc.recentHistory;
       this.addLegacyTombstones(final, baseline, scope);
@@ -305,7 +305,7 @@ export class CloudSyncService {
           updated = { ...doc, lastSyncedAt: new Date().toISOString(), baseline: mirror, pending: withheld, inheritedKeys: stillInherited, recentHistory };
           return this.entry(updated);
         });
-        changes.tracks.push(...recentTracks.map(({ track }) => ({ track })));
+        changes.tracks.push(...recentTracks.map(({ item }) => item));
         return changes;
       });
       this.document = updated;

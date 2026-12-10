@@ -146,12 +146,14 @@ async function resolveTarget(url: URL, policy: RequestOptions['endpoint'], signa
   const family = isIP(host);
   const pins = family ? [{ address: host, family }] : await withSignal(lookup(host, { all: true, verbatim: true }),
     AbortSignal.any([signal, AbortSignal.timeout(5_000)]));
-  const permits = url.protocol === 'http:' ? isPrivateAddress : (address: string) => isPublicAddress(address)
-    || policy === 'configured' && isPrivateAddress(address);
-  if (!pins.length || pins.some(({ address }) => !permits(address))) {
+  const permits = url.protocol === 'http:'
+    ? isPrivateAddress
+    : (address: string) => isPublicAddress(address) || (policy === 'configured' && isConfiguredAddress(address));
+  const allowed = pins.filter(({ address }) => permits(address));
+  if (!allowed.length) {
     throw new HostError('UNKNOWN', url.protocol === 'http:' ? 'HTTP 只可用于设备本机或局域网服务器。' : '网络目标没有可用的授权地址。');
   }
-  return pins;
+  return allowed;
 }
 
 async function routedSocket(routes: ProxyRoute[], pins: LookupAddress[], url: URL, signal: AbortSignal, ca?: string[]): Promise<Socket | undefined> {
@@ -252,11 +254,23 @@ export function lxMediaUrl(value: string): URL {
   return mediaUrl(value);
 }
 
+const FAKE_IP_CIDR = ipaddr.parseCIDR('198.18.0.0/15');
+
+function isFakeIpAddress(parsed: ipaddr.IPv4 | ipaddr.IPv6): boolean {
+  return parsed.kind() === 'ipv4' && parsed.match(FAKE_IP_CIDR);
+}
+
 function isPublicAddress(address: string): boolean {
-  const parsed = ipaddr.parse(address);
-  return parsed.kind() === 'ipv6'
-    ? parsed.range() === 'unicast' && (parsed as ipaddr.IPv6).match(ipaddr.IPv6.parse('2000::'), 3)
-    : parsed.range() === 'unicast';
+  const parsed = ipaddr.process(address);
+  if (parsed.kind() === 'ipv6') {
+    return parsed.range() === 'unicast' && parsed.match(ipaddr.IPv6.parse('2000::'), 3);
+  }
+  return parsed.range() === 'unicast' || isFakeIpAddress(parsed);
+}
+
+function isConfiguredAddress(address: string): boolean {
+  const parsed = ipaddr.process(address);
+  return parsed.range() !== 'unspecified' && parsed.range() !== 'multicast' && parsed.range() !== 'broadcast';
 }
 
 function isPrivateAddress(address: string): boolean {

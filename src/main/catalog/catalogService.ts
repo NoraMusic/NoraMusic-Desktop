@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { trackKeyToId } from '../../shared';
 import type {
   CatalogScope, CatalogSearchState, DesktopError, DiscoverPlaylistCategory, DiscoverSection, DiscoverSnapshot, HomePageDTO,
@@ -10,7 +11,7 @@ import { NO_ARTWORK, type LibraryService, type RemoteTrack } from '../library/li
 import { QUALITIES, readSourceBinding } from '../plugin/lxMetadata';
 import { homePageId, projectHome } from './homePage';
 import type { CatalogProviderRegistration } from './providerRegistry';
-import type { ArtworkImage, RemoteArtwork } from './remoteArtwork';
+import type { ArtworkImage, ArtworkSource, RemoteArtwork } from './remoteArtwork';
 import { catalogArtworkId, hasCatalogTrackArtwork } from './trackArtwork';
 
 type PageInput = { cursor: string | null; limit: number; signal: AbortSignal };
@@ -73,6 +74,7 @@ const LYRIC_BYTE_LIMIT = 256 * 1024;
 const LYRIC_TIME_LIMIT = 24 * 3600_000;
 const ARTWORK_RETRY_MS = 2 * 60_000;
 const ARTWORK_SEARCH_QUEUE = 96;
+const ARTWORK_STARTUP_WAIT_MS = 6_000;
 const DISCOVER_SECTIONS: DiscoverSection[] = ['recommend', 'ranks', 'playlists'];
 
 export class CatalogService {
@@ -80,6 +82,7 @@ export class CatalogService {
   private readonly lyricsCache = new Map<string, { provider: Provider; lines: LyricLine[]; expiresAt: number }>();
   private readonly limit = new WorkLimit(3);
   private readonly artworkLimit = new WorkLimit(2);
+  private readonly startingArtworkProviders = new Map<Promise<void>, readonly string[]>();
   private readonly artworkSearches = new Map<string, Promise<ArtworkImage | undefined>>();
   private readonly artworkMisses = new Map<string, { generation: number; retryAt: number }>();
   private generation = 0;
@@ -128,23 +131,39 @@ export class CatalogService {
     };
   }
 
+  trackProviderStartup(platforms: readonly string[], activation: Promise<void>): void {
+    const started = activation.catch(() => {});
+    if (!this.remoteArtwork || !platforms.length) return;
+    const timeout = new AbortController();
+    const waiting = Promise.race([started, delay(ARTWORK_STARTUP_WAIT_MS, undefined, { signal: timeout.signal, ref: false })])
+      .finally(() => {
+        timeout.abort();
+        this.startingArtworkProviders.delete(waiting);
+      });
+    this.startingArtworkProviders.set(waiting, platforms);
+  }
+
   async readTrackArtwork(id: string): Promise<ArtworkImage | undefined> {
     const saved = this.library.remoteTrackById(id);
     if (!saved || saved.track.key.kind !== 'remote' || !hasCatalogTrackArtwork(saved.track) || !this.remoteArtwork) return;
 
+    const { platform } = saved.track.key;
     const source = saved.artworkSource;
+    const providers = await this.artworkProviders([platform], saved.track.providerId);
     if (source) {
-      const provider = this.providers.get(source.provider);
-      if (provider && provider.api.artworkPrincipal === source.principal) {
-        const artwork = this.remoteArtwork.issue(source.url, provider.artworkScope, provider.signal, provider.allowsArtwork,
-          source.lookup, source.lookupOrigins);
-        const key = catalogArtworkId(artwork.url);
-        const image = key && await this.remoteArtwork.read(key);
+      const owner = providers.find(({ api }) => providerKey(api.registration) === source.provider);
+      for (const provider of owner ? [owner, ...providers.filter((candidate) => candidate !== owner)] : providers) {
+        // A replacement may reuse checked bytes under its current grant. Only the original principal can re-fetch the saved source.
+        const image = await this.readArtworkSource(provider, source, provider !== owner || provider.api.artworkPrincipal !== source.principal);
         if (image) return image;
       }
     } else {
       const key = catalogArtworkId(saved.track.artwork.url);
       const image = key && await this.remoteArtwork.read(key);
+      if (image) return image;
+    }
+    if (saved.cloudArtworkUrl) {
+      const image = await this.readSyncedArtwork(saved.cloudArtworkUrl, providers);
       if (image) return image;
     }
 
@@ -153,12 +172,10 @@ export class CatalogService {
     const generation = this.generation;
     const miss = this.artworkMisses.get(id);
     if (miss?.generation === generation && miss.retryAt > Date.now()) return;
-    const { platform } = saved.track.key;
-    const providers = this.select({ kind: 'all' }, 'search').filter(({ api }) => api.registration.platforms.includes(platform))
-      .sort((a, b) => Number(b.api.registration.pluginId === saved.track.providerId) - Number(a.api.registration.pluginId === saved.track.providerId));
-    if (!providers.length || this.artworkSearches.size >= ARTWORK_SEARCH_QUEUE) return;
+    const searchable = providers.filter(({ api }) => api.registration.methods.includes('search'));
+    if (!searchable.length || this.artworkSearches.size >= ARTWORK_SEARCH_QUEUE) return;
 
-    const search = this.artworkLimit.run(undefined, () => this.findTrackArtwork(saved, providers))
+    const search = this.artworkLimit.run(undefined, () => this.findTrackArtwork(saved, searchable))
       .then((image) => {
         this.artworkMisses.delete(id);
         if (!image) {
@@ -169,6 +186,41 @@ export class CatalogService {
       }).finally(() => this.artworkSearches.delete(id));
     this.artworkSearches.set(id, search);
     return search;
+  }
+
+  async readCloudPlaylistArtwork(id: string): Promise<{ image?: ArtworkImage; fallback: string } | undefined> {
+    const source = this.library.syncedPlaylistArtwork(id);
+    if (!source) return;
+    const image = await this.readSyncedArtwork(source.url, await this.artworkProviders(source.platforms));
+    return { image, fallback: source.fallback.url };
+  }
+
+  private async artworkProviders(platforms: readonly string[], preferredId?: string): Promise<Provider[]> {
+    const select = () => this.select({ kind: 'all' })
+      .filter(({ api }) => api.registration.platforms.some((platform) => platforms.includes(platform)))
+      .sort((a, b) => Number(b.api.registration.pluginId === preferredId) - Number(a.api.registration.pluginId === preferredId));
+    const ready = select();
+    if (ready.length && (!preferredId || ready.some(({ api }) => api.registration.pluginId === preferredId))) return ready;
+    const starting = [...this.startingArtworkProviders].filter(([, supported]) => supported.some((platform) => platforms.includes(platform)));
+    if (!starting.length) return ready;
+    await Promise.all(starting.map(([pending]) => pending));
+    return select();
+  }
+
+  private async readSyncedArtwork(url: string, providers: Provider[]): Promise<ArtworkImage | undefined> {
+    const source = { url: url.replace(/^http:\/\//i, 'https://'), lookup: false };
+    for (const provider of providers) {
+      const image = await this.readArtworkSource(provider, source);
+      if (image) return image;
+    }
+  }
+
+  private async readArtworkSource(provider: Provider, source: ArtworkSource, cacheOnly = false): Promise<ArtworkImage | undefined> {
+    if (!this.remoteArtwork) return;
+    const artwork = this.remoteArtwork.issue(source.url, provider.artworkScope, provider.signal, provider.allowsArtwork,
+      source.lookup, source.lookupOrigins);
+    const key = catalogArtworkId(artwork.url);
+    if (key) return this.remoteArtwork.read(key, { cacheOnly });
   }
 
   private async findTrackArtwork(saved: RemoteTrack, providers: Provider[]): Promise<ArtworkImage | undefined> {

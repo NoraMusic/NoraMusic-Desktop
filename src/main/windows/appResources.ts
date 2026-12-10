@@ -1,6 +1,6 @@
 import { readFile, realpath } from 'node:fs/promises';
 import { basename, dirname, extname, join } from 'node:path';
-import { artworkTrackId } from '../catalog/trackArtwork';
+import { artworkPlaylistId, artworkTrackId } from '../catalog/trackArtwork';
 import { backgroundType, BACKGROUND_PREFIX } from '../settings/backgroundService';
 import { openLocal } from '../playback/mediaBroker';
 import type { ArtworkImage, RemoteArtwork } from '../catalog/remoteArtwork';
@@ -55,8 +55,9 @@ export function createRendererProtocol(
   background?: { directory: string; current: () => string },
   readTrackArtwork?: (id: string) => Promise<ArtworkImage | undefined>,
   readAccountAvatar?: (id: string) => CloudAvatarImage | undefined,
+  readPlaylistArtwork?: (id: string) => Promise<{ image?: ArtworkImage; fallback: string } | undefined>,
 ) {
-  return async (request: Request): Promise<Response> => {
+  return async function render(request: Request): Promise<Response> {
     if (!['GET', 'HEAD'].includes(request.method)) return new Response(null, { status: 405 });
     const url = new URL(request.url);
     if (url.protocol !== 'app:' || url.host !== 'noramusic' || url.username || url.password) return missing();
@@ -87,6 +88,15 @@ export function createRendererProtocol(
     if (remote || trackId) {
       const image = trackId ? await readTrackArtwork?.(trackId) : await remoteArtwork.read(remote![1]);
       if (image) return respond(request, new Uint8Array(image.bytes), image.mime, UI_POLICY);
+      return respond(request, PLACEHOLDER, MIME['.svg'], UI_POLICY);
+    }
+    const playlistId = artworkPlaylistId(path);
+    if (playlistId) {
+      const cover = await readPlaylistArtwork?.(playlistId);
+      if (cover?.image) return respond(request, new Uint8Array(cover.image.bytes), cover.image.mime, UI_POLICY);
+      if (cover && audioCoverUrl(cover.fallback)) {
+        return render(new Request(new URL(cover.fallback, APP_ORIGIN), { method: request.method, signal: request.signal }));
+      }
       return respond(request, PLACEHOLDER, MIME['.svg'], UI_POLICY);
     }
     let file: string;

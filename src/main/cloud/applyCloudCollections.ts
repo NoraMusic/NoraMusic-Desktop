@@ -1,6 +1,6 @@
 import type { StorageEntry } from '../library/storage';
 import { NO_ARTWORK, type CloudCollectionChanges, type LibraryService } from '../library/libraryService';
-import { isSubscription, legacyLocalId, libraryTrack, same, type Baseline, type EntityMap, type Row, type TrackSnapshot } from './cloudEntities';
+import { cloudTrack, isSubscription, legacyLocalId, libraryTrack, same, type Baseline, type EntityMap, type Row, type TrackSnapshot } from './cloudEntities';
 
 export function applyCloudCollections(library: LibraryService, start: EntityMap, current: EntityMap, remote: EntityMap<Row>,
   baseline: EntityMap<Baseline>, save: (baseline: Baseline[]) => StorageEntry): CloudCollectionChanges {
@@ -9,9 +9,9 @@ export function applyCloudCollections(library: LibraryService, start: EntityMap,
   const playlists: CloudCollectionChanges['playlists'] = [];
   const mirror: Baseline[] = [];
   const importTrack = (snapshot: TrackSnapshot): string => {
-    const track = libraryTrack(snapshot);
-    tracks.push({ track, cloudLxBinding: snapshot.lxBinding });
-    return track.id;
+    const item = cloudTrack(snapshot);
+    tracks.push(item);
+    return item.track.id;
   };
   for (const [key, row] of remote) {
     const before = start.get(key);
@@ -38,14 +38,14 @@ export function applyCloudCollections(library: LibraryService, start: EntityMap,
       const id = row.type === 'legacy-playlist' ? legacyLocalId(row.id) : row.id;
       if (!row.value) { if (changed) playlists.push({ id }); continue; }
       const ids = row.value.tracks.map(importTrack);
-      if (!changed) continue;
-      const previous = library.playlist(id)?.playlist;
+      const previous = library.cloudPlaylist(id);
+      if (!changed && row.value.coverUrl === previous?.cloudArtworkUrl && row.value.platform === previous?.cloudArtworkPlatform) continue;
       // Keep this device's tracks and insert them at their prior positions when possible.
       previous?.trackIds.forEach((trackId, index) => { if (trackId.startsWith('local:')) ids.splice(index, 0, trackId); });
       playlists.push({ id, value: {
+        ...previous,
         id, name: row.value.title, description: row.value.description, artwork: previous?.artwork ?? NO_ARTWORK,
-        artworkTrackId: previous?.artworkTrackId,
-        customArtwork: previous?.customArtwork,
+        cloudArtworkUrl: row.value.coverUrl, cloudArtworkPlatform: row.value.platform,
         curator: previous?.curator ?? '云同步', custom: true, trackIds: ids, trackCount: ids.length, subtitle: `${ids.length} 首歌曲`,
       } });
     }

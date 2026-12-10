@@ -5,7 +5,8 @@ import { expect, it, vi } from 'vitest';
 import { trackKeyToId, type TrackSummary } from '../../shared';
 import { CatalogService, type CatalogProvider } from '../catalog/catalogService';
 import { RemoteArtwork } from '../catalog/remoteArtwork';
-import { libraryTrack } from '../cloud/cloudEntities';
+import { applyCloudCollections } from '../cloud/applyCloudCollections';
+import { cloudTrack, libraryTrack, parseSnapshot, projectLibrary } from '../cloud/cloudEntities';
 import { LibraryService } from '../library/libraryService';
 import { MediaBroker } from '../playback/mediaBroker';
 import { PlaybackCoordinator } from '../playback/playbackCoordinator';
@@ -18,6 +19,16 @@ const lookup = 'https://lookup.example.com/cover?song=42';
 const cover = 'https://covers.example.com/album/example.jpg';
 const rewrites = { 'images.example.com': 'https://covers.example.com' };
 const jpeg = Buffer.from('ffd8ffe000104a464946000101000000', 'hex');
+
+function coverProvider(allowsArtworkOrigin: (origin: string) => boolean, search: CatalogProvider['search']): CatalogProvider {
+  return {
+    registration: { pluginId: 'catalog.example', pluginName: 'Example', providerKey: 'example', generation: 1,
+      platforms: ['qs', 'tx'], methods: ['search'] },
+    artworkPrincipal: 'unsigned:original',
+    search, searchArtwork: search, allowsArtworkOrigin,
+    async discover() { return {}; }, async getPlaylist() { return {}; },
+  };
+}
 
 class ArtworkNetwork extends NetworkBroker {
   requests: string[] = [];
@@ -76,14 +87,22 @@ it('repairs legacy and cloud tracks on their first cover request and restores ca
       ...cloudTrack, key: legacyKey, id: trackKeyToId(legacyKey), title: 'The Wind Rises',
       artwork: { kind: 'remote', url: `app://noramusic/catalog-art/${'a'.repeat(64)}` },
     };
-    const read = async () => {
+    const read = async (principal = provider.artworkPrincipal, duringStartup = false) => {
       const library = new LibraryService(storage, join(directory, 'library-art'), () => {});
       await library.restore();
       const remote = new RemoteArtwork(network, join(directory, 'cache'));
       const catalog = new CatalogService(library, undefined, remote);
-      const stop = catalog.register(provider);
+      let ready!: () => void;
+      const activation = new Promise<void>((resolve) => { ready = resolve; });
+      let stop: (() => void) | undefined;
+      const start = () => {
+        stop = catalog.register({ ...provider, artworkPrincipal: principal });
+        ready();
+      };
+      if (duringStartup) catalog.trackProviderStartup(provider.registration.platforms, activation);
+      else start();
       const protocol = createRendererProtocol(directory, join(directory, 'library-art'), remote, undefined, (id) => catalog.readTrackArtwork(id));
-      return { library, stop, request: (url: string) => protocol(new Request(url)), protocol };
+      return { library, start, stop: () => stop?.(), request: (url: string) => protocol(new Request(url)), protocol };
     };
     const network = new ArtworkNetwork();
     const allowed = new Set([new URL(cover).origin, new URL(lookup).origin]);
@@ -95,13 +114,7 @@ it('repairs legacy and cloud tracks on their first cover request and restores ca
         { platform: 'qs', trackId, artworkLookupUrl: lookup, artworkLookupOrigins: rewrites },
       ] };
     });
-    const provider: CatalogProvider = {
-      registration: { pluginId: 'catalog.example', pluginName: 'Example', providerKey: 'example', generation: 1,
-        platforms: ['qs', 'tx'], methods: ['search'] },
-      artworkPrincipal: 'publisher.example',
-      search, searchArtwork: search, allowsArtworkOrigin: (origin) => allowed.has(origin),
-      async discover() { return {}; }, async getPlaylist() { return {}; },
-    };
+    const provider = coverProvider((origin) => allowed.has(origin), search);
 
     const initial = new LibraryService(storage, join(directory, 'library-art'), () => {});
     await initial.rememberRemote([{ track: cloudTrack }, { track: legacy }]);
@@ -142,14 +155,85 @@ it('repairs legacy and cloud tracks on their first cover request and restores ca
     network.offline = true;
     search.mockRejectedValue(new Error('offline'));
     search.mockClear();
-    const reopened = await read();
+    const reopened = await read('unsigned:updated', true);
     const audio = audioCoverUrl(recentCover)!;
     const serveAudio = createAudioProtocol(directory, { current: () => audio, read: reopened.protocol });
-    expect((await serveAudio(new Request(audio))).headers.get('content-type')).toBe('image/jpeg');
+    const requestedDuringStartup = serveAudio(new Request(audio));
+    reopened.start();
+    expect((await requestedDuringStartup).headers.get('content-type')).toBe('image/jpeg');
     expect((await reopened.request(favoriteCover)).headers.get('content-type')).toBe('image/jpeg');
     expect(search).not.toHaveBeenCalled();
     expect(network.requests).toEqual([lookup, cover]);
-    allowed.clear();
+    allowed.delete(new URL(cover).origin);
     expect((await reopened.request(favoriteCover)).headers.get('content-type')).toBe('image/svg+xml');
+    expect(network.requests).toEqual([lookup, cover]);
+    reopened.stop();
   } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+it('backfills mobile artwork on existing playlist, favorite, and recent tracks', async () => {
+  const network = new ArtworkNetwork();
+  const remote = new RemoteArtwork(network);
+  const { storage } = remoteTestStorage();
+  const changed = vi.fn();
+  const library = new LibraryService(storage, '/unused', changed);
+  const catalog = new CatalogService(library, undefined, remote);
+  const search = vi.fn(async () => ({ items: [] }));
+  catalog.register(coverProvider((origin) => origin === new URL(cover).origin, search));
+  const protocol = createRendererProtocol('/unused', '/unused', remote, undefined, (id) => catalog.readTrackArtwork(id),
+    undefined, (id) => catalog.readCloudPlaylistArtwork(id));
+
+  const track = { schemaVersion: 1, key: 'qs:42', title: 'Song', artistNames: ['Singer'] };
+  const trackCover = 'https://covers.example.com/album/mobile.jpg';
+  const playlistCover = 'https://covers.example.com/playlist/mobile.jpg';
+  const playlistId = 'catalog-playlist:qs:123';
+  const favoriteTrack = { ...track, key: 'qs:43' };
+  const recentTrack = { ...track, key: 'qs:44' };
+  const sync = async (version: number, trackUrl?: string, playlistUrl?: string) => {
+    const { rows, recents } = parseSnapshot({ schemaVersion: 1, cursor: version, tombstones: [], entities: [
+      { entityType: 'library-playlist', entityId: playlistId, version,
+        payload: { title: 'Sync', tracks: [{ ...track, coverUrl: trackUrl }], coverUrl: playlistUrl } },
+      { entityType: 'favorite', entityId: favoriteTrack.key, version, payload: { track: { ...favoriteTrack, coverUrl: trackUrl } } },
+      { entityType: 'recent', entityId: recentTrack.key, version,
+        payload: { track: { ...recentTrack, coverUrl: trackUrl }, playedAt: '2026-03-20T00:00:00Z' } },
+    ] });
+    const local = projectLibrary(library);
+    const entries = recents.map(({ track, playedAtMs }) => ({ item: cloudTrack(track), playedAtMs }));
+    await library.applyCloudCollections(() => {
+      const changes = applyCloudCollections(library, local, local, rows, new Map(), (mirror) =>
+        ({ namespace: 'cloud-test', id: 'mirror', value: mirror }));
+      changes.tracks.push(...entries.map(({ item }) => item));
+      return changes;
+    });
+    library.setCloudHistory(entries.map(({ item: { track }, playedAtMs }) =>
+      ({ trackId: track.id, playId: 'recent', playedAtMs })));
+  };
+
+  await sync(1);
+  const previous = library.playlist(playlistId)!;
+  expect((await protocol(new Request(previous.tracks[0].artwork.url))).headers.get('content-type')).toBe('image/svg+xml');
+  search.mockClear();
+  await sync(2, trackCover.replace('https:', 'http:'), playlistCover);
+  const detail = library.playlist(playlistId)!;
+  expect(detail.tracks[0].artwork.url).not.toBe(previous.tracks[0].artwork.url);
+  expect(detail.playlist.artwork.url).toMatch(/^app:\/\/noramusic\/playlist-art\//);
+  expect(JSON.stringify(detail)).not.toContain('covers.example.com');
+  for (const { url } of [detail.playlist.artwork, detail.tracks[0].artwork, library.playlist('pl_fav')!.tracks[0].artwork,
+    library.snapshot().recentHistory[0].track.artwork]) {
+    const response = await protocol(new Request(url));
+    expect(response.headers.get('content-type')).toBe('image/jpeg');
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(jpeg);
+  }
+  expect(network.requests).toEqual([playlistCover, trackCover]);
+  expect(search).not.toHaveBeenCalled();
+
+  // Reject an ungranted playlist source and use its automatic cover instead.
+  await sync(3, undefined, 'https://ungranted.example.com/playlist.jpg');
+  const { artwork } = library.playlist(playlistId)!.playlist;
+  expect((await protocol(new Request(artwork.url))).headers.get('content-type')).toBe('image/jpeg');
+  expect(network.requests).toEqual([playlistCover, trackCover]);
+
+  const auto = await library.updatePlaylist(playlistId, { coverToken: null });
+  await sync(4, undefined, playlistCover);
+  expect(library.playlist(playlistId)!.playlist.artwork.url).toBe(auto.artwork.url);
 });

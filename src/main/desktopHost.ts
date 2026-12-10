@@ -250,7 +250,8 @@ export class DesktopHost {
       && (permission === 'speaker-selection' || (permission === 'media' && details.mediaType === 'audio')));
     const renderer = createRendererProtocol(join(this.desktop, '..', 'renderer'), join(this.dataDir, 'artwork'), this.artwork, {
       directory: this.background.directory, current: () => this.settings.snapshot().bgSrc,
-    }, (id) => this.catalog.readTrackArtwork(id), (id) => this.cloud.readAccountAvatar(id));
+    }, (id) => this.catalog.readTrackArtwork(id), (id) => this.cloud.readAccountAvatar(id),
+    (id) => this.catalog.readCloudPlaylistArtwork(id));
     this.rendererResources = renderer;
     await this.storageManager.restore();
     ui.protocol.handle('app', renderer);

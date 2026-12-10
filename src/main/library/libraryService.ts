@@ -4,11 +4,11 @@ import { basename, dirname, join, relative } from 'node:path';
 import { trackKeyToId } from '../../shared';
 import { isPlaceholderArtwork, NO_ARTWORK, updatePlaylistTracks } from '../../shared/playlistArtwork';
 import type {
-  LibraryRootDTO, LibrarySnapshot, LocalScanProgress, LyricTimeline, PlayHistoryEntry,
+  ArtworkRef, LibraryRootDTO, LibrarySnapshot, LocalScanProgress, LyricTimeline, PlayHistoryEntry,
   PlaylistBatchResult, PlaylistCoverDraft, PlaylistDetail, PlaylistPatch, PlaylistSummary, TrackKey, TrackSummary,
 } from '../../shared';
 import type { ArtworkSource } from '../catalog/remoteArtwork';
-import { hasCatalogTrackArtwork, withTrackArtwork } from '../catalog/trackArtwork';
+import { cloudPlaylistArtwork, hasCatalogTrackArtwork, withTrackArtwork } from '../catalog/trackArtwork';
 import { HostError } from '../runtime/hostError';
 import type { DesktopStorage, StorageEntry } from './storage';
 import { localMime, pathKey, readLocalMetadata, verifyLocalPath, walkAudio } from './localFiles';
@@ -37,6 +37,7 @@ export interface RemoteTrack {
   sourceBinding?: Record<string, unknown>;
   sourceBindingProviderId?: string;
   cloudLxBinding?: Record<string, unknown>;
+  cloudArtworkUrl?: string;
 }
 
 export interface TrackArtworkSource extends ArtworkSource {
@@ -44,10 +45,16 @@ export interface TrackArtworkSource extends ArtworkSource {
   principal?: string;
 }
 
+interface LibraryPlaylist extends PlaylistSummary {
+  cloudArtworkUrl?: string;
+  cloudArtworkPlatform?: string;
+  useAutomaticArtwork?: boolean;
+}
+
 export interface CloudCollectionChanges {
   tracks: RemoteTrack[];
   favorites: Array<{ id: string; present: boolean }>;
-  playlists: Array<{ id: string; value?: PlaylistSummary }>;
+  playlists: Array<{ id: string; value?: LibraryPlaylist }>;
   storage: StorageEntry;
 }
 
@@ -56,7 +63,7 @@ export class LibraryService {
   private remote = new Map<string, RemoteTrack>();
   private roots = new Map<string, Root>();
   private favorites = new Set<string>();
-  private playlists = new Map<string, PlaylistSummary>();
+  private playlists = new Map<string, LibraryPlaylist>();
   private history = new Map<string, HistoryRecord>();
   private cloudHistory: readonly HistoryRecord[] = [];
   private scan: LocalScanProgress | null = null;
@@ -75,7 +82,7 @@ export class LibraryService {
     const [roots, files, remote, favorite, playlists, history] = await Promise.all([
       this.storage.read<Root>('root'), this.storage.read<LocalTrack>('file'),
       this.storage.read<RemoteTrack>('remote'), this.storage.read<string>('favorite'),
-      this.storage.read<PlaylistSummary>('playlist'), this.storage.read<HistoryRecord>('history'),
+      this.storage.read<LibraryPlaylist>('playlist'), this.storage.read<HistoryRecord>('history'),
     ]);
     this.roots = new Map(roots.map((root) => [root.dto.rootId, root]));
     this.tracks = new Map(files.map((file) => [file.track.id, file]));
@@ -118,7 +125,8 @@ export class LibraryService {
   }
 
   knownTracks(): { track: TrackSummary; path?: string }[] {
-    return [...this.tracks.values(), ...Array.from(this.remote.values(), ({ track }) => ({ track: withTrackArtwork(track) }))];
+    return [...this.tracks.values(), ...Array.from(this.remote.values(),
+      ({ track, cloudArtworkUrl }) => ({ track: withTrackArtwork(track, cloudArtworkUrl) }))];
   }
 
   track(key: TrackKey): TrackSummary | undefined {
@@ -126,8 +134,8 @@ export class LibraryService {
   }
 
   trackById(id: string): TrackSummary | undefined {
-    const track = this.rawTrackById(id);
-    return track && withTrackArtwork(track);
+    const remote = this.remote.get(id);
+    return this.tracks.get(id)?.track ?? (remote && withTrackArtwork(remote.track, remote.cloudArtworkUrl));
   }
 
   private rawTrackById(id: string): TrackSummary | undefined {
@@ -174,6 +182,7 @@ export class LibraryService {
             ? item.sourceBindingProviderId ?? item.track.providerId
             : previous.sourceBindingProviderId ?? previous.track.providerId,
           cloudLxBinding: previous.cloudLxBinding,
+          cloudArtworkUrl: previous.cloudArtworkUrl,
         };
       });
       await this.storeRemote(next);
@@ -468,7 +477,7 @@ export class LibraryService {
       const requested = [...new Set(keys.map((key) => add ? this.requireTrack(key).id : trackKeyToId(key)))];
       const changed = requested.filter((trackId) => present.has(trackId) !== add);
       if (!changed.length) return { playlist: this.presentPlaylist(playlist), changed: 0, skipped: keys.length };
-      let next: PlaylistSummary;
+      let next: LibraryPlaylist;
       if (isFavorites) {
         await this.storage.write(changed.map((id) => ({ namespace: 'favorite', id, value: add ? id : undefined })));
         for (const id of changed) {
@@ -512,7 +521,8 @@ export class LibraryService {
       const draft = this.covers.get(id);
       let next = { ...playlist, name, description };
       if (patch.coverToken === null) {
-        next = this.withTracks({ ...next, artwork: NO_ARTWORK, customArtwork: undefined, artworkTrackId: undefined }, next.trackIds);
+        next = this.withTracks({ ...next, artwork: NO_ARTWORK, customArtwork: undefined, artworkTrackId: undefined,
+          useAutomaticArtwork: next.cloudArtworkUrl ? true : undefined }, next.trackIds);
       } else if (patch.coverToken !== undefined) {
         if (!draft || draft.token !== patch.coverToken) throw new HostError('UNKNOWN', '封面预览已失效，请重新选择。', true);
         next = { ...next, artwork: draft.artwork, customArtwork: true, artworkTrackId: undefined };
@@ -566,6 +576,21 @@ export class LibraryService {
     return { favoriteTrackIds: [...this.favorites], playlists: [...this.playlists.values()] };
   }
 
+  cloudPlaylist(id: string): LibraryPlaylist | undefined {
+    return this.playlists.get(id);
+  }
+
+  syncedPlaylistArtwork(id: string): { url: string; platforms: string[]; fallback: ArtworkRef } | undefined {
+    const playlist = this.playlists.get(id);
+    if (!playlist?.cloudArtworkUrl || playlist.customArtwork || playlist.useAutomaticArtwork) return;
+    const platforms = new Set(playlist.cloudArtworkPlatform ? [playlist.cloudArtworkPlatform] : []);
+    for (const id of playlist.trackIds) {
+      const key = this.remote.get(id)?.track.key;
+      if (key?.kind === 'remote') platforms.add(key.platform);
+    }
+    return { url: playlist.cloudArtworkUrl, platforms: [...platforms], fallback: this.presentAutomaticPlaylist(playlist).artwork };
+  }
+
   async applyCloudCollections(build: () => CloudCollectionChanges): Promise<void> {
     await this.serialize(async () => {
       const { tracks, favorites, playlists, storage } = build();
@@ -573,11 +598,17 @@ export class LibraryService {
       for (const item of tracks) {
         const id = item.track.id;
         const previous = remote.get(id) ?? this.remote.get(id);
-        if (!previous) remote.set(id, item);
-        else if (item.cloudLxBinding && JSON.stringify(item.cloudLxBinding) !== JSON.stringify(previous.cloudLxBinding)) {
-          remote.set(id, { ...previous, cloudLxBinding: item.cloudLxBinding });
+        if (!previous) {
+          remote.set(id, item);
+          continue;
+        }
+        const cover = item.cloudArtworkUrl ?? previous.cloudArtworkUrl;
+        const binding = item.cloudLxBinding ?? previous.cloudLxBinding;
+        if (cover !== previous.cloudArtworkUrl || JSON.stringify(binding) !== JSON.stringify(previous.cloudLxBinding)) {
+          remote.set(id, { ...previous, cloudArtworkUrl: cover, cloudLxBinding: binding });
         }
       }
+      const artworkChanged = [...remote].some(([id, item]) => item.cloudArtworkUrl !== this.remote.get(id)?.cloudArtworkUrl);
       const updatedPlaylists = playlists.map(({ id, value }) => ({
         id, value: value && updatePlaylistTracks(value, value.trackIds, (trackId) =>
           this.rawTrackById(trackId)?.artwork ?? remote.get(trackId)?.track.artwork),
@@ -597,7 +628,7 @@ export class LibraryService {
         if (value) this.playlists.set(id, value);
         else this.playlists.delete(id);
       }
-      if (favorites.length || playlists.length) this.changed();
+      if (favorites.length || playlists.length || artworkChanged) this.changed();
     });
   }
 
@@ -703,14 +734,22 @@ export class LibraryService {
     await Promise.all([...names].map((name) => rm(join(root, name), { force: true }).catch(() => {})));
   }
 
-  private withTracks(playlist: PlaylistSummary, trackIds: string[]): PlaylistSummary {
+  private withTracks(playlist: LibraryPlaylist, trackIds: string[]): LibraryPlaylist {
     return updatePlaylistTracks(playlist, trackIds, (id) => this.rawTrackById(id)?.artwork);
   }
 
-  private presentPlaylist(playlist: PlaylistSummary): PlaylistSummary {
+  private presentPlaylist({ cloudArtworkUrl, cloudArtworkPlatform: _platform, useAutomaticArtwork, ...playlist }: LibraryPlaylist): PlaylistSummary {
+    if (cloudArtworkUrl && !playlist.customArtwork && !useAutomaticArtwork) {
+      return { ...playlist, artwork: cloudPlaylistArtwork(playlist.id, cloudArtworkUrl), artworkTrackId: undefined };
+    }
+    return this.presentAutomaticPlaylist(playlist);
+  }
+
+  private presentAutomaticPlaylist(playlist: PlaylistSummary): PlaylistSummary {
     if (playlist.systemFavorites || playlist.customArtwork || (!playlist.artworkTrackId && !isPlaceholderArtwork(playlist.artwork))) return playlist;
     const selected = this.withTracks(playlist, playlist.trackIds);
-    const id = selected.artworkTrackId ?? playlist.trackIds.find((trackId) => this.remote.has(trackId));
+    const id = selected.artworkTrackId ?? playlist.trackIds.find((trackId) => this.remote.get(trackId)?.cloudArtworkUrl)
+      ?? playlist.trackIds.find((trackId) => this.remote.has(trackId));
     const track = id && this.trackById(id);
     return track ? { ...selected, artwork: track.artwork, artworkTrackId: track.id } : selected;
   }
@@ -727,7 +766,7 @@ export class LibraryService {
     this.onCollectionsChanged?.();
   }
 
-  private async storePlaylist(playlist: PlaylistSummary): Promise<void> {
+  private async storePlaylist(playlist: LibraryPlaylist): Promise<void> {
     await this.storage.write([{ namespace: 'playlist', id: playlist.id, value: playlist }]);
     this.playlists.set(playlist.id, playlist);
   }
@@ -745,7 +784,7 @@ export class LibraryService {
     return track;
   }
 
-  private requirePlaylist(id: string): PlaylistSummary {
+  private requirePlaylist(id: string): LibraryPlaylist {
     const found = this.playlists.get(id);
     if (!found?.custom) throw new HostError('UNKNOWN', '自建歌单不存在。');
     return found;

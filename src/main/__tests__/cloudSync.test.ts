@@ -352,6 +352,7 @@ describe('NoraMusic cloud adapter', () => {
     const customId = 'local-123456';
     const tracks = Array.from({ length: 437 }, (_, index) => ({
       schemaVersion: 1, key: `qs:${index + 1}`, title: `曲目 ${index + 1}`, artistNames: ['歌手'],
+      ...(index === 0 ? { coverUrl: 'https://covers.example.com/track.jpg' } : {}),
     }));
     const source = { platform: 'qs', origins: ['imported'], coverUrl: 'https://covers.example.com/qishui.jpg' };
     const importedKey = `library-playlist/${importedId}`;

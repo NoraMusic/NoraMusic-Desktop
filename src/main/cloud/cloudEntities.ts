@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { trackKeyToId, type TrackKey, type TrackSummary } from '../../shared';
 import type { CloudSubscription } from '../../shared/cloud';
-import { NO_ARTWORK, RECENT_HISTORY_LIMIT, type LibraryService } from '../library/libraryService';
+import { NO_ARTWORK, RECENT_HISTORY_LIMIT, type LibraryService, type RemoteTrack } from '../library/libraryService';
 import { isLibraryPlaylistId } from '../library/playlistId';
 import { readSyncedLxBinding } from '../plugin/lxMetadata';
 import { hostname, httpsUrl } from '../plugin/network';
@@ -10,6 +10,7 @@ import { badCloudResponse, object } from './cloudApi';
 
 export interface TrackSnapshot {
   schemaVersion: 1; key: string; title: string; artistNames: string[]; albumTitle?: string; durationMs?: number;
+  coverUrl?: string;
   lxBinding?: Record<string, unknown>;
 }
 interface RecentSnapshot { track: TrackSnapshot; playedAtMs: number }
@@ -94,11 +95,13 @@ export function parseTrack(value: unknown, bindings?: unknown): TrackSnapshot | 
   if (!row || row.schemaVersion !== 1 || !key || typeof row.title !== 'string' || !row.title.trim()
     || !Array.isArray(row.artistNames) || !row.artistNames.length || row.artistNames.some((name) => typeof name !== 'string' || !name.trim())) return;
   const lxBinding = readSyncedLxBinding(key.platform, key.trackId, object(bindings)?.[row.key as string]);
+  const coverUrl = cloudCoverUrl(row.coverUrl);
   return {
     schemaVersion: 1, key: row.key as string, title: truncateBytes(row.title, 256),
     artistNames: row.artistNames.slice(0, 20).map((name) => truncateBytes(name, 128)),
     ...(typeof row.albumTitle === 'string' && { albumTitle: truncateBytes(row.albumTitle, 256) }),
     ...(validDuration(row.durationMs) && { durationMs: row.durationMs }),
+    ...(coverUrl && { coverUrl }),
     ...(lxBinding && { lxBinding }),
   };
 }
@@ -119,6 +122,14 @@ export function libraryTrack(snapshot: TrackSnapshot): TrackSummary {
   const key = remoteKey(snapshot.key)!;
   return { key, id: trackKeyToId(key), title: snapshot.title, artists: snapshot.artistNames, artistText: snapshot.artistNames.join('、'),
     album: snapshot.albumTitle, durationMs: snapshot.durationMs ?? null, artwork: NO_ARTWORK };
+}
+
+export function cloudTrack(snapshot: TrackSnapshot): RemoteTrack {
+  return {
+    track: libraryTrack(snapshot),
+    cloudLxBinding: snapshot.lxBinding,
+    cloudArtworkUrl: snapshot.coverUrl,
+  };
 }
 
 const TYPES = new Set(['favorite', 'library-playlist', 'plugin-subscription', 'source-subscription']);
@@ -184,7 +195,7 @@ function parseEntity(type: Entity['type'], id: string, raw: unknown, deleted: bo
       ? [...new Set(payload.origins.filter((origin): origin is string => typeof origin === 'string' && PLAYLIST_ORIGINS.has(origin)))]
       : [];
     const platform = typeof payload.platform === 'string' && PLATFORM.test(payload.platform) ? payload.platform : undefined;
-    const coverUrl = playlistCoverUrl(payload.coverUrl);
+    const coverUrl = cloudCoverUrl(payload.coverUrl);
     return { type, id, value: { title: truncateBytes(payload.title, 256) || '未命名歌单', description: truncateBytes(typeof payload.description === 'string' ? payload.description : '', 2048),
       ...(origins.length && { origins }), ...(platform && { platform }), ...(coverUrl && { coverUrl }),
       tracks: uniqueTracks(payload.tracks.flatMap((track) => parseTrack(track, lxBindings) ?? [])) } };
@@ -197,12 +208,12 @@ function parseEntity(type: Entity['type'], id: string, raw: unknown, deleted: bo
   }
 }
 
-// Round-trip the playlist cover for mobile without loading it on desktop.
-function playlistCoverUrl(value: unknown): string | undefined {
+function cloudCoverUrl(value: unknown): string | undefined {
   if (typeof value !== 'string' || value.length > 2048) return;
   try {
     const url = new URL(value);
-    if ((url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password) return url.href;
+    const https = httpsUrl(url.href.replace(/^http:/, 'https:'));
+    if (hostname(https.hostname) && !/\.(?:local|lan|internal|localhost)$/i.test(https.hostname)) return url.href;
   } catch { return; }
 }
 
@@ -257,11 +268,15 @@ function mergePlaylist(base: RemotePlaylist | null, local: RemotePlaylist, remot
   const keptLocal = local.tracks.filter(({ key }) => remoteKeys.has(key) || !baseKeys.has(key));
   const keptRemote = remote.tracks.filter(({ key }) => localKeys.has(key) || !baseKeys.has(key));
   const localChanged = base && JSON.stringify(base.tracks.map(({ key }) => key)) !== JSON.stringify(local.tracks.map(({ key }) => key));
+  const remoteCovers = new Map(keptRemote.map(({ key, coverUrl }) => [key, coverUrl]));
   return {
     ...remote,
     title: !base || base.title === local.title ? remote.title : local.title,
     description: !base || base.description === local.description ? remote.description : local.description,
-    tracks: uniqueTracks(localChanged ? [...keptLocal, ...keptRemote] : [...keptRemote, ...keptLocal]),
+    tracks: uniqueTracks(localChanged ? [...keptLocal, ...keptRemote] : [...keptRemote, ...keptLocal]).map((track) => {
+      const coverUrl = remoteCovers.get(track.key);
+      return coverUrl ? { ...track, coverUrl } : track;
+    }),
   };
 }
 

@@ -57,7 +57,8 @@ export class Repositories {
         await this.storage.write([{ namespace: 'pluginRepo', id: repo.dto.id }]).catch(() => {});
         continue;
       }
-      this.repos.set(repo.dto.id, { ...repo, dto: { ...repo.dto, official: false } });
+      const normalizedUrl = normalizeRepoUrl(repo.dto.url);
+      this.repos.set(repo.dto.id, { ...repo, dto: { ...repo.dto, url: normalizedUrl, official: false } });
     }
   }
 
@@ -88,11 +89,7 @@ export class Repositories {
   }
 
   async add(name: string, value: string): Promise<void> {
-    const input = httpsUrl(value);
-    const repoParts = input.pathname.match(/^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/?$/);
-    const url = input.hostname === 'github.com' && repoParts && !input.search
-      ? `https://raw.githubusercontent.com/${repoParts[1]}/${repoParts[2].replace(/\.git$/i, '')}/main/registry.json`
-      : input.href;
+    const url = normalizeRepoUrl(value);
     if ([...this.repos.values()].some((row) => row.dto.url === url)) throw new HostError('UNKNOWN', '这个商店源已存在。');
     if (this.repos.size >= 32) throw new HostError('UNKNOWN', '商店源数量达到上限。');
     const dto: PluginRepoDTO = {
@@ -115,10 +112,11 @@ export class Repositories {
       this.shutdown?.throwIfAborted();
       if (!repo) throw new HostError('UNKNOWN', '商店源不存在。');
       let next: Repository;
+      const targetUrl = normalizeRepoUrl(repo.dto.url);
       try {
-        const cached = repo.etag && hasCachedIndex(repo) ? { url: repo.indexUrl ?? repo.dto.url, etag: repo.etag } : undefined;
-        const file = await this.readStoreFile(repo.dto.url, false, 'index', cached);
-        const dto = { ...repo.dto, lastSync: new Date().toISOString(), lastError: null };
+        const cached = repo.etag && hasCachedIndex(repo) ? { url: repo.indexUrl ?? targetUrl, etag: repo.etag } : undefined;
+        const file = await this.readStoreFile(targetUrl, false, 'index', cached);
+        const dto = { ...repo.dto, url: targetUrl, lastSync: new Date().toISOString(), lastError: null };
         if (file.body === null) {
           next = { ...repo, dto };
         } else {
@@ -161,12 +159,8 @@ export class Repositories {
       if (etag) headers['if-none-match'] = etag;
       const origin = new URL(target).origin;
       const response = await this.network.request({
-        url: target, headers, signal: this.deadline(index ? 8_000 : 20_000),
-        authorize: (targetOrigin) => {
-          if ((fromContents || (index && official)) && targetOrigin !== origin) {
-            throw new HostError('PLUGIN_SIGNATURE_INVALID', '官方商店文件不能重定向到其他域。');
-          }
-        },
+        url: target, headers, endpoint: 'configured', signal: this.deadline(index ? 8_000 : 20_000),
+        authorize: () => {},
       });
       if (response.status === 304 && etag) return { url: target, body: null, etag };
       if (!response.ok) {
@@ -199,6 +193,21 @@ function officialContentsUrl(url: string): string | undefined {
   if (!url.startsWith(OFFICIAL_RAW_BASE)) return undefined;
   const match = /^([\w.-]+)\/((?:[\w.-]+\/)*[\w.-]+)$/.exec(url.slice(OFFICIAL_RAW_BASE.length));
   if (match) return `${OFFICIAL_CONTENTS_BASE}${match[2]}?ref=${encodeURIComponent(match[1])}`;
+}
+
+function normalizeRepoUrl(value: string): string {
+  const input = httpsUrl(value);
+  if (input.hostname === 'github.com' && !input.search) {
+    const blobMatch = input.pathname.match(/^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/(?:blob|raw)\/([^/]+)\/(.+)$/);
+    if (blobMatch) {
+      return `https://raw.githubusercontent.com/${blobMatch[1]}/${blobMatch[2].replace(/\.git$/i, '')}/${blobMatch[3]}/${blobMatch[4]}`;
+    }
+    const repoParts = input.pathname.match(/^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/?$/);
+    if (repoParts) {
+      return `https://raw.githubusercontent.com/${repoParts[1]}/${repoParts[2].replace(/\.git$/i, '')}/main/registry.json`;
+    }
+  }
+  return input.href;
 }
 
 function hasCachedIndex(repo: Repository): boolean {
