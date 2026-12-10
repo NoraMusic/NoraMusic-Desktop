@@ -1,22 +1,64 @@
-import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from 'react';
 import type { CatalogSearchState, Result, TrackSummary } from '../../shared';
 import {
-  ROOM_CODE_MAX, ROOM_NAME_MAX, ROOM_TEXT_MAX, roomCanManage, roomCanPlay, roomEntryError, roomPosition, utf8Length,
-  type CreateRoomInput, type RoomAction, type RoomRole, type RoomSnapshot, type TogetherState,
+  ROOM_CODE_MAX, ROOM_ID, ROOM_NAME_MAX, ROOM_TEXT_MAX, roomCanManage, roomCanPlay, roomEntryError, roomPosition, utf8Length,
+  type CreateRoomInput, type RecentRoom, type RoomAction, type RoomRole, type RoomSnapshot, type TogetherState,
 } from '../../shared/together';
-import { useDesktopClient, useDesktopSettings, useLibrarySnapshot } from '../client';
+import { useDesktopClient, useDesktopSettings, useLibrarySnapshot, usePlayerSnapshot } from '../client';
 import { useCloud } from '../client/useCloud';
 import { useTogether } from '../client/useTogether';
 import { useUI } from '../state/UIContext';
 import { useNavigation } from '../state/NavigationContext';
-import { formatDurationMs, NextSolidIcon, PauseIcon, PlayIcon, PlusIcon } from '../components/Icons';
+import {
+  ChevDownIcon, CloseIcon, formatDurationMs, NextSolidIcon, PauseIcon, PlayIcon, PlusIcon,
+} from '../components/Icons';
 import { requireResult } from '../components/LibraryDialogs';
 
 const ROLES: Record<RoomRole, string> = { owner: '房主', admin: '管理员', member: '成员', guest: '访客' };
 const PICKER_PAGE_SIZE = 24;
-const defaultRoom = {
-  name: '', type: 'multi', joinPolicy: 'open', playbackPermission: 'owner_admin', songRequestPolicy: 'approval',
-} satisfies CreateRoomInput;
+const defaultRoom: CreateRoomInput = {
+  name: '',
+  type: 'multi',
+  joinPolicy: 'open',
+  playbackPermission: 'all_members',
+  songRequestPolicy: 'direct',
+};
+
+// 生成 8 位易读访问码（剔除 0/O/1/I/l），与手机端一致
+function generateAccessCode(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+  const buf = new Uint8Array(8);
+  crypto.getRandomValues(buf);
+  return Array.from(buf, (n) => alphabet[n % alphabet.length]).join('');
+}
+
+// 解析用户粘贴的纯房间号或手机端邀请文案（noramusic://invite?room=...&code=...）
+function parseRoomInvitation(raw: string): { roomId: string; accessCode?: string; fromInviteLink: boolean } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (ROOM_ID.test(trimmed)) {
+    return { roomId: trimmed, fromInviteLink: false };
+  }
+  const match = trimmed.match(/noramusic:\/\/invite\?[^\s]+/i);
+  if (!match) return null;
+  try {
+    const uri = new URL(match[0]);
+    const roomId = uri.searchParams.get('room')?.trim() ?? '';
+    const accessCode = uri.searchParams.get('code')?.trim() || undefined;
+    if (!ROOM_ID.test(roomId)) return null;
+    return { roomId, accessCode, fromInviteLink: true };
+  } catch {
+    return null;
+  }
+}
+
+// 生成与手机端互通的邀请文案
+function buildInviteText(roomName: string, roomId: string, serverUrl?: string, accessCode?: string): string {
+  const params = new URLSearchParams({ room: roomId });
+  if (serverUrl) params.set('server', serverUrl);
+  if (accessCode) params.set('code', accessCode);
+  return `邀请你加入 NoraMusic 一起听\n「${roomName}」\nnoramusic://invite?${params.toString()}`;
+}
 
 function HeadphonesIcon({ size = 20 }: { size?: number }) {
   return (
@@ -28,33 +70,22 @@ function HeadphonesIcon({ size = 20 }: { size?: number }) {
   );
 }
 
-function RoomCreateIcon({ size = 18 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9" />
-      <path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5" />
-      <circle cx="12" cy="12" r="2.2" />
-      <path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5" />
-      <path d="M19.1 4.9C23 8.8 23 15.1 19.1 19" />
-    </svg>
-  );
-}
-
-function RoomJoinIcon({ size = 18 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
-      <polyline points="10 17 15 12 10 7" />
-      <line x1="15" y1="12" x2="3" y2="12" />
-    </svg>
-  );
-}
-
 function CopyIcon({ size = 13 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <rect x="9" y="9" width="13" height="13" rx="2" />
       <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+    </svg>
+  );
+}
+
+function ShareInviteIcon({ size = 13 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+      <circle cx="8.5" cy="7" r="4" />
+      <line x1="20" y1="8" x2="20" y2="14" />
+      <line x1="23" y1="11" x2="17" y2="11" />
     </svg>
   );
 }
@@ -80,30 +111,11 @@ function MusicNoteIcon({ size = 24 }: { size?: number }) {
   );
 }
 
-function ClockIcon({ size = 15 }: { size?: number }) {
+function SendIcon({ size = 14 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <circle cx="12" cy="12" r="9" />
-      <polyline points="12 7 12 12 15 15" />
-    </svg>
-  );
-}
-
-function UsersIcon({ size = 15 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-      <circle cx="9" cy="7" r="4" />
-      <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
-      <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-    </svg>
-  );
-}
-
-function ChatBubbleIcon({ size = 15 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <line x1="22" y1="2" x2="11" y2="13" />
+      <polygon points="22 2 15 22 11 13 2 9 22 2" />
     </svg>
   );
 }
@@ -119,285 +131,316 @@ function formatMessageTime(ts?: number): string | null {
   return new Date(ts).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
 }
 
+function formatRecentTime(ms: number): string {
+  const diff = Date.now() - ms;
+  if (diff >= 0 && diff < 60_000) return '刚刚';
+  if (diff >= 0 && diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  if (diff >= 0 && diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
+  const d = new Date(ms);
+  return `${d.getMonth() + 1}月${d.getDate()}日`;
+}
+
 export function TogetherPage() {
   const room = useTogether();
   const cloud = useCloud();
   const { cloudServerUrl } = useDesktopSettings();
   const { openModal } = useUI();
   const client = useDesktopClient();
+  const [lastCreatedCode, setLastCreatedCode] = useState<string | undefined>();
   const signedIn = Boolean(cloud.account && cloudServerUrl);
 
   return (
-    <div className="together-page">
-      <header className="page-header together-page-header">
-        <div className="together-page-title">
-          <h1 className="h1">一起听</h1>
-          {!room.snapshot && (
-            <p className="together-page-sub">
-              与好友实时同步播放进度、共享点歌队列与房间聊天
-            </p>
-          )}
-        </div>
-        {signedIn && !room.snapshot && cloud.account && (
-          <div className="together-account-pill" title={cloud.account.email}>
-            <span className="together-account-avatar" aria-hidden="true">
-              {memberInitial(cloud.account.nickname || cloud.account.email)}
-            </span>
-            <span className="ellipsis">{cloud.account.nickname || cloud.account.email}</span>
-          </div>
-        )}
-      </header>
-
+    <div className="together-v2-page">
       {room.snapshot ? (
-        <LiveRoom key={room.snapshot.room.roomId} state={room} snapshot={room.snapshot} />
+        <LiveRoom
+          key={room.snapshot.room.roomId}
+          state={room}
+          snapshot={room.snapshot}
+          knownAccessCode={lastCreatedCode}
+          serverUrl={cloudServerUrl}
+          onClearCode={() => setLastCreatedCode(undefined)}
+        />
       ) : room.connection !== 'idle' ? (
-        <section className="together-panel together-entry-state">
-          <div className="together-entry-emblem connecting" aria-hidden="true">
-            <HeadphonesIcon size={28} />
+        <section className="tg-state-card">
+          <div className="tg-state-emblem connecting" aria-hidden="true">
+            <HeadphonesIcon size={26} />
           </div>
-          <h2>{room.connection === 'reconnecting' ? '正在重新连接房间' : '正在进入房间'}</h2>
-          <p role="status">{room.error || '正在等待服务器返回房间状态…'}</p>
+          <h2>{room.connection === 'reconnecting' ? '正在重新连接房间…' : '正在进入一起听房间…'}</h2>
+          <p role="status">{room.error || '正在与好友同步房间队列与播放进度'}</p>
           <button type="button" className="btn" onClick={() => void client.together.leave()}>
             取消连接
           </button>
         </section>
       ) : !signedIn ? (
-        <section className="together-panel together-entry-state">
-          <div className="together-entry-emblem" aria-hidden="true">
-            <HeadphonesIcon size={28} />
+        <section className="tg-state-card">
+          <div className="tg-state-emblem" aria-hidden="true">
+            <HeadphonesIcon size={26} />
           </div>
-          <h2>与朋友一起听歌</h2>
-          <p>登录 NoraMusic 云账号，即可和手机或桌面端好友共享队列、进度与聊天。</p>
-          <div className="together-feature-pills" aria-hidden="true">
+          <h2>和好友同步同一首歌</h2>
+          <p>登录 NoraMusic 云账号，即可与手机端或桌面端好友共享歌单队列、毫秒级进度同步与实时聊天。</p>
+          <div className="tg-feature-tags" aria-hidden="true">
             <span>毫秒级进度同步</span>
-            <span>跨端共享队列</span>
-            <span>实时点歌与聊天</span>
+            <span>跨端邀请互通</span>
+            <span>共享点歌与聊天</span>
           </div>
           {room.error && (
             <p className="together-error" role="alert">
               {room.error}
             </p>
           )}
-          <button type="button" className="btn primary lg" onClick={() => openModal({ kind: 'login' })}>
-            前往登录云账号
+          <button type="button" className="mpl-btn-primary tg-login-cta" onClick={() => openModal({ kind: 'login' })}>
+            登录云账号开始一起听
           </button>
         </section>
       ) : (
-        <Lobby state={room} />
+        <Lobby state={room} onCreatedCode={setLastCreatedCode} />
       )}
     </div>
   );
 }
 
-function Lobby({ state }: { state: TogetherState }) {
-  const client = useDesktopClient();
-  const [room, setRoom] = useState<CreateRoomInput>(defaultRoom);
-  const [roomId, setRoomId] = useState('');
-  const [joinCode, setJoinCode] = useState('');
-  const [error, setError] = useState<{ where: 'create' | 'join'; message: string }>();
-  const [pending, setPending] = useState(false);
-  const joinField = useRef<HTMLInputElement>(null);
+type PresetKey = 'multi_open' | 'duo_private' | 'multi_private';
 
-  const submit = async (event: FormEvent, where: 'create' | 'join') => {
-    event.preventDefault();
-    if (pending) return;
-    const entry = { roomId: roomId.trim(), ...(joinCode && { accessCode: joinCode }) };
-    const issue = roomEntryError(where === 'create' ? { ...room } : entry, where);
-    if (issue) {
-      setError({ where, message: issue });
-      return;
-    }
-    setPending(true);
-    setError(undefined);
-    try {
-      const result = where === 'create' ? await client.together.create(room) : await client.together.join(entry);
-      if (!result.ok) setError({ where, message: result.error.message });
-      else {
-        setJoinCode('');
-        setRoom(defaultRoom);
-      }
-    } finally {
-      setPending(false);
+function Lobby({
+  state,
+  onCreatedCode,
+}: {
+  state: TogetherState;
+  onCreatedCode: (code?: string) => void;
+}) {
+  const client = useDesktopClient();
+  const ui = useUI();
+
+  const [room, setRoom] = useState<CreateRoomInput>(defaultRoom);
+  const [preset, setPreset] = useState<PresetKey>('multi_open');
+  const [showAdvanced, setShowAdvanced] = useState(false);
+
+  const [joinInput, setJoinInput] = useState('');
+  const [joinCode, setJoinCode] = useState('');
+  const [showJoinCode, setShowJoinCode] = useState(false);
+  const [hiddenRecentIds, setHiddenRecentIds] = useState<string[]>([]);
+
+  const [error, setError] = useState<{ where: 'create' | 'join'; message: string }>();
+  const [pending, setPending] = useState<'create' | 'join' | null>(null);
+  const joinCodeRef = useRef<HTMLInputElement>(null);
+
+  const parsedInvite = useMemo(() => parseRoomInvitation(joinInput), [joinInput]);
+
+  const applyPreset = (next: PresetKey) => {
+    setPreset(next);
+    if (next === 'multi_open') {
+      setRoom((prev) => ({
+        ...prev,
+        type: 'multi',
+        joinPolicy: 'open',
+        accessCode: undefined,
+        playbackPermission: 'all_members',
+        songRequestPolicy: 'direct',
+      }));
+    } else if (next === 'duo_private') {
+      setRoom((prev) => ({
+        ...prev,
+        type: 'duo',
+        joinPolicy: 'code_required',
+        accessCode: prev.accessCode || generateAccessCode(),
+        playbackPermission: 'all_members',
+        songRequestPolicy: 'direct',
+      }));
+    } else {
+      setRoom((prev) => ({
+        ...prev,
+        type: 'multi',
+        joinPolicy: 'code_required',
+        accessCode: prev.accessCode || generateAccessCode(),
+        playbackPermission: 'owner_admin',
+        songRequestPolicy: 'approval',
+      }));
     }
   };
 
+  const handleJoinInputChange = (value: string) => {
+    setJoinInput(value);
+    setError(undefined);
+    const parsed = parseRoomInvitation(value);
+    if (parsed?.accessCode) {
+      setJoinCode(parsed.accessCode);
+      setShowJoinCode(true);
+    }
+  };
+
+  const handlePasteInvite = async () => {
+    try {
+      const clip = await navigator.clipboard.readText();
+      if (!clip.trim()) {
+        ui.showToast('剪贴板为空，请先复制好友发来的邀请文案或房间号');
+        return;
+      }
+      handleJoinInputChange(clip);
+      const parsed = parseRoomInvitation(clip);
+      if (parsed) {
+        ui.showToast(parsed.accessCode ? '已自动识别房间号与访问码' : '已自动识别房间号');
+      }
+    } catch {
+      ui.showToast('请直接在输入框中按 ⌘V / Ctrl+V 粘贴');
+    }
+  };
+
+  const submitCreate = async (event: FormEvent) => {
+    event.preventDefault();
+    if (pending) return;
+    const payload: CreateRoomInput = {
+      ...room,
+      name: room.name.trim(),
+      ...(room.joinPolicy === 'code_required' ? { accessCode: room.accessCode?.trim() } : { accessCode: undefined }),
+    };
+    const issue = roomEntryError({ ...payload }, 'create');
+    if (issue) {
+      setError({ where: 'create', message: issue });
+      return;
+    }
+    setPending('create');
+    setError(undefined);
+    try {
+      const res = await client.together.create(payload);
+      if (!res.ok) {
+        setError({ where: 'create', message: res.error.message });
+      } else {
+        onCreatedCode(payload.joinPolicy === 'code_required' ? payload.accessCode : undefined);
+        setRoom(defaultRoom);
+        setPreset('multi_open');
+      }
+    } finally {
+      setPending(null);
+    }
+  };
+
+  const executeJoin = async (targetRoomId: string, code?: string) => {
+    if (pending) return;
+    const entry = { roomId: targetRoomId.trim(), ...(code?.trim() ? { accessCode: code.trim() } : {}) };
+    const issue = roomEntryError(entry, 'join');
+    if (issue) {
+      setError({ where: 'join', message: issue });
+      return;
+    }
+    setPending('join');
+    setError(undefined);
+    try {
+      const res = await client.together.join(entry);
+      if (!res.ok) {
+        setError({ where: 'join', message: res.error.message });
+        if (/访问码|口令|密码|code/i.test(res.error.message)) {
+          setJoinInput(entry.roomId);
+          setShowJoinCode(true);
+          setTimeout(() => joinCodeRef.current?.focus(), 40);
+        }
+      } else {
+        onCreatedCode(entry.accessCode);
+        setJoinInput('');
+        setJoinCode('');
+      }
+    } finally {
+      setPending(null);
+    }
+  };
+
+  const submitJoin = async (event: FormEvent) => {
+    event.preventDefault();
+    const parsed = parseRoomInvitation(joinInput);
+    const targetRoomId = parsed?.roomId ?? joinInput.trim();
+    const targetCode = joinCode.trim() || parsed?.accessCode;
+    await executeJoin(targetRoomId, targetCode);
+  };
+
+  const recentRooms = useMemo(
+    () => state.recent.filter((r) => !hiddenRecentIds.includes(r.roomId)),
+    [hiddenRecentIds, state.recent]
+  );
+
   return (
-    <>
+    <div className="tg-lobby">
       {state.error && state.error !== error?.message && (
-        <p className="together-error together-banner-error" role="alert">
-          {state.error}
-        </p>
+        <div className="search-error-banner" role="alert">
+          <span>{state.error}</span>
+        </div>
       )}
 
-      <div className="together-lobby-grid">
-        <form className="together-panel together-card together-form" onSubmit={(event) => void submit(event, 'create')}>
-          <div className="together-card-head">
-            <span className="together-card-icon accent" aria-hidden="true">
-              <RoomCreateIcon size={18} />
-            </span>
-            <div className="together-card-head-text">
-              <h2>创建房间</h2>
-              <p>自定义房间权限与点歌规则，发起同步聆听</p>
+      <div className="tg-lobby-bento">
+        {/* Left: Quick Join by Invite Link or Room ID */}
+        <form className="tg-card tg-join-card" onSubmit={(e) => void submitJoin(e)}>
+          <div className="tg-card-head">
+            <div className="tg-card-title-group">
+              <h2>加入好友的房间</h2>
+              <p>粘贴好友分享的邀请文案或房间号，即刻同步正在听的歌</p>
             </div>
+            <button
+              type="button"
+              className="tg-ghost-pill"
+              disabled={pending !== null}
+              onClick={() => void handlePasteInvite()}
+            >
+              粘贴邀请
+            </button>
           </div>
 
-          <div className="together-form-body">
-            <label className="together-field">
-              <span className="together-field-label">房间名称</span>
-              <input
-                className="input"
-                required
-                maxLength={ROOM_NAME_MAX}
-                placeholder="例如：深夜电台、周末自习室"
-                value={room.name}
-                onChange={(event) => setRoom({ ...room, name: event.target.value })}
-              />
-            </label>
+          <div className="tg-form-stack">
+            <textarea
+              rows={2}
+              className="input tg-invite-textarea"
+              placeholder="粘贴邀请文案（支持手机端 noramusic://invite 链接）或直接输入房间号…"
+              value={joinInput}
+              disabled={pending !== null}
+              onChange={(e) => handleJoinInputChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  void submitJoin(e);
+                }
+              }}
+            />
 
-            <div className="together-form-pair">
-              <label className="together-field">
-                <span className="together-field-label">房间人数</span>
-                <select
-                  className="input together-select"
-                  value={room.type}
-                  onChange={(event) => setRoom({ ...room, type: event.target.value as CreateRoomInput['type'] })}
-                >
-                  <option value="multi">多人房间</option>
-                  <option value="duo">双人房间</option>
-                </select>
-              </label>
-
-              <label className="together-field">
-                <span className="together-field-label">加入方式</span>
-                <select
-                  className="input together-select"
-                  value={room.joinPolicy}
-                  onChange={(event) =>
-                    setRoom({
-                      ...room,
-                      joinPolicy: event.target.value as CreateRoomInput['joinPolicy'],
-                      accessCode: undefined,
-                    })
-                  }
-                >
-                  <option value="open">公开</option>
-                  <option value="code_required">需要访问码</option>
-                </select>
-              </label>
-            </div>
-
-            {room.joinPolicy === 'code_required' && (
-              <div className="together-form-field">
-                <label className="together-field">
-                  <span className="together-field-label">创建访问码</span>
-                  <input
-                    type="password"
-                    autoComplete="off"
-                    className="input"
-                    required
-                    maxLength={ROOM_CODE_MAX}
-                    placeholder="设置房间访问密码"
-                    aria-describedby="create-room-code-help"
-                    value={room.accessCode ?? ''}
-                    onChange={(event) => setRoom({ ...room, accessCode: event.target.value })}
-                  />
-                </label>
-                <small id="create-room-code-help">使用 6–64 字节的访问码</small>
+            {parsedInvite?.fromInviteLink && (
+              <div className="tg-parsed-hint">
+                <span>已识别邀请链接</span>
+                {parsedInvite.accessCode && <span className="tg-parsed-badge">含访问码</span>}
               </div>
             )}
 
-            <div className="together-form-pair">
-              <label className="together-field">
-                <span className="together-field-label">播放控制</span>
-                <select
-                  className="input together-select"
-                  value={room.playbackPermission}
-                  onChange={(event) =>
-                    setRoom({
-                      ...room,
-                      playbackPermission: event.target.value as CreateRoomInput['playbackPermission'],
-                    })
-                  }
+            {showJoinCode ? (
+              <div className="tg-inline-code-row">
+                <input
+                  ref={joinCodeRef}
+                  type="text"
+                  autoComplete="off"
+                  className="input"
+                  maxLength={ROOM_CODE_MAX}
+                  placeholder="输入房间访问码"
+                  value={joinCode}
+                  disabled={pending !== null}
+                  onChange={(e) => setJoinCode(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="tg-text-link"
+                  onClick={() => {
+                    setShowJoinCode(false);
+                    setJoinCode('');
+                  }}
                 >
-                  <option value="owner_admin">房主和管理员</option>
-                  <option value="all_members">全员</option>
-                </select>
-              </label>
-
-              <label className="together-field">
-                <span className="together-field-label">点歌方式</span>
-                <select
-                  className="input together-select"
-                  value={room.songRequestPolicy}
-                  onChange={(event) =>
-                    setRoom({
-                      ...room,
-                      songRequestPolicy: event.target.value as CreateRoomInput['songRequestPolicy'],
-                    })
-                  }
-                >
-                  <option value="approval">需要审批</option>
-                  <option value="direct">直接入队</option>
-                </select>
-              </label>
-            </div>
-          </div>
-
-          {error?.where === 'create' && (
-            <p className="together-error" role="alert">
-              {error.message}
-            </p>
-          )}
-
-          <div className="together-card-footer">
-            <button type="submit" className="btn primary together-submit-btn" disabled={pending}>
-              创建房间
-            </button>
-          </div>
-        </form>
-
-        <form className="together-panel together-card together-form" onSubmit={(event) => void submit(event, 'join')}>
-          <div className="together-card-head">
-            <span className="together-card-icon" aria-hidden="true">
-              <RoomJoinIcon size={18} />
-            </span>
-            <div className="together-card-head-text">
-              <h2>加入房间</h2>
-              <p>输入好友分享的房间号，立即同步当前播放</p>
-            </div>
-          </div>
-
-          <div className="together-form-body">
-            <label className="together-field">
-              <span className="together-field-label">房间号</span>
-              <input
-                ref={joinField}
-                className="input mono"
-                value={roomId}
-                required
-                maxLength={128}
-                autoComplete="off"
-                placeholder="输入房间号"
-                onChange={(event) => setRoomId(event.target.value)}
-              />
-            </label>
-
-            <label className="together-field">
-              <span className="together-field-label">访问码（如有）</span>
-              <input
-                type="password"
-                autoComplete="off"
-                className="input"
-                value={joinCode}
-                maxLength={ROOM_CODE_MAX}
-                placeholder="公开房间可留空"
-                onChange={(event) => setJoinCode(event.target.value)}
-              />
-            </label>
-
-            <div className="together-join-tip">
-              <span>支持与手机端、桌面端好友跨设备实时同步队列与播放进度。</span>
-            </div>
+                  收起
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="tg-text-link align-start"
+                onClick={() => {
+                  setShowJoinCode(true);
+                  setTimeout(() => joinCodeRef.current?.focus(), 30);
+                }}
+              >
+                + 房间有访问码？点此填写
+              </button>
+            )}
           </div>
 
           {error?.where === 'join' && (
@@ -406,76 +449,277 @@ function Lobby({ state }: { state: TogetherState }) {
             </p>
           )}
 
-          <div className="together-card-footer">
-            <button type="submit" className="btn primary together-submit-btn" disabled={pending}>
-              加入房间
+          <div className="tg-card-foot">
+            <span className="tg-foot-note">支持与手机端跨设备实时同步</span>
+            <button
+              type="submit"
+              className="mpl-btn-primary tg-action-btn"
+              disabled={pending !== null || !joinInput.trim()}
+            >
+              {pending === 'join' ? '正在加入…' : '立即加入'}
+            </button>
+          </div>
+        </form>
+
+        {/* Right: Quick Create Room with Scene Presets */}
+        <form className="tg-card tg-create-card" onSubmit={(e) => void submitCreate(e)}>
+          <div className="tg-card-head">
+            <div className="tg-card-title-group">
+              <h2>发起一起听</h2>
+              <p>起个房间名字，邀请好友来听歌聊天</p>
+            </div>
+          </div>
+
+          <div className="tg-form-stack">
+            <input
+              className="input tg-room-name-input"
+              required
+              maxLength={ROOM_NAME_MAX}
+              placeholder="给房间起个名字，如：深夜电台、周末自习室…"
+              value={room.name}
+              disabled={pending !== null}
+              onChange={(e) => {
+                setRoom({ ...room, name: e.target.value });
+                if (error?.where === 'create') setError(undefined);
+              }}
+            />
+
+            <div className="tg-preset-row" role="radiogroup" aria-label="房间模式">
+              {(
+                [
+                  { id: 'multi_open', label: '多人公开', desc: '自由点歌切歌' },
+                  { id: 'duo_private', label: '双人私密', desc: '仅限两人口令进' },
+                  { id: 'multi_private', label: '多人私密', desc: '口令进入 · 房主控播' },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={preset === item.id}
+                  className={`tg-preset-chip ${preset === item.id ? 'active' : ''}`}
+                  disabled={pending !== null}
+                  onClick={() => applyPreset(item.id)}
+                >
+                  <span className="tg-preset-label">{item.label}</span>
+                  <span className="tg-preset-desc">{item.desc}</span>
+                </button>
+              ))}
+            </div>
+
+            {room.joinPolicy === 'code_required' && (
+              <div className="tg-inline-code-row">
+                <input
+                  type="text"
+                  autoComplete="off"
+                  className="input mono"
+                  required
+                  maxLength={ROOM_CODE_MAX}
+                  placeholder="6–64 位访问码"
+                  value={room.accessCode ?? ''}
+                  disabled={pending !== null}
+                  onChange={(e) => setRoom({ ...room, accessCode: e.target.value })}
+                />
+                <button
+                  type="button"
+                  className="tg-ghost-pill"
+                  disabled={pending !== null}
+                  onClick={() => setRoom((prev) => ({ ...prev, accessCode: generateAccessCode() }))}
+                >
+                  随机生成
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              className="tg-advanced-toggle"
+              aria-expanded={showAdvanced}
+              onClick={() => setShowAdvanced((v) => !v)}
+            >
+              <span>更多权限设置</span>
+              <span className={`tb-src-chev ${showAdvanced ? 'open' : ''}`}>
+                <ChevDownIcon size={11} />
+              </span>
+            </button>
+
+            {showAdvanced && (
+              <div className="tg-advanced-grid">
+                <label className="tg-mini-field">
+                  <span>播放控制</span>
+                  <select
+                    className="input"
+                    value={room.playbackPermission}
+                    onChange={(e) =>
+                      setRoom({
+                        ...room,
+                        playbackPermission: e.target.value as CreateRoomInput['playbackPermission'],
+                      })
+                    }
+                  >
+                    <option value="all_members">全员可控制</option>
+                    <option value="owner_admin">仅房主和管理员</option>
+                  </select>
+                </label>
+                <label className="tg-mini-field">
+                  <span>点歌方式</span>
+                  <select
+                    className="input"
+                    value={room.songRequestPolicy}
+                    onChange={(e) =>
+                      setRoom({
+                        ...room,
+                        songRequestPolicy: e.target.value as CreateRoomInput['songRequestPolicy'],
+                      })
+                    }
+                  >
+                    <option value="direct">直接入队</option>
+                    <option value="approval">需房主审批</option>
+                  </select>
+                </label>
+              </div>
+            )}
+          </div>
+
+          {error?.where === 'create' && (
+            <p className="together-error" role="alert">
+              {error.message}
+            </p>
+          )}
+
+          <div className="tg-card-foot">
+            <span className="tg-foot-note">
+              {room.type === 'duo' ? '双人空间' : '多人房间'} ·{' '}
+              {room.joinPolicy === 'open' ? '公开加入' : '需访问码'}
+            </span>
+            <button
+              type="submit"
+              className="btn primary tg-action-btn"
+              disabled={pending !== null || !room.name.trim()}
+            >
+              {pending === 'create' ? '正在创建…' : '创建并进入'}
             </button>
           </div>
         </form>
       </div>
 
-      <section className="together-panel together-recent-panel">
-        <div className="together-section-header">
-          <div className="together-section-title">
-            <ClockIcon size={15} />
-            <h2>最近房间</h2>
-            {state.recent.length > 0 && <span className="mini-tag">{state.recent.length}</span>}
+      {/* Bottom: Recent Rooms (One-Click Rejoin, No Raw 32-char ID Clutter) */}
+      {recentRooms.length > 0 && (
+        <section className="tg-recent-sec" aria-label="最近一起听">
+          <div className="tg-recent-head">
+            <h3>最近去过的房间</h3>
+            <span className="mono">{recentRooms.length}</span>
           </div>
-        </div>
-
-        {state.recent.length ? (
-          <ul className="together-recent-grid">
-            {state.recent.map((entry) => (
-              <li key={entry.roomId} className="together-recent-card">
-                <div className="together-recent-main">
-                  <div className="together-recent-top">
-                    <strong className="ellipsis">{entry.name}</strong>
-                    <span className="mini-tag">{entry.type === 'duo' ? '双人房间' : '多人房间'}</span>
-                  </div>
-                  <div className="together-recent-meta">
-                    <code className="mono">{entry.roomId}</code>
-                    <small>{new Date(entry.joinedAtMs).toLocaleString('zh-CN')}</small>
+          <div className="tg-recent-grid">
+            {recentRooms.map((entry: RecentRoom) => (
+              <div
+                key={entry.roomId}
+                className="tg-recent-card"
+                role="button"
+                tabIndex={0}
+                onClick={() => void executeJoin(entry.roomId)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    void executeJoin(entry.roomId);
+                  }
+                }}
+              >
+                <div className="tg-recent-avatar" aria-hidden="true">
+                  <HeadphonesIcon size={16} />
+                </div>
+                <div className="tg-recent-info">
+                  <div className="tg-recent-name ellipsis">{entry.name}</div>
+                  <div className="tg-recent-meta">
+                    <span>{entry.type === 'duo' ? '双人' : '多人'}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{formatRecentTime(entry.joinedAtMs)}</span>
                   </div>
                 </div>
+                <span className="tg-recent-enter">进入</span>
                 <button
                   type="button"
-                  className="btn"
-                  onClick={() => {
-                    setRoomId(entry.roomId);
-                    setJoinCode('');
-                    joinField.current?.focus();
+                  className="tg-recent-dismiss"
+                  title="隐藏此记录"
+                  aria-label={`移除历史房间：${entry.name}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setHiddenRecentIds((prev) => [...prev, entry.roomId]);
                   }}
                 >
-                  填入房间号
+                  <CloseIcon size={11} />
                 </button>
-              </li>
+              </div>
             ))}
-          </ul>
-        ) : (
-          <div className="together-empty-inline">
-            <p>加入房间后可在这里找回房间号。</p>
           </div>
-        )}
-      </section>
-    </>
+        </section>
+      )}
+    </div>
   );
 }
 
-function LiveRoom({ snapshot, state }: { snapshot: RoomSnapshot; state: TogetherState }) {
+function LiveRoom({
+  snapshot,
+  state,
+  knownAccessCode,
+  serverUrl,
+  onClearCode,
+}: {
+  snapshot: RoomSnapshot;
+  state: TogetherState;
+  knownAccessCode?: string;
+  serverUrl?: string;
+  onClearCode: () => void;
+}) {
   const client = useDesktopClient();
+  const player = usePlayerSnapshot();
   const ui = useUI();
   const nav = useNavigation();
   const { room, members, queue, requests, playback } = snapshot;
+
   const [tab, setTab] = useState<'queue' | 'requests'>('queue');
   const [showPicker, setShowPicker] = useState(false);
+  const [showMembersPop, setShowMembersPop] = useState(false);
+  const [showInvitePop, setShowInvitePop] = useState(false);
+  const [includeCodeInInvite, setIncludeCodeInInvite] = useState(Boolean(knownAccessCode));
   const [roomActionError, setRoomActionError] = useState('');
   const [leaving, setLeaving] = useState(false);
+
+  const membersPopRef = useRef<HTMLDivElement>(null);
+  const invitePopRef = useRef<HTMLDivElement>(null);
+
   const online = state.connection === 'connected';
   const role = members.find(({ userId }) => userId === state.selfId)?.role;
   const manage = roomCanManage(role);
   const canPlay = online && roomCanPlay(room, role);
   const canAdd = online && Boolean(role && role !== 'guest');
   const current = queue.find(({ roomItemId }) => roomItemId === playback.currentItemId);
+  const requestSong = !manage && room.songRequestPolicy === 'approval';
+
+  const localNowTrack =
+    player.track && player.track.key.kind === 'remote' && player.track.key.platform !== 'demo'
+      ? player.track
+      : null;
+
+  useEffect(() => {
+    if (!showMembersPop && !showInvitePop) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (showMembersPop && !membersPopRef.current?.contains(e.target as Node)) setShowMembersPop(false);
+      if (showInvitePop && !invitePopRef.current?.contains(e.target as Node)) setShowInvitePop(false);
+    };
+    const onKeyDown = (e: KeyboardEvent | globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowMembersPop(false);
+        setShowInvitePop(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showMembersPop, showInvitePop]);
 
   const submit = async (action: RoomAction) => {
     setRoomActionError('');
@@ -483,19 +727,40 @@ function LiveRoom({ snapshot, state }: { snapshot: RoomSnapshot; state: Together
     if (!result.ok) setRoomActionError(result.error.message);
     return result.ok;
   };
+
   const playerAction = async (action: Promise<Result<unknown>>) => {
     setRoomActionError('');
     const result = await action;
     if (!result.ok) setRoomActionError(result.error.message);
   };
-  const copyRoomId = async () => {
-    const result = await client.together.copyRoomId();
-    if (result.ok) ui.showToast('已复制房间号');
-    else setRoomActionError(result.error.message);
-  };
+
   const memberName = (id: string) =>
     members.find(({ userId }) => userId === id)?.nickname || (id === state.selfId ? '我' : id);
-  const transferOwner = (userId: string) =>
+
+  const copyRoomId = async () => {
+    const result = await client.together.copyRoomId();
+    if (result.ok) {
+      ui.showToast('已复制房间号');
+      setShowInvitePop(false);
+    } else {
+      setRoomActionError(result.error.message);
+    }
+  };
+
+  const copyInviteMessage = async () => {
+    const code = includeCodeInInvite ? knownAccessCode : undefined;
+    const text = buildInviteText(room.name, room.roomId, serverUrl || undefined, code);
+    try {
+      await navigator.clipboard.writeText(text);
+      ui.showToast('已复制跨端邀请文案，发给好友粘贴即可加入');
+      setShowInvitePop(false);
+    } catch {
+      await copyRoomId();
+    }
+  };
+
+  const transferOwner = (userId: string) => {
+    setShowMembersPop(false);
     ui.openModal({
       kind: 'confirmLibraryAction',
       title: '移交房主',
@@ -506,367 +771,508 @@ function LiveRoom({ snapshot, state }: { snapshot: RoomSnapshot; state: Together
         return '已移交房主';
       },
     });
-  const requestSong = !manage && room.songRequestPolicy === 'approval';
+  };
+
+  const handleBringCurrentTrack = async () => {
+    if (!localNowTrack || !canAdd) return;
+    if (await submit({ kind: 'add', key: localNowTrack.key })) {
+      ui.showToast(`已将《${localNowTrack.title}》加入房间队列`);
+    }
+  };
+
+  const coverUrl = current?.track.artwork.url || '';
 
   return (
-    <>
-      <section className="together-panel together-room-header">
-        <div className="together-room-heading">
-          <div className="together-room-identity">
-            <div className="together-room-title-row">
-              <h2>{room.name}</h2>
-              <span className={`together-connection${online ? ' online' : ''}`} role="status">
-                {online ? '已连接' : '重连中'}
-                {online && state.latencyMs !== null ? ` · ${state.latencyMs} ms` : ''}
-              </span>
-            </div>
-            <div className="together-room-badges">
-              {role && <span className={`mini-tag${role === 'owner' ? ' accent' : ''}`}>{ROLES[role]}</span>}
-              <span className="mini-tag">
-                {room.type === 'duo' ? '双人房间' : '多人房间'} · {members.length} 人
-              </span>
-              <span className="together-policy-summary">
-                {room.joinPolicy === 'open' ? '公开加入' : '访问码加入'} ·{' '}
-                {room.playbackPermission === 'all_members' ? '全员可控制播放' : '房主和管理员控制播放'} ·{' '}
-                {room.songRequestPolicy === 'approval' ? '点歌需要审批' : '点歌直接入队'}
-              </span>
-            </div>
-          </div>
+    <div className="tg-room">
+      {/* Compact Single-Line Room Bar (No Huge Header, No Exposed 32-char Room ID) */}
+      <header className="tg-room-bar">
+        <div className="tg-room-bar-left">
+          <h1 className="tg-room-name ellipsis">{room.name}</h1>
 
-          <div className="together-room-actions">
-            <div className="together-room-id-pill">
-              <span className="together-room-id-text">
-                房间号 <code className="mono">{room.roomId}</code>
-              </span>
-              <button type="button" className="btn together-copy-btn" onClick={() => void copyRoomId()}>
-                <CopyIcon size={12} />
-                <span>复制房间号</span>
-              </button>
-            </div>
+          <span className={`tg-conn-pill ${online ? 'online' : ''}`} role="status">
+            <i className="tg-conn-dot" aria-hidden="true" />
+            <span>
+              {online ? '已连接' : '重连中'}
+              {online && state.latencyMs !== null ? ` · ${state.latencyMs}ms` : ''}
+            </span>
+          </span>
 
+          {/* Stacked Online Member Avatars Popover */}
+          <div ref={membersPopRef} className="tg-pop-wrap">
             <button
               type="button"
-              className="danger-btn together-leave-btn"
-              disabled={leaving}
-              onClick={async () => {
-                setLeaving(true);
-                try {
-                  await playerAction(client.together.leave());
-                } finally {
-                  setLeaving(false);
-                }
-              }}
+              className="tg-member-stack-btn"
+              onClick={() => setShowMembersPop((v) => !v)}
+              aria-expanded={showMembersPop}
+              title="查看在线成员与房间规则"
             >
-              {leaving ? '正在离开…' : '离开房间'}
+              <span className="tg-avatar-stack" aria-hidden="true">
+                {members.slice(0, 4).map((m) => (
+                  <span key={m.userId} className="tg-mini-avatar">
+                    {memberInitial(memberName(m.userId))}
+                  </span>
+                ))}
+              </span>
+              <span className="tg-member-count">{members.length} 人在线</span>
             </button>
-          </div>
-        </div>
 
-        {(roomActionError || state.error) && (
-          <p className="together-error" role="alert">
-            {roomActionError || state.error}
-          </p>
-        )}
-      </section>
-
-      <section className="together-panel together-playback" aria-label="播放同步">
-        <div className="together-playback-stage">
-          <div className="together-now">
-            <div className={`together-now-art${current?.track.artwork.url ? '' : ' placeholder'}`}>
-              {current?.track.artwork.url ? (
-                <img src={current.track.artwork.url} alt="" />
-              ) : (
-                <MusicNoteIcon size={28} />
-              )}
-            </div>
-            <div className="together-now-meta">
-              <div className="together-now-kicker">
-                <span className={`together-live-badge${playback.isPlaying ? ' playing' : ''}`}>
-                  {current ? (playback.isPlaying ? '正在同步播放' : '已暂停') : '等待播放'}
-                </span>
-                {current && <span className="together-requester-chip">点歌：{memberName(current.requestedBy)}</span>}
+            {showMembersPop && (
+              <div className="tg-popover tg-members-popover" role="dialog" aria-label="在线成员">
+                <div className="tg-pop-head">
+                  <strong>在线成员 ({members.length})</strong>
+                  <span className="tg-pop-rule">
+                    {room.type === 'duo' ? '双人' : '多人'} · {room.joinPolicy === 'open' ? '公开' : '口令'}
+                  </span>
+                </div>
+                <ul className="tg-pop-member-list">
+                  {members.map((member) => {
+                    const displayName = memberName(member.userId);
+                    return (
+                      <li key={member.userId} className="tg-pop-member-row">
+                        <span className="tg-mini-avatar lg">{memberInitial(displayName)}</span>
+                        <div className="tg-pop-member-info">
+                          <span className="ellipsis">
+                            {displayName}
+                            {member.userId === state.selfId ? '（你）' : ''}
+                          </span>
+                          <small>{ROLES[member.role]}</small>
+                        </div>
+                        {role === 'owner' && member.userId !== state.selfId && member.role !== 'guest' && (
+                          <button
+                            type="button"
+                            className="tg-ghost-pill"
+                            disabled={!online}
+                            onClick={() => transferOwner(member.userId)}
+                          >
+                            移交房主
+                          </button>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+                <div className="tg-pop-foot-note">
+                  {room.playbackPermission === 'all_members' ? '全员可控制播放' : '房主和管理员控制播放'} ·{' '}
+                  {room.songRequestPolicy === 'approval' ? '点歌需审批' : '点歌直接入队'}
+                </div>
               </div>
-              <h2 className="ellipsis">{current?.track.title ?? '还没有开始播放'}</h2>
-              <p className="ellipsis">{current?.track.artistText ?? '添加一首歌后，从房间队列开始播放。'}</p>
-            </div>
-          </div>
-
-          <div className="together-controls">
-            <button
-              type="button"
-              className="btn primary"
-              disabled={!canPlay || !queue.length}
-              onClick={() => void playerAction(client.player.togglePlay())}
-            >
-              {playback.isPlaying ? <PauseIcon size={13} /> : <PlayIcon size={13} />}
-              <span>{playback.isPlaying ? '暂停' : '播放'}</span>
-            </button>
-            <button
-              type="button"
-              className="btn"
-              disabled={!canPlay || !queue.length}
-              onClick={() => void playerAction(client.player.next())}
-            >
-              <NextSolidIcon size={13} />
-              <span>下一首</span>
-            </button>
-            <button
-              type="button"
-              className="btn"
-              disabled={!online}
-              onClick={() => void playerAction(client.together.align())}
-            >
-              <SyncIcon size={13} />
-              <span>重新对齐进度</span>
-            </button>
-          </div>
-        </div>
-
-        {current && (
-          <RoomProgress
-            state={state}
-            snapshot={snapshot}
-            duration={current.track.durationMs}
-            enabled={canPlay}
-            onSeek={(positionMs) => void submit({ kind: 'seek', roomItemId: current.roomItemId, positionMs })}
-          />
-        )}
-
-        {online && !canPlay && <p className="together-permission-note">当前房间仅房主和管理员可控制播放。</p>}
-
-        {state.playbackError && (
-          <div className="together-source-warning" role="status">
-            <span>{state.playbackError.message}</span>
-            {['openPlugins', 'chooseSource', 'grantPermission'].includes(state.playbackError.action ?? '') && (
-              <button type="button" className="btn" onClick={() => nav.openSettingsTab('sources')}>
-                打开音源设置
-              </button>
             )}
           </div>
-        )}
-      </section>
+        </div>
 
-      <div className="together-layout">
-        <section className="together-panel together-queue">
-          <div className="together-section-header">
-            <div className="seg-control" aria-label="房间队列视图">
-              <button
-                type="button"
-                aria-pressed={!manage || tab === 'queue'}
-                className={`seg-tab ${!manage || tab === 'queue' ? 'active' : ''}`}
-                onClick={() => setTab('queue')}
-              >
-                队列 ({queue.length})
-              </button>
-              {manage && (
-                <button
-                  type="button"
-                  aria-pressed={tab === 'requests'}
-                  className={`seg-tab ${tab === 'requests' ? 'active' : ''}`}
-                  onClick={() => setTab('requests')}
-                >
-                  待审批点歌 ({requests.length})
-                </button>
-              )}
-            </div>
-
+        <div className="tg-room-bar-right">
+          {/* Invite Friend Popover */}
+          <div ref={invitePopRef} className="tg-pop-wrap">
             <button
               type="button"
-              className={`btn ${showPicker ? 'tinted' : ''}`}
-              disabled={!canAdd}
-              aria-expanded={showPicker}
-              onClick={() => setShowPicker(!showPicker)}
+              className="mpl-btn-secondary"
+              onClick={() => setShowInvitePop((v) => !v)}
+              aria-expanded={showInvitePop}
             >
-              <PlusIcon size={13} />
-              <span>{requestSong ? '点歌' : '添加歌曲'}</span>
+              <ShareInviteIcon size={13} />
+              <span>邀请好友</span>
             </button>
+
+            {showInvitePop && (
+              <div className="tg-popover tg-invite-popover" role="dialog" aria-label="邀请好友加入房间">
+                <div className="tg-pop-head">
+                  <strong>邀请好友一起听</strong>
+                </div>
+                <p className="tg-pop-desc">
+                  复制邀请文案发给微信/QQ好友，对方在手机端或桌面端粘贴即可直接加入。
+                </p>
+                {room.joinPolicy === 'code_required' && knownAccessCode && (
+                  <label className="tg-invite-check">
+                    <input
+                      type="checkbox"
+                      checked={includeCodeInInvite}
+                      onChange={(e) => setIncludeCodeInInvite(e.target.checked)}
+                    />
+                    <span>附带访问码（{knownAccessCode}）</span>
+                  </label>
+                )}
+                <div className="tg-invite-actions">
+                  <button
+                    type="button"
+                    className="mpl-btn-primary"
+                    style={{ width: '100%', justifyContent: 'center' }}
+                    onClick={() => void copyInviteMessage()}
+                  >
+                    <CopyIcon size={13} />
+                    <span>复制邀请文案</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mpl-btn-secondary"
+                    style={{ width: '100%', justifyContent: 'center' }}
+                    onClick={() => void copyRoomId()}
+                  >
+                    仅复制房间号
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
-          {showPicker && (
-            <SongPicker
-              enabled={canAdd}
-              requestSong={requestSong}
-              onAdd={(track) => submit({ kind: 'add', key: track.key })}
-            />
-          )}
+          <button
+            type="button"
+            className="tg-icon-pill"
+            disabled={!online}
+            title="重新对齐播放进度"
+            aria-label="重新对齐进度"
+            onClick={() => void playerAction(client.together.align())}
+          >
+            <SyncIcon size={14} />
+          </button>
 
-          {manage && tab === 'requests' ? (
-            requests.length ? (
-              <ol className="together-rows" aria-label="待审批点歌">
-                {requests.map((request) => (
-                  <li key={request.requestId} className="together-track-row">
-                    <div className="together-row-thumb">
-                      {request.track.artwork.url ? (
-                        <img src={request.track.artwork.url} alt="" />
-                      ) : (
-                        <MusicNoteIcon size={14} />
-                      )}
-                    </div>
-                    <div className="together-row-title">
-                      <strong>{request.track.title}</strong>
-                      <small>
-                        {request.track.artistText} · {memberName(request.requestedBy)}
-                      </small>
-                    </div>
-                    <div className="together-controls">
-                      <button
-                        type="button"
-                        className="btn primary together-mini-btn"
-                        disabled={!online}
-                        onClick={() => void submit({ kind: 'review', requestId: request.requestId, approve: true })}
-                      >
-                        通过
-                      </button>
-                      <button
-                        type="button"
-                        className="btn together-mini-btn"
-                        disabled={!online}
-                        onClick={() => void submit({ kind: 'review', requestId: request.requestId, approve: false })}
-                      >
-                        驳回
-                      </button>
-                    </div>
-                  </li>
-                ))}
-              </ol>
-            ) : (
-              <div className="together-empty-inline">
-                <p>没有待审批的点歌。</p>
-              </div>
-            )
-          ) : queue.length ? (
-            <ol className="together-rows" aria-label="房间队列">
-              {queue.map((item, index) => (
-                <li
-                  key={item.roomItemId}
-                  className="together-track-row"
-                  aria-current={item === current ? 'true' : undefined}
-                >
-                  <span className="together-queue-index mono">{index + 1}</span>
-                  <div className="together-row-thumb">
-                    {item.track.artwork.url ? (
-                      <img src={item.track.artwork.url} alt="" />
-                    ) : (
-                      <MusicNoteIcon size={14} />
+          <button
+            type="button"
+            className="tg-leave-pill"
+            disabled={leaving}
+            onClick={async () => {
+              setLeaving(true);
+              try {
+                await playerAction(client.together.leave());
+                onClearCode();
+              } finally {
+                setLeaving(false);
+              }
+            }}
+          >
+            {leaving ? '离开中…' : '离开'}
+          </button>
+        </div>
+      </header>
+
+      {(roomActionError || state.error) && (
+        <div className="search-error-banner" role="alert">
+          <span>{roomActionError || state.error}</span>
+        </div>
+      )}
+
+      {/* Main Split Workspace: Left 62% Ambient Stage & Queue + Right 38% Full-Height Chat */}
+      <div className="tg-workspace">
+        <div className="tg-main-col">
+          {/* Ambient Now-Playing Stage */}
+          <section className="tg-stage-card" aria-label="正在共听">
+            {coverUrl && (
+              <>
+                <div className="recent-focus-ambient" aria-hidden="true">
+                  <img src={coverUrl} alt="" />
+                </div>
+                <div className="recent-focus-scrim" aria-hidden="true" />
+              </>
+            )}
+
+            <div className="tg-stage-inner">
+              <div className="tg-stage-top">
+                <div className={`tg-stage-art ${coverUrl ? '' : 'empty'}`}>
+                  {coverUrl ? <img className="img-fill" src={coverUrl} alt="" /> : <MusicNoteIcon size={28} />}
+                </div>
+
+                <div className="tg-stage-info">
+                  <div className="tg-stage-eyebrow">
+                    <span className={`recent-eq-bars ${playback.isPlaying ? 'is-live' : ''}`} aria-hidden="true">
+                      <i />
+                      <i />
+                      <i />
+                    </span>
+                    <span>{current ? (playback.isPlaying ? '正在同步播放' : '已暂停') : '等待点歌'}</span>
+                    {current && (
+                      <>
+                        <span className="recent-meta-dot" aria-hidden="true">·</span>
+                        <span className="tg-stage-requester">{memberName(current.requestedBy)} 点播</span>
+                      </>
                     )}
                   </div>
-                  <div className="together-row-title">
-                    <strong>{item.track.title}</strong>
-                    <small>
-                      {item.track.artistText} · {memberName(item.requestedBy)}
-                    </small>
+
+                  <h2 className="tg-stage-title ellipsis">
+                    {current?.track.title ?? '房间里还没有歌曲'}
+                  </h2>
+                  <div className="tg-stage-artist ellipsis">
+                    {current?.track.artistText ?? '点一首喜欢的歌，马上和好友一起听'}
                   </div>
-                  <div className="together-controls together-row-actions">
-                    <button
-                      type="button"
-                      className="btn together-icon-btn"
-                      aria-label={`播放：${item.track.title}`}
-                      disabled={!canPlay}
-                      onClick={() => void submit({ kind: 'play', roomItemId: item.roomItemId, positionMs: 0 })}
-                    >
-                      <PlayIcon size={12} />
-                    </button>
-                    {manage && (
+
+                  <div className="tg-stage-controls">
+                    {current ? (
                       <>
                         <button
                           type="button"
-                          className="btn together-icon-btn"
-                          aria-label={`上移：${item.track.title}`}
-                          disabled={!online || index === 0}
-                          onClick={() =>
-                            void submit({
-                              kind: 'move',
-                              roomItemId: item.roomItemId,
-                              afterItemId: queue[index - 2]?.roomItemId ?? null,
-                            })
-                          }
+                          className="recent-focus-btn-primary"
+                          disabled={!canPlay}
+                          onClick={() => void playerAction(client.player.togglePlay())}
                         >
-                          ↑
+                          {playback.isPlaying ? <PauseIcon size={13} /> : <PlayIcon size={13} />}
+                          <span>{playback.isPlaying ? '暂停' : '继续播放'}</span>
                         </button>
                         <button
                           type="button"
-                          className="btn together-icon-btn"
-                          aria-label={`下移：${item.track.title}`}
-                          disabled={!online || index === queue.length - 1}
-                          onClick={() =>
-                            void submit({
-                              kind: 'move',
-                              roomItemId: item.roomItemId,
-                              afterItemId: queue[index + 1].roomItemId,
-                            })
-                          }
+                          className="recent-focus-btn-glass"
+                          disabled={!canPlay}
+                          onClick={() => void playerAction(client.player.next())}
                         >
-                          ↓
+                          <NextSolidIcon size={13} />
+                          <span>下一首</span>
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        {localNowTrack && canAdd && (
+                          <button
+                            type="button"
+                            className="recent-focus-btn-primary"
+                            onClick={() => void handleBringCurrentTrack()}
+                          >
+                            <PlusIcon size={13} />
+                            <span className="ellipsis" style={{ maxWidth: 200 }}>
+                              带入《{localNowTrack.title}》
+                            </span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className={localNowTrack ? 'recent-focus-btn-glass' : 'recent-focus-btn-primary'}
+                          disabled={!canAdd}
+                          onClick={() => setShowPicker(true)}
+                        >
+                          <PlusIcon size={13} />
+                          <span>{requestSong ? '去点歌' : '添加歌曲'}</span>
                         </button>
                       </>
                     )}
-                    {(manage || state.selfId === item.requestedBy) && (
-                      <button
-                        type="button"
-                        className="btn together-mini-btn"
-                        disabled={!online}
-                        aria-label={`移除：${item.track.title}`}
-                        onClick={() => void submit({ kind: 'remove', roomItemId: item.roomItemId })}
-                      >
-                        移除
-                      </button>
-                    )}
                   </div>
-                </li>
-              ))}
-            </ol>
-          ) : (
-            <div className="together-empty-inline">
-              <p>队列为空。可从收藏、歌单或搜索结果添加在线歌曲。</p>
-            </div>
-          )}
-        </section>
-
-        <aside className="together-side" aria-label="房间成员与聊天">
-          <section className="together-panel">
-            <div className="together-section-header">
-              <div className="together-section-title">
-                <UsersIcon size={15} />
-                <h2>在线成员</h2>
-                <span className="mini-tag">{members.length}</span>
+                </div>
               </div>
+
+              {current && (
+                <RoomProgress
+                  state={state}
+                  snapshot={snapshot}
+                  duration={current.track.durationMs}
+                  enabled={canPlay}
+                  onSeek={(positionMs) => void submit({ kind: 'seek', roomItemId: current.roomItemId, positionMs })}
+                />
+              )}
+
+              {online && !canPlay && current && (
+                <div className="tg-stage-note">当前房间由房主和管理员控制播放进度</div>
+              )}
+
+              {state.playbackError && (
+                <div className="search-error-banner" role="status" style={{ marginTop: 6 }}>
+                  <span>{state.playbackError.message}</span>
+                  {['openPlugins', 'chooseSource', 'grantPermission'].includes(state.playbackError.action ?? '') && (
+                    <button
+                      type="button"
+                      className="search-retry-btn"
+                      onClick={() => nav.openSettingsTab('sources')}
+                    >
+                      打开音源设置
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
-            <ul className="together-rows together-members-list" aria-label="在线成员">
-              {members.map((member) => {
-                const displayName = memberName(member.userId);
-                return (
-                  <li key={member.userId}>
-                    <div className="together-member-avatar" aria-hidden="true">
-                      <span>{memberInitial(displayName)}</span>
-                      <span className="together-online-dot" />
-                    </div>
-                    <div className="together-row-title">
-                      <strong>{displayName}</strong>
-                      <small>
-                        {ROLES[member.role]}
-                        {member.userId === state.selfId ? ' · 你' : ''}
-                      </small>
-                    </div>
-                    {role === 'owner' && member.userId !== state.selfId && member.role !== 'guest' && (
-                      <button
-                        type="button"
-                        className="btn together-mini-btn"
-                        disabled={!online}
-                        onClick={() => transferOwner(member.userId)}
-                      >
-                        移交房主
-                      </button>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
           </section>
 
-          <Chat snapshot={snapshot} state={state} name={memberName} canSend={canAdd} />
-        </aside>
+          {/* Frameless Shared Queue & Song Requests */}
+          <section className="tg-queue-sec" aria-label="房间播放队列">
+            <div className="tg-queue-bar">
+              <div className="recent-tl-tabs" role="tablist" aria-label="房间队列视图">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={!manage || tab === 'queue'}
+                  className={`recent-tl-tab ${!manage || tab === 'queue' ? 'active' : ''}`}
+                  onClick={() => setTab('queue')}
+                >
+                  <span>播放队列</span>
+                  <span className="recent-tl-tab-count mono">{queue.length}</span>
+                </button>
+                {manage && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={tab === 'requests'}
+                    className={`recent-tl-tab ${tab === 'requests' ? 'active' : ''}`}
+                    onClick={() => setTab('requests')}
+                  >
+                    <span>待审批点歌</span>
+                    <span className={`recent-tl-tab-count mono ${requests.length > 0 ? 'tg-badge-alert' : ''}`}>
+                      {requests.length}
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                className={showPicker ? 'mpl-btn-primary' : 'mpl-btn-secondary'}
+                disabled={!canAdd}
+                aria-expanded={showPicker}
+                onClick={() => setShowPicker((v) => !v)}
+              >
+                <PlusIcon size={13} />
+                <span>{showPicker ? '收起点歌' : requestSong ? '点歌' : '添加歌曲'}</span>
+              </button>
+            </div>
+
+            {showPicker && (
+              <SongPicker
+                enabled={canAdd}
+                requestSong={requestSong}
+                onAdd={(track) => submit({ kind: 'add', key: track.key })}
+              />
+            )}
+
+            {manage && tab === 'requests' ? (
+              requests.length ? (
+                <div className="tg-track-list" role="list" aria-label="待审批点歌">
+                  {requests.map((req) => (
+                    <div key={req.requestId} className="tg-track-row" role="listitem">
+                      <div className="tg-track-thumb">
+                        {req.track.artwork.url ? (
+                          <img className="img-fill" src={req.track.artwork.url} alt="" />
+                        ) : (
+                          <MusicNoteIcon size={14} />
+                        )}
+                      </div>
+                      <div className="tg-track-meta">
+                        <div className="tg-track-title ellipsis">{req.track.title}</div>
+                        <div className="tg-track-sub ellipsis">
+                          {req.track.artistText} · {memberName(req.requestedBy)} 点播
+                        </div>
+                      </div>
+                      <div className="tg-track-actions visible">
+                        <button
+                          type="button"
+                          className="mpl-btn-primary tg-xs-btn"
+                          disabled={!online}
+                          onClick={() => void submit({ kind: 'review', requestId: req.requestId, approve: true })}
+                        >
+                          通过
+                        </button>
+                        <button
+                          type="button"
+                          className="mpl-btn-secondary tg-xs-btn"
+                          disabled={!online}
+                          onClick={() => void submit({ kind: 'review', requestId: req.requestId, approve: false })}
+                        >
+                          驳回
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="tg-queue-empty">暂无待审批的点歌申请</div>
+              )
+            ) : queue.length ? (
+              <div className="tg-track-list" role="list" aria-label="房间队列">
+                {queue.map((item, index) => {
+                  const isCurrent = item === current;
+                  return (
+                    <div
+                      key={item.roomItemId}
+                      role="listitem"
+                      className={`tg-track-row ${isCurrent ? 'is-active' : ''}`}
+                      aria-current={isCurrent ? 'true' : undefined}
+                      onDoubleClick={() => {
+                        if (canPlay) void submit({ kind: 'play', roomItemId: item.roomItemId, positionMs: 0 });
+                      }}
+                    >
+                      <span className="search-track-idx mono">{index + 1}</span>
+                      <div className="tg-track-thumb">
+                        {item.track.artwork.url ? (
+                          <img className="img-fill" src={item.track.artwork.url} alt="" />
+                        ) : (
+                          <MusicNoteIcon size={14} />
+                        )}
+                      </div>
+                      <div className="tg-track-meta">
+                        <div className="tg-track-title ellipsis">{item.track.title}</div>
+                        <div className="tg-track-sub ellipsis">
+                          {item.track.artistText} · {memberName(item.requestedBy)}
+                        </div>
+                      </div>
+                      <div className="tg-track-actions">
+                        {canPlay && (
+                          <button
+                            type="button"
+                            className="tg-row-btn"
+                            aria-label={`播放：${item.track.title}`}
+                            title="播放此曲"
+                            onClick={() => void submit({ kind: 'play', roomItemId: item.roomItemId, positionMs: 0 })}
+                          >
+                            <PlayIcon size={12} />
+                          </button>
+                        )}
+                        {manage && (
+                          <>
+                            <button
+                              type="button"
+                              className="tg-row-btn"
+                              aria-label={`上移：${item.track.title}`}
+                              title="上移"
+                              disabled={!online || index === 0}
+                              onClick={() =>
+                                void submit({
+                                  kind: 'move',
+                                  roomItemId: item.roomItemId,
+                                  afterItemId: queue[index - 2]?.roomItemId ?? null,
+                                })
+                              }
+                            >
+                              ↑
+                            </button>
+                            <button
+                              type="button"
+                              className="tg-row-btn"
+                              aria-label={`下移：${item.track.title}`}
+                              title="下移"
+                              disabled={!online || index === queue.length - 1}
+                              onClick={() =>
+                                void submit({
+                                  kind: 'move',
+                                  roomItemId: item.roomItemId,
+                                  afterItemId: queue[index + 1].roomItemId,
+                                })
+                              }
+                            >
+                              ↓
+                            </button>
+                          </>
+                        )}
+                        {(manage || state.selfId === item.requestedBy) && (
+                          <button
+                            type="button"
+                            className="tg-row-btn danger"
+                            aria-label={`移除：${item.track.title}`}
+                            title="移除"
+                            disabled={!online}
+                            onClick={() => void submit({ kind: 'remove', roomItemId: item.roomItemId })}
+                          >
+                            <CloseIcon size={11} />
+                          </button>
+                        )}
+                      </div>
+                      <span className="recent-tl-dur mono">{formatDurationMs(item.track.durationMs)}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="tg-queue-empty">
+                队列还是空的，点右上角「{requestSong ? '点歌' : '添加歌曲'}」挑几首喜欢的歌吧
+              </div>
+            )}
+          </section>
+        </div>
+
+        {/* Right: Full-Height Bubble Chat Panel */}
+        <Chat snapshot={snapshot} state={state} name={memberName} canSend={canAdd} />
       </div>
-    </>
+    </div>
   );
 }
 
@@ -913,7 +1319,7 @@ function RoomProgress({
   };
 
   return (
-    <div className="together-progress mono">
+    <div className="tg-progress mono">
       <span>{formatDurationMs(shown)}</span>
       {duration !== null ? (
         <input
@@ -986,8 +1392,8 @@ function SongPicker({
 
   useEffect(() => {
     if (collection !== 'search') return;
-    const dispose = client.subscribe('catalog.searchChanged', (state) => {
-      if (state.requestId === request.current) setSearch(state);
+    const dispose = client.subscribe('catalog.searchChanged', (s) => {
+      if (s.requestId === request.current) setSearch(s);
     });
     return () => {
       dispose();
@@ -1024,32 +1430,30 @@ function SongPicker({
   );
 
   return (
-    <div className="together-picker">
-      <div className="together-picker-toolbar">
-        <label className="together-field together-picker-source">
-          <span className="together-field-label">歌曲来源</span>
-          <select
-            className="input together-select"
-            value={collection}
-            onChange={(event) => {
-              setSearch(undefined);
-              setCollection(event.target.value);
-            }}
-          >
-            {lists.map((playlist) => (
-              <option key={playlist.id} value={playlist.id}>
-                {playlist.name}
-              </option>
-            ))}
-            <option value="search">搜索曲库</option>
-          </select>
-        </label>
+    <div className="tg-picker">
+      <div className="tg-picker-bar">
+        <select
+          className="input tg-picker-select"
+          aria-label="歌曲来源"
+          value={collection}
+          onChange={(e) => {
+            setSearch(undefined);
+            setCollection(e.target.value);
+          }}
+        >
+          {lists.map((playlist) => (
+            <option key={playlist.id} value={playlist.id}>
+              {playlist.name}
+            </option>
+          ))}
+          <option value="search">搜索在线曲库</option>
+        </select>
 
         {collection === 'search' && (
           <form
-            className="together-picker-search"
-            onSubmit={(event) => {
-              event.preventDefault();
+            className="tg-picker-search"
+            onSubmit={(e) => {
+              e.preventDefault();
               void find();
             }}
           >
@@ -1057,69 +1461,67 @@ function SongPicker({
               type="search"
               className="input"
               aria-label="搜索歌曲"
-              placeholder="输入歌名或歌手"
+              placeholder="输入歌名或歌手…"
               maxLength={200}
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(e) => setQuery(e.target.value)}
             />
-            <button type="submit" className="btn primary" disabled={busy || !query.trim()}>
+            <button type="submit" className="mpl-btn-primary" disabled={busy || !query.trim()}>
               搜索
             </button>
           </form>
         )}
       </div>
 
-      {search?.partialError && <p role="status">{search.partialError.message}</p>}
-
       {online.length ? (
-        <ul className="together-rows">
+        <div className="tg-picker-list">
           {online.slice(0, visible).map((track) => (
-            <li key={track.id} className="together-track-row">
-              <div className="together-row-thumb">
-                {track.artwork.url ? <img src={track.artwork.url} alt="" /> : <MusicNoteIcon size={14} />}
+            <div key={track.id} className="tg-track-row compact">
+              <div className="tg-track-thumb sm">
+                {track.artwork.url ? <img className="img-fill" src={track.artwork.url} alt="" /> : <MusicNoteIcon size={13} />}
               </div>
-              <div className="together-row-title">
-                <strong>{track.title}</strong>
-                <small>{track.artistText}</small>
+              <div className="tg-track-meta">
+                <div className="tg-track-title ellipsis">{track.title}</div>
+                <div className="tg-track-sub ellipsis">{track.artistText}</div>
               </div>
               <button
                 type="button"
-                className="btn together-mini-btn"
+                className="tg-ghost-pill"
                 disabled={!enabled || busy}
                 aria-label={`${requestSong ? '点歌' : '添加'}：${track.title}`}
                 onClick={async () => {
                   if (await onAdd(track)) {
-                    setFeedback(requestSong ? '已提交点歌，等待审批。' : `已添加《${track.title}》`);
+                    setFeedback(requestSong ? `已提交《${track.title}》，等待审批` : `已加入《${track.title}》`);
                   }
                 }}
               >
                 加入
               </button>
-            </li>
+            </div>
           ))}
-        </ul>
+        </div>
       ) : (
-        <div className="together-empty-inline">
-          <p>{busy || (request.current && search && !search.finished) ? '正在搜索…' : '暂无可添加的在线曲目。'}</p>
+        <div className="tg-queue-empty compact">
+          {busy || (request.current && search && !search.finished) ? '正在搜索…' : '暂无可添加的在线曲目'}
         </div>
       )}
 
       {online.length > visible ? (
-        <button type="button" className="btn" onClick={() => setVisible((count) => count + PICKER_PAGE_SIZE)}>
+        <button type="button" className="tg-text-link" onClick={() => setVisible((c) => c + PICKER_PAGE_SIZE)}>
           显示更多歌曲
         </button>
       ) : (
         search?.nextCursor && (
-          <button type="button" className="btn" disabled={busy} onClick={() => void find(search.nextCursor)}>
+          <button type="button" className="tg-text-link" disabled={busy} onClick={() => void find(search.nextCursor)}>
             加载更多搜索结果
           </button>
         )
       )}
 
       {feedback && (
-        <p className="together-picker-feedback" role="status">
+        <div className="tg-picker-feedback" role="status">
           {feedback}
-        </p>
+        </div>
       )}
     </div>
   );
@@ -1140,19 +1542,20 @@ function Chat({
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const messages = useRef<HTMLDivElement>(null);
+  const messagesRef = useRef<HTMLDivElement>(null);
   const size = utf8Length(text);
+  const overLimit = size > ROOM_TEXT_MAX;
 
   useEffect(() => {
-    if (messages.current) messages.current.scrollTop = messages.current.scrollHeight;
+    if (messagesRef.current) messagesRef.current.scrollTop = messagesRef.current.scrollHeight;
   }, [snapshot.messages]);
 
   const sendMessage = async () => {
-    if (!canSend || busy || !text.trim() || size > ROOM_TEXT_MAX) return;
+    if (!canSend || busy || !text.trim() || overLimit) return;
     setBusy(true);
     setError('');
     try {
-      const result = await client.together.dispatch({ kind: 'chat', text });
+      const result = await client.together.dispatch({ kind: 'chat', text: text.trim() });
       if (result.ok) setText('');
       else setError(result.error.message);
     } finally {
@@ -1161,81 +1564,88 @@ function Chat({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+    if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       void sendMessage();
     }
   };
 
   return (
-    <section className="together-panel together-chat">
-      <div className="together-section-header">
-        <div className="together-section-title">
-          <ChatBubbleIcon size={15} />
-          <h2>房间聊天</h2>
-        </div>
+    <aside className="tg-chat-panel" aria-label="房间聊天">
+      <div className="tg-chat-head">
+        <h3>房间聊天</h3>
+        <span className="tg-chat-sub">{snapshot.members.length} 人在线</span>
       </div>
 
-      <div ref={messages} className="together-chat-log" role="log" aria-label="聊天记录" aria-relevant="additions">
-        {snapshot.messages.length === 0 && (
-          <div className="together-chat-empty">
-            <p>暂无消息。</p>
+      <div ref={messagesRef} className="tg-chat-stream" role="log" aria-label="聊天记录" aria-relevant="additions">
+        {snapshot.messages.length === 0 ? (
+          <div className="tg-chat-empty">
+            <span>发条消息，聊聊正在听的歌吧</span>
           </div>
-        )}
-        {snapshot.messages.map((message) => {
-          const mine = message.senderId === state.selfId;
-          const timeText = formatMessageTime(message.createdAt);
-          return (
-            <div key={message.messageId} className={`together-message${mine ? ' mine' : ''}`}>
-              <div className="together-message-meta">
-                <strong>{name(message.senderId)}</strong>
-                {timeText && <span className="mono">{timeText}</span>}
+        ) : (
+          snapshot.messages.map((message) => {
+            const mine = message.senderId === state.selfId;
+            const sender = name(message.senderId);
+            const timeText = formatMessageTime(message.createdAt);
+            return (
+              <div key={message.messageId} className={`tg-msg ${mine ? 'mine' : ''}`}>
+                {!mine && (
+                  <span className="tg-mini-avatar" aria-hidden="true">
+                    {memberInitial(sender)}
+                  </span>
+                )}
+                <div className="tg-msg-body">
+                  <div className="tg-msg-meta">
+                    {!mine && <span className="tg-msg-sender">{sender}</span>}
+                    {timeText && <span className="tg-msg-time mono">{timeText}</span>}
+                  </div>
+                  <div className="tg-msg-bubble">{message.text}</div>
+                </div>
               </div>
-              <p>{message.text}</p>
-            </div>
-          );
-        })}
+            );
+          })
+        )}
       </div>
+
+      {error && (
+        <div className="tg-chat-error" role="alert">
+          {error}
+        </div>
+      )}
+      {overLimit && (
+        <div className="tg-chat-error" role="alert">
+          消息内容过长，请精简后再发送
+        </div>
+      )}
 
       <form
-        className="together-form together-chat-composer"
-        onSubmit={(event) => {
-          event.preventDefault();
+        className="tg-chat-input-bar"
+        onSubmit={(e) => {
+          e.preventDefault();
           void sendMessage();
         }}
       >
-        <label className="together-field">
-          <span className="together-field-label">聊天消息</span>
-          <textarea
-            className="input"
-            rows={2}
-            value={text}
-            maxLength={ROOM_TEXT_MAX}
-            placeholder="发条消息聊聊这首歌… (⌘/Ctrl + Enter 发送)"
-            disabled={!canSend || busy}
-            aria-describedby="chat-count"
-            onKeyDown={handleKeyDown}
-            onChange={(event) => setText(event.target.value)}
-          />
-        </label>
-        <div className="together-section-header">
-          <small id="chat-count" className={size > ROOM_TEXT_MAX ? 'together-error' : undefined}>
-            {size} / {ROOM_TEXT_MAX} 字节
-          </small>
-          <button
-            type="submit"
-            className="btn primary"
-            disabled={!canSend || busy || !text.trim() || size > ROOM_TEXT_MAX}
-          >
-            发送消息
-          </button>
-        </div>
-        {error && (
-          <p className="together-error" role="alert">
-            {error}
-          </p>
-        )}
+        <textarea
+          rows={1}
+          className="tg-chat-input"
+          aria-label="聊天消息"
+          value={text}
+          maxLength={ROOM_TEXT_MAX}
+          placeholder={canSend ? '聊聊这首歌… (Enter 发送)' : '当前状态暂不可发言'}
+          disabled={!canSend || busy}
+          onKeyDown={handleKeyDown}
+          onChange={(e) => setText(e.target.value)}
+        />
+        <button
+          type="submit"
+          className="tg-chat-send-btn"
+          aria-label="发送消息"
+          title="发送消息 (Enter)"
+          disabled={!canSend || busy || !text.trim() || overLimit}
+        >
+          <SendIcon size={14} />
+        </button>
       </form>
-    </section>
+    </aside>
   );
 }
