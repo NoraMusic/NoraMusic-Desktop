@@ -113,7 +113,7 @@ export async function inspectArtifact(bytes: Buffer, version: string, keys: Read
     ...(icon ? { icon } : {}),
     ...(customUi ? { customUi } : {}),
     digest,
-    principal: `local:${digest}`,
+    principal: `plugin:${manifest.id}`,
   };
 }
 

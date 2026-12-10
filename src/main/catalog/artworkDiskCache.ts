@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, open, readdir, rename, stat, unlink, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 export const MAX_IMAGE_BYTES = 1024 * 1024;
@@ -53,20 +53,22 @@ export class ArtworkDiskCache {
     });
   }
 
-  async write(key: string, { bytes, origins }: ArtworkData): Promise<void> {
+  async write(key: string, { bytes, origins, expiresAt }: ArtworkData & { expiresAt: number }): Promise<void> {
     await this.run(async () => {
-      if (!bytes.length || bytes.length > MAX_IMAGE_BYTES) return;
+      const now = Date.now();
+      if (!bytes.length || bytes.length > MAX_IMAGE_BYTES || expiresAt <= now) return;
       const header = Buffer.from(`${JSON.stringify(origins)}\n`);
       if (header.length > MAX_HEADER_BYTES) return;
       const temporary = join(this.directory, `${randomUUID()}.tmp`);
       try {
         await writeFile(temporary, Buffer.concat([header, bytes]), { flag: 'wx' });
+        // Readers derive the expiry from mtime. Preserve shorter fallback lifetimes in the existing format.
+        await utimes(temporary, now / 1000, (expiresAt - ARTWORK_TTL) / 1000);
         await rename(temporary, this.path(key));
       } finally { await unlink(temporary).catch(() => {}); }
-      const now = Date.now();
       const size = header.length + bytes.length;
       this.size -= this.entries.get(key)?.size ?? 0;
-      this.entries.set(key, { size, expiresAt: now + ARTWORK_TTL, lastUsed: now });
+      this.entries.set(key, { size, expiresAt, lastUsed: now });
       this.size += size;
       await this.trim();
     });

@@ -9,10 +9,19 @@ interface ArtworkLease {
   cacheKey: string;
   lookup: boolean;
   lookupOrigins: Map<string, string>;
+  json?: ArtworkJsonLookup;
+  fallback?: URL;
   allows: (origin: string) => boolean;
   signal: AbortSignal;
   request?: Promise<ArtworkImage | undefined>;
   retryAt?: number;
+}
+interface ArtworkJsonLookup {
+  path: string[];
+  fields: string[];
+  match?: { field: string; value: string };
+  size?: number;
+  userAgent?: string;
 }
 export interface ArtworkImage extends ArtworkData { mime: string; expiresAt: number }
 
@@ -24,6 +33,8 @@ export interface ArtworkSource {
 
 const ACCEPT = 'image/png,image/jpeg,image/webp';
 const PNG = Buffer.from('89504e470d0a1a0a', 'hex');
+const MAX_JSON_BYTES = 256 * 1024;
+const FALLBACK_TTL = 5 * 60_000;
 
 export class RemoteArtwork {
   private readonly leases = new Map<string, ArtworkLease>();
@@ -40,16 +51,30 @@ export class RemoteArtwork {
     return this.issueWithSource(value, scope, signal, allows, lookup, origins)?.artwork ?? NO_ARTWORK;
   }
 
-  issueWithSource(value: unknown, scope: string, signal: AbortSignal, allows: ArtworkLease['allows'], lookup = false, origins?: unknown):
+  issueWithSource(
+    value: unknown, scope: string, signal: AbortSignal, allows: ArtworkLease['allows'], lookup = false, origins?: unknown,
+    options?: { json: unknown; fallback: unknown },
+  ):
     { artwork: ArtworkRef; source: ArtworkSource } | undefined {
     if (typeof value !== 'string' || signal.aborted) return;
     let url: URL;
     try { url = httpsUrl(value); } catch { return; }
     if (!allows(url.origin)) return;
     const lookupOrigins = readLookupOrigins(lookup ? origins : undefined, allows);
-    const cacheKey = sha256(JSON.stringify(lookupOrigins.size ? [lookup, url.href, [...lookupOrigins].sort()] : [lookup, url.href]));
+    const json = options && readJsonLookup(options.json);
+    if (options && (!lookup || !json)) return;
+    let fallback: URL | undefined;
+    if (typeof options?.fallback === 'string') {
+      try {
+        const candidate = httpsUrl(options.fallback);
+        if (allows(candidate.origin)) fallback = candidate;
+      } catch { /* Leave out an invalid fallback. */ }
+    }
+    const cacheParts: unknown[] = lookupOrigins.size ? [lookup, url.href, [...lookupOrigins].sort()] : [lookup, url.href];
+    if (json) cacheParts.push(json, fallback?.href);
+    const cacheKey = sha256(JSON.stringify(cacheParts));
     const id = sha256(JSON.stringify([scope, cacheKey]));
-    const lease = this.leases.get(id) ?? { url, cacheKey, lookup, lookupOrigins, allows, signal };
+    const lease = this.leases.get(id) ?? { url, cacheKey, lookup, lookupOrigins, json, fallback, allows, signal };
     this.leases.delete(id);
     this.leases.set(id, lease);
     if (this.leases.size > 8192) {
@@ -131,6 +156,37 @@ export class RemoteArtwork {
         if (!lease.allows(origin)) throw new Error('Artwork network origin is not authorized');
         origins.add(origin);
       };
+      const readImage = async (url: URL, signal: AbortSignal, ttl: number) => {
+        const response = await this.network.request({ url: url.href, headers: { accept: ACCEPT }, signal, authorize });
+        if (!response.ok) { await response.body?.cancel(); return; }
+        const bytes = await boundedBody(response, MAX_IMAGE_BYTES);
+        signal.throwIfAborted();
+        const mime = rasterType(bytes);
+        if (mime) return { bytes, mime, origins: [...origins], expiresAt: Date.now() + ttl };
+      };
+
+      if (lease.json) {
+        try {
+          const primarySignal = lease.fallback ? AbortSignal.any([signal, AbortSignal.timeout(2500)]) : signal;
+          const headers = { accept: 'application/json', ...(lease.json.userAgent && { 'user-agent': lease.json.userAgent }) };
+          const response = await this.network.request({ url: lease.url.href, headers, signal: primarySignal, authorize });
+          if (response.ok) {
+            const body: unknown = JSON.parse((await boundedBody(response, MAX_JSON_BYTES)).toString('utf8'));
+            const entry = jsonArtworkEntry(body, lease.json);
+            for (const field of lease.json.fields) {
+              const url = jsonArtworkUrl(jsonField(entry, field), lease.json.size, lease.lookupOrigins);
+              if (!url || !lease.allows(url.origin)) continue;
+              const image = await readImage(url, primarySignal, ARTWORK_TTL);
+              if (image) return image;
+            }
+          } else {
+            await response.body?.cancel();
+          }
+        } catch { /* The directory image is still available when the lookup fails. */ }
+        if (lease.fallback) return await readImage(lease.fallback, signal, FALLBACK_TTL);
+        return;
+      }
+
       let url = lease.url;
       if (lease.lookup) {
         const response = await this.network.request({ url: url.href, headers: { accept: 'text/plain' }, signal, authorize });
@@ -138,14 +194,49 @@ export class RemoteArtwork {
         const cover = (await boundedBody(response, 4096)).toString('utf8').trim();
         url = resolveCoverUrl(cover, lease.lookupOrigins);
       }
-      const response = await this.network.request({ url: url.href, headers: { accept: ACCEPT }, signal, authorize });
-      if (!response.ok) { await response.body?.cancel(); return; }
-      const bytes = await boundedBody(response, MAX_IMAGE_BYTES);
-      signal.throwIfAborted();
-      const mime = rasterType(bytes);
-      if (mime) return { bytes, mime, origins: [...origins], expiresAt: Date.now() + ARTWORK_TTL };
+      return await readImage(url, signal, ARTWORK_TTL);
     } catch { /* The application protocol serves the default cover. */ }
   }
+}
+
+function readJsonLookup(value: unknown): ArtworkJsonLookup | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+  const { path, fields, match, size, userAgent } = value as Record<string, unknown>;
+  const fieldName = /^[a-zA-Z0-9_]{1,40}$/;
+  if (typeof path !== 'string' || path.length > 320) return;
+  const parts = path.split('.');
+  if (parts.length > 8 || !parts.every((part) => part === '*' || fieldName.test(part))) return;
+  if (!Array.isArray(fields) || fields.length < 1 || fields.length > 4
+    || !fields.every((field) => typeof field === 'string' && fieldName.test(field))) return;
+  if (size !== undefined && (typeof size !== 'number' || !Number.isInteger(size) || size < 1 || size > 2048)) return;
+  if (userAgent !== undefined && (typeof userAgent !== 'string' || !/^[\x20-\x7e]{1,256}$/.test(userAgent))) return;
+  const lookup = { path: parts, fields, size, userAgent };
+  if (match === undefined) return lookup;
+  const field = jsonField(match, 'field');
+  const expected = jsonField(match, 'value');
+  if (typeof field !== 'string' || !fieldName.test(field) || typeof expected !== 'string' || expected.length > 160) return;
+  return { ...lookup, match: { field, value: expected } };
+}
+
+function jsonField(value: unknown, key: string): unknown {
+  return value && typeof value === 'object' && Object.hasOwn(value, key)
+    ? (value as Record<string, unknown>)[key] : undefined;
+}
+
+function jsonArtworkEntry(body: unknown, { path, match }: ArtworkJsonLookup): unknown {
+  let candidates = [body];
+  for (const key of path) {
+    candidates = key === '*'
+      ? candidates.flatMap((item) => Array.isArray(item) ? item.slice(0, 32) : []).slice(0, 64)
+      : candidates.map((item) => jsonField(item, key)).filter((item) => item != null);
+  }
+  return match ? candidates.find((item) => jsonField(item, match.field) === match.value) : candidates[0];
+}
+
+function jsonArtworkUrl(value: unknown, size: number | undefined, origins: Map<string, string>): URL | undefined {
+  if (typeof value !== 'string' || value.length > 4096) return;
+  const url = size === undefined ? value.trim() : value.trim().replace(/\{size\}/gi, String(size));
+  try { return resolveCoverUrl(url, origins); } catch { return; }
 }
 
 function readLookupOrigins(value: unknown, allows: ArtworkLease['allows']): Map<string, string> {

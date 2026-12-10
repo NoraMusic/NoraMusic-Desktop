@@ -118,13 +118,22 @@ export class PluginService {
         this.live.set(version.manifest.id, invalid);
         continue;
       }
-      const live = this.makeLive(installation, artifact, kv.get(kvKey(version)) ?? EMPTY_KV());
+      const normalizedInstallation: Installation = version.principal === artifact.principal
+        ? installation
+        : {
+            ...installation,
+            active: { ...version, principal: artifact.principal },
+            grants: installation.grants.map((grant) =>
+              grant.principal === version.principal ? { ...grant, principal: artifact.principal } : grant
+            ),
+          };
+      const live = this.makeLive(normalizedInstallation, artifact, kv.get(kvKey(version)) ?? EMPTY_KV());
       this.live.set(version.manifest.id, live);
       if (enabled && version.manifest.kind === 'catalog') {
         const platforms = artifact.manifest.providers?.flatMap(({ platforms }) => platforms) ?? [];
         this.options.catalog.trackProviderStartup(platforms, this.activateLive(live, true));
       }
-      if (enabled && artifact.manifest.source && new PermissionLedger(installation.grants).requiredGranted(
+      if (enabled && artifact.manifest.source && new PermissionLedger(normalizedInstallation.grants).requiredGranted(
         artifact.manifest.id, artifact.principal, artifact.manifest.permissions ?? [],
       )) live.state = 'ready';
     }
@@ -514,6 +523,15 @@ export class PluginService {
         this.candidates.set(id, { ...candidate, expires: Date.now() + 10 * 60_000 });
         throw requiredPermission(id);
       }
+      const prevDeclarations = current.manifest.permissions ?? [];
+      const previouslyGranted = prevDeclarations
+        .filter((permission) => grants.status(id, current.principal, prevDeclarations, permission.key) === 'granted')
+        .map(({ key }) => key);
+      const additionKeys = new Set(additions.map(({ key }) => key));
+      const carriedKeys = previouslyGranted.filter((key) => !additionKeys.has(key));
+      if (carriedKeys.length) {
+        grants.grant(id, candidate.artifact.principal, declarations, carriedKeys);
+      }
       if (approved && matches) grants.grant(id, candidate.artifact.principal, declarations, additions.map(({ key }) => key));
       grants.syncDeclarations(id, candidate.artifact.principal, declarations);
       if (old.installation.enabled && !grants.requiredGranted(id, candidate.artifact.principal, declarations)) {
@@ -532,7 +550,7 @@ export class PluginService {
     } catch (error) {
       old.lastError = errorResult(error);
       this.changed();
-      if (error instanceof HostError && ['PLUGIN_PERMISSION_REQUIRED', 'PLUGIN_SIGNATURE_INVALID'].includes(error.code)) throw error;
+      if (error instanceof HostError) throw error;
       throw new HostError('PLUGIN_UPDATE_FAILED', '新版本验证失败，已保留当前版本。', true, 'openPlugins', id);
     }
   }

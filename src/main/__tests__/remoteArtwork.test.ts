@@ -75,6 +75,97 @@ it('reuses a resolved cover across app sessions and respects both artwork origin
   }
 });
 
+it('returns a home page before resolving its JSON artwork and reuses the downloaded image after restart', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'nora-home-cover-test-'));
+  try {
+    const endpoint = 'https://lookup.example.com/artist';
+    const fallback = 'https://covers.example.com/artist/thumbnail.jpg';
+    const large = 'https://covers.example.com/artist/400.jpg';
+    const broken = `${endpoint}?missing=1`;
+    const userAgent = 'Example catalog mobile browser';
+    let recovered = false;
+    const network = new NetworkBroker();
+    const request = vi.spyOn(network, 'request').mockImplementation(async ({ url, headers, authorize }) => {
+      authorize(new URL(url).origin);
+      if (url === endpoint || url === broken) {
+        if (headers?.['user-agent'] !== userAgent) return new Response('<html></html>');
+        if (url === broken && !recovered) return new Response('', { status: 503 });
+        return Response.json({ blocks: [
+          { type: 'related', thumbnail: fallback },
+          { type: 'artist', large: 'https://ungranted.example.com/large.jpg', thumbnail: '//covers.example.com/artist/{size}.jpg' },
+        ] });
+      }
+      expect(headers?.['user-agent']).toBeUndefined();
+      expect([large, fallback]).toContain(url);
+      return new Response(jpeg);
+    });
+    const provider = coverProvider((origin) => ['https://lookup.example.com', 'https://covers.example.com'].includes(origin),
+      async () => ({}));
+    const create = () => {
+      const artwork = new RemoteArtwork(network, directory);
+      const { storage } = remoteTestStorage();
+      const library = new LibraryService(storage, '/unused', () => {});
+      const catalog = new CatalogService(library, undefined, artwork);
+      const stop = catalog.register({
+        ...provider, registration: { ...provider.registration, methods: ['home'] },
+        async home({ selection, artworkJsonLookup }) {
+          expect(artworkJsonLookup).toBe(true);
+          return { nodes: [{
+            type: 'image', id: 'avatar', artworkUrl: fallback, artworkLookupUrl: selection === 'missing' ? broken : endpoint,
+            artworkLookupJson: {
+              path: 'blocks.*', match: { field: 'type', value: 'artist' }, fields: ['large', 'thumbnail'], size: 400, userAgent,
+            },
+          }] };
+        },
+      });
+      return {
+        stop,
+        async open(selection?: string) {
+          const page = await catalog.home({ pluginId: 'catalog.example', providerKey: 'example', pageId: 'artists', selection }, null);
+          const node = page.nodes[0];
+          if (node.type !== 'image') throw new Error('Expected artist artwork');
+          const id = node.artwork.url.split('/').at(-1)!;
+          return () => artwork.read(id);
+        },
+      };
+    };
+    const first = create();
+    const photo = await first.open();
+    expect(request).not.toHaveBeenCalled();
+    expect((await photo())?.bytes).toEqual(jpeg);
+    expect(request.mock.calls.map(([options]) => options.url)).toEqual([endpoint, large]);
+    first.stop();
+
+    const reopened = create();
+    const cachedPhoto = await reopened.open();
+    expect((await cachedPhoto())?.bytes).toEqual(jpeg);
+    expect(request).toHaveBeenCalledTimes(2);
+    const unavailable = await reopened.open('missing');
+    expect((await unavailable())?.bytes).toEqual(jpeg);
+    expect(request.mock.calls.slice(2).map(([options]) => options.url)).toEqual([broken, fallback]);
+    reopened.stop();
+
+    const beforeExpiry = create();
+    expect((await (await beforeExpiry.open('missing'))())?.bytes).toEqual(jpeg);
+    expect(request).toHaveBeenCalledTimes(4);
+    beforeExpiry.stop();
+
+    recovered = true;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6 * 60_000);
+    try {
+      const afterExpiry = create();
+      const refreshed = await afterExpiry.open('missing');
+      expect((await refreshed())?.bytes).toEqual(jpeg);
+      expect(request.mock.calls.slice(4).map(([options]) => options.url)).toEqual([broken, large]);
+      afterExpiry.stop();
+    } finally {
+      clock.mockRestore();
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 it('repairs legacy and cloud tracks on their first cover request and restores cached covers offline', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'nora-track-cover-test-'));
   try {

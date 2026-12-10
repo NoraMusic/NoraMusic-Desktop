@@ -2,7 +2,7 @@ import type { ArtworkRef, HomeActionDTO, HomeFilterDTO, HomeNodeDTO, HomePageDTO
 import { enumValue, HostError, integer, record, text } from '../runtime/hostError';
 
 interface HomeMedia {
-  artwork(value: unknown, lookup?: unknown, lookupOrigins?: unknown): ArtworkRef;
+  artwork(value: unknown, lookup?: unknown, lookupOrigins?: unknown, jsonLookup?: unknown): ArtworkRef;
   track(value: unknown): TrackSummary;
   playlist(value: unknown): PlaylistSummary;
   playlistId(value: unknown): string;
@@ -78,7 +78,7 @@ export function projectHome(value: unknown, media: HomeMedia): HomePageDTO {
           break;
         case 'image':
           nodes.push({
-            type: 'image', id, artwork: media.artwork(row.artworkUrl, row.artworkLookupUrl, row.artworkLookupOrigins),
+            type: 'image', id, artwork: media.artwork(row.artworkUrl, row.artworkLookupUrl, row.artworkLookupOrigins, row.artworkLookupJson),
             alt: row.action === undefined ? optional(row.alt, 256) ?? '' : text(row.alt, 256),
             shape: row.shape === 'circle' ? 'circle' : undefined,
             ratio: enumValue(row.ratio ?? 'square', ['square', 'wide', 'portrait'] as const),

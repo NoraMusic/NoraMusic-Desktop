@@ -31,7 +31,7 @@ export interface CatalogProvider {
   allowsArtworkOrigin?(origin: string): boolean;
   search(input: SearchInput): Promise<unknown>;
   searchArtwork?(input: SearchInput): Promise<unknown>;
-  home?(input: PageInput & { pageId: string; selection?: string }): Promise<unknown>;
+  home?(input: PageInput & { pageId: string; selection?: string; artworkJsonLookup?: true }): Promise<unknown>;
   discover(input: DiscoverInput): Promise<unknown>;
   getPlaylist(input: PageInput & { playlistId: string }): Promise<unknown>;
   getLyrics?(input: LyricsInput): Promise<unknown>;
@@ -43,7 +43,7 @@ interface Provider {
   artworkScope: string;
   allowsArtwork(origin: string): boolean;
   cover(value: unknown, lookup?: unknown, lookupOrigins?: unknown): ReturnType<RemoteArtwork['issueWithSource']>;
-  artwork(value: unknown, lookup?: unknown, lookupOrigins?: unknown): TrackSummary['artwork'];
+  artwork(value: unknown, lookup?: unknown, lookupOrigins?: unknown, jsonLookup?: unknown): TrackSummary['artwork'];
   categories?: { items: DiscoverPlaylistCategory[]; expiresAt: number };
   homePages: PageCache<HomePageDTO>;
   playlistPages: PageCache<PlaylistDetail>;
@@ -111,7 +111,14 @@ export class CatalogService {
       api, signal: controller.signal,
       artworkScope: scope, allowsArtwork: allows, cover,
       homePages: new PageCache(16), playlistPages: new PageCache(8),
-      artwork: (value, lookup, origins) => cover(value, lookup, origins)?.artwork ?? NO_ARTWORK,
+      artwork: (value, lookup, origins, json) => {
+        if (json !== undefined) {
+          const resolved = this.remoteArtwork?.issueWithSource(lookup, scope, controller.signal, allows, true, origins, { json, fallback: value });
+          if (resolved) return resolved.artwork;
+          return cover(value)?.artwork ?? NO_ARTWORK;
+        }
+        return cover(value, lookup, origins)?.artwork ?? NO_ARTWORK;
+      },
     };
     this.providers.set(key, entry);
     this.generation++;
@@ -436,7 +443,9 @@ export class CatalogService {
     const nativeHome = api.registration.methods.includes('home') && api.home;
     let raw: unknown;
     if (nativeHome) {
-      raw = await this.limit.run(signal, () => nativeHome.call(api, { ...params, pageId, selection }));
+      raw = await this.limit.run(signal, () => nativeHome.call(api, {
+        ...params, pageId, selection, ...(this.remoteArtwork && { artworkJsonLookup: true as const }),
+      }));
     } else if (pageId === 'home' && !selection && api.registration.methods.includes('discover')
       && (api.registration.discoverSections ?? DISCOVER_SECTIONS).includes('recommend')) {
       const page = record(await this.limit.run(signal, () => api.discover({ ...params, section: 'recommend' })));
