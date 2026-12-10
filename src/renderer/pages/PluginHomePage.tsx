@@ -55,6 +55,7 @@ function ProviderHome({ route, pluginName, providerName, feedLabel, pageHeader }
   const { pluginId, providerKey, pageId, selection } = route;
   const embedded = feedLabel !== undefined;
   const container = useRef<HTMLElement>(null);
+  const loadMoreRef = useRef<HTMLDivElement>(null);
   const [pages, setPages] = useState<LoadedPage[]>([]);
   const [pending, setPending] = useState<{ cursor: string | null } | null>(embedded ? null : { cursor: null });
   const [failure, setFailure] = useState<{ cursor: string | null; message: string }>();
@@ -98,6 +99,21 @@ function ProviderHome({ route, pluginName, providerName, feedLabel, pageHeader }
 
   const next = pages.at(-1)?.page.nextCursor;
   const canLoadMore = next != null && !pages.some(({ cursor }) => cursor === next);
+
+  useEffect(() => {
+    if (!canLoadMore || pending || failure || !loadMoreRef.current) return;
+    if (typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some(({ isIntersecting }) => isIntersecting)) return;
+        observer.disconnect();
+        setPending({ cursor: next });
+      },
+      { rootMargin: '320px 0px' }
+    );
+    observer.observe(loadMoreRef.current);
+    return () => observer.disconnect();
+  }, [canLoadMore, failure, next, pending]);
   const title = pages[0]?.page.title ?? providerName;
   const hasNavTabs = pages.some(({ page }) =>
     page.nodes.some((n) => n.type === 'choices' && n.id === 'home-tabs')
@@ -153,9 +169,13 @@ function ProviderHome({ route, pluginName, providerName, feedLabel, pageHeader }
             }}>重试</button>
           </div>
         ) : pending ? (
-          <div className="plug-empty" role="status">正在加载{pages.length ? '更多内容' : feedLabel ?? '曲库页面'}…</div>
+          pages.length ? (
+            <div className="home-scroll-loading" role="status">正在加载…</div>
+          ) : (
+            <div className="plug-empty" role="status">正在加载{feedLabel ?? '曲库页面'}…</div>
+          )
         ) : canLoadMore ? (
-          <button type="button" className="btn home-button" onClick={() => setPending({ cursor: next })}>加载更多</button>
+          <div ref={loadMoreRef} className="home-scroll-sentinel" data-testid="home-scroll-sentinel" aria-hidden="true" />
         ) : pages.length > 0 && !pages.some(({ page }) => page.nodes.length) && (
           <div className="plug-empty">当前页面暂无内容</div>
         )}

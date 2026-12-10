@@ -59,7 +59,8 @@ describe('NoraMusic Desktop Frontend (F01 / F02 / F03)', () => {
     expect(await screen.findByRole('heading', { level: 1, name: '放映室片库' })).toBeVisible();
     fireEvent.click(await screen.findByRole('button', { name: '原声' }));
     expect(await screen.findByText('第一页的原声')).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
+    const sentinel = screen.getByTestId('home-scroll-sentinel');
+    act(() => observe.get(sentinel)!([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver));
     expect(await screen.findByText('第二页的原声')).toBeVisible();
     expect(screen.getByText('第一页的原声')).toBeVisible();
     expect(mock).toHaveBeenCalledWith(expect.objectContaining({ pageId: 'night-cinema', selection: 'score', cursor: 'page-2' }));

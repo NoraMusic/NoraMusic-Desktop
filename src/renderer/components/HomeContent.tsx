@@ -100,6 +100,24 @@ function HomeChoices({ node, run, sourceLabel }: { node: Extract<HomeNodeDTO, { 
   const overflow = node.options.slice(node.shortcuts);
   const activeOverflow = overflow.find(({ id }) => id === node.selected);
 
+  if (node.id === 'artist-initials') {
+    return (
+      <div className="home-alpha-bar" role="group" aria-label={node.label}>
+        {node.options.map((option) => (
+          <button
+            key={option.id}
+            type="button"
+            className={`home-alpha-btn ${node.selected === option.id ? 'active' : ''}`}
+            aria-pressed={node.selected === option.id}
+            onClick={() => run(option.action)}
+          >
+            {option.label}
+          </button>
+        ))}
+      </div>
+    );
+  }
+
   if (isNavTabs) {
     return (
       <div className="home-nav-bar">
