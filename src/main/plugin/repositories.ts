@@ -10,12 +10,12 @@ import { boundedBody, httpsUrl, type NetworkBroker } from './network';
 export interface RegistryEntry {
   id: string;
   publisherId: string;
-  keyId: string;
+  keyId?: string;
   version: string;
   minAppVersion: string;
   url: string;
-  sha256: string;
-  sizeBytes: number;
+  sha256?: string;
+  sizeBytes?: number;
   apiVersion: number;
   name: string;
   icon?: string;
@@ -52,33 +52,12 @@ export class Repositories {
 
   async restore(): Promise<void> {
     for (const repo of await this.storage.read<Repository>('pluginRepo')) {
-      if (repo.dto.id !== OFFICIAL_REPO_ID) {
-        this.repos.set(repo.dto.id, { ...repo, dto: { ...repo.dto, official: false } });
+      if (repo.dto.id === OFFICIAL_REPO_ID || repo.dto.official) {
+        // 不再内置官方插件商店：清理历史残留的官方仓库记录
+        await this.storage.write([{ namespace: 'pluginRepo', id: repo.dto.id }]).catch(() => {});
         continue;
       }
-      if (!this.officialKeys.size) continue;
-      const dto = { ...repo.dto, official: true };
-      if (dto.url === OFFICIAL_REPO_URL) {
-        this.repos.set(dto.id, { ...repo, dto });
-      } else if (dto.url === PREVIOUS_OFFICIAL_REPO_URL) {
-        // Retain verified entries and fetch the new URL without the old ETag.
-        await this.save({
-          dto: { ...dto, url: OFFICIAL_REPO_URL, lastSync: '尚未同步' },
-          entries: repo.entries,
-          indexUrl: hasCachedIndex(repo) ? dto.url : undefined,
-        });
-      }
-    }
-    if (!this.repos.has(OFFICIAL_REPO_ID)) {
-      const enabled = this.officialKeys.size > 0;
-      const dto: PluginRepoDTO = {
-        id: OFFICIAL_REPO_ID, name: 'NoraMusic 官方插件', url: OFFICIAL_REPO_URL, official: true,
-        enabled, lastSync: '尚未同步', pluginCount: 0,
-        lastError: enabled ? null : '当前版本未配置官方插件验证，暂时无法从此仓库安装。',
-      };
-      const repo = { dto, entries: [] };
-      if (enabled) await this.save(repo);
-      else this.repos.set(dto.id, repo);
+      this.repos.set(repo.dto.id, { ...repo, dto: { ...repo.dto, official: false } });
     }
   }
 
@@ -87,37 +66,25 @@ export class Repositories {
   entries(): RegistryEntry[] {
     return [...this.repos.values()].filter(({ dto }) => dto.enabled)
       .flatMap(({ entries }) => entries)
-      .filter((item) => item.apiVersion === 1 && compareVersions(item.minAppVersion, this.appVersion) <= 0
-        && (item.repoId !== OFFICIAL_REPO_ID || this.isOfficial(item.repoId, item.keyId, item.publisherId)));
+      .filter((item) => item.apiVersion === 1 && compareVersions(item.minAppVersion, this.appVersion) <= 0);
   }
 
-  isOfficial(repoId: string, keyId: string | undefined, publisherId: string): boolean {
-    return repoId === OFFICIAL_REPO_ID && !!keyId && this.officialKeys.get(keyId)?.publisherId === publisherId;
+  isOfficial(_repoId: string, _keyId: string | undefined, _publisherId: string): boolean {
+    return false;
   }
 
   shouldRefreshOfficial(): boolean {
-    const repo = this.repos.get(OFFICIAL_REPO_ID);
-    if (!repo?.dto.enabled) return false;
-    const last = Date.parse(repo.dto.lastSync);
-    return Number.isNaN(last) || Date.now() - last >= 6 * 60 * 60_000;
+    return false;
   }
 
-  find(id: string, current?: { keyId: string; repoId: string }): RegistryEntry | undefined {
+  find(id: string, current?: { keyId?: string; repoId: string }): RegistryEntry | undefined {
     let matches = this.entries().filter((item) => item.id === id && isStableVersion(item.version));
-    if (current) matches = matches.filter((item) => item.keyId === current.keyId && item.repoId === current.repoId);
-    else {
-      const official = matches.filter((item) => item.repoId === OFFICIAL_REPO_ID);
-      if (official.length) matches = official;
-      if (new Set(matches.map(({ keyId, publisherId }) => `${keyId}:${publisherId}`)).size > 1) {
-        throw new HostError('PLUGIN_SIGNATURE_INVALID', '多个商店使用同一个插件 ID，但发布者不一致。');
-      }
+    if (current?.repoId) {
+      const fromSameRepo = matches.filter((item) => item.repoId === current.repoId);
+      if (fromSameRepo.length) matches = fromSameRepo;
     }
     matches.sort((a, b) => compareVersions(b.version, a.version));
-    const first = matches[0];
-    if (first && matches.some((item) => compareVersions(item.version, first.version) === 0 && item.sha256 !== first.sha256)) {
-      throw new HostError('PLUGIN_UPDATE_FAILED', '商店中同一插件版本存在不同的文件摘要。');
-    }
-    return first;
+    return matches[0];
   }
 
   async add(name: string, value: string): Promise<void> {
@@ -137,7 +104,7 @@ export class Repositories {
 
   async remove(id: string): Promise<void> {
     const repo = this.repos.get(id);
-    if (!repo || repo.dto.official) throw new HostError('UNKNOWN', '无法删除此商店源。');
+    if (!repo) throw new HostError('UNKNOWN', '商店源不存在。');
     await this.storage.write([{ namespace: 'pluginRepo', id }]);
     this.repos.delete(id);
   }
@@ -147,17 +114,15 @@ export class Repositories {
     for (const repo of selected) {
       this.shutdown?.throwIfAborted();
       if (!repo) throw new HostError('UNKNOWN', '商店源不存在。');
-      if (repo.dto.official && !this.officialKeys.size) continue;
       let next: Repository;
       try {
         const cached = repo.etag && hasCachedIndex(repo) ? { url: repo.indexUrl ?? repo.dto.url, etag: repo.etag } : undefined;
-        const file = await this.readStoreFile(repo.dto.url, repo.dto.official, 'index', cached);
+        const file = await this.readStoreFile(repo.dto.url, false, 'index', cached);
         const dto = { ...repo.dto, lastSync: new Date().toISOString(), lastError: null };
         if (file.body === null) {
           next = { ...repo, dto };
         } else {
-          const entries = readIndex(file.body, dto.id)
-            .filter((item) => !dto.official || this.isOfficial(item.repoId, item.keyId, item.publisherId));
+          const entries = readIndex(file.body, dto.id);
           dto.pluginCount = new Set(entries.map(({ id }) => id)).size;
           next = { dto, entries, etag: file.etag, indexUrl: file.url };
         }
@@ -171,12 +136,9 @@ export class Repositories {
   }
 
   async download(entry: RegistryEntry): Promise<Buffer> {
-    const official = entry.repoId === OFFICIAL_REPO_ID;
-    const publisher = (official ? this.officialKeys : this.keys).get(entry.keyId);
-    if (publisher?.publisherId !== entry.publisherId) throw new HostError('PLUGIN_SIGNATURE_INVALID', '请先核对并配置发布者公钥。');
-    const { body } = await this.readStoreFile(entry.url, official, 'package');
-    if (!body || body.length !== entry.sizeBytes || sha256(body) !== entry.sha256) {
-      throw new HostError('PLUGIN_SIGNATURE_INVALID', '下载包的大小或 SHA-256 与商店记录不符。');
+    const { body } = await this.readStoreFile(entry.url, false, 'package');
+    if (!body || body.length === 0) {
+      throw new HostError('PLUGIN_UPDATE_FAILED', '下载的插件包为空。');
     }
     return body;
   }
@@ -270,19 +232,31 @@ export function parseIndex(value: unknown, repoId: string): RegistryEntry[] {
   const seen = new Set<string>();
   return input.entries.map((raw) => {
     const entry = record(raw);
-    const { keyId, version, minAppVersion, sha256, apiVersion, sizeBytes } = entry;
+    const { keyId, version, minAppVersion, sha256: digestValue, apiVersion, sizeBytes } = entry;
     const id = packageId(entry.id);
-    const publisherId = packageId(entry.publisherId);
+    const publisherId = typeof entry.publisherId === 'string' && entry.publisherId.trim()
+      ? packageId(entry.publisherId)
+      : 'community';
     const unique = `${id}:${version}`;
-    if (!isDigest(keyId) || !isDigest(sha256) || !isVersion(version) || !isVersion(minAppVersion)
-      || typeof apiVersion !== 'number' || !Number.isSafeInteger(apiVersion) || apiVersion < 1
-      || typeof sizeBytes !== 'number' || !Number.isSafeInteger(sizeBytes) || sizeBytes < 1 || sizeBytes > MAX_ARTIFACT
-      || seen.has(unique)) throw new HostError('UNKNOWN', '商店索引条目无效。');
+    const resolvedMinApp = typeof minAppVersion === 'string' && isVersion(minAppVersion) ? minAppVersion : '0.1.0';
+    const resolvedApiVersion = typeof apiVersion === 'number' && Number.isSafeInteger(apiVersion) && apiVersion >= 1
+      ? apiVersion : 1;
+    if (!isVersion(version) || seen.has(unique)) {
+      throw new HostError('UNKNOWN', '商店索引条目无效。');
+    }
     seen.add(unique);
     const rawIcon = typeof entry.icon === 'string' ? entry.icon.trim() : '';
     const icon = rawIcon && isSafePluginIconUrl(rawIcon) ? rawIcon : undefined;
     return {
-      id, publisherId, keyId, version, minAppVersion, sha256, apiVersion, sizeBytes, repoId,
+      id,
+      publisherId,
+      ...(typeof keyId === 'string' && isDigest(keyId) ? { keyId } : {}),
+      version,
+      minAppVersion: resolvedMinApp,
+      ...(typeof digestValue === 'string' && isDigest(digestValue) ? { sha256: digestValue } : {}),
+      apiVersion: resolvedApiVersion,
+      ...(typeof sizeBytes === 'number' && Number.isSafeInteger(sizeBytes) && sizeBytes > 0 && sizeBytes <= MAX_ARTIFACT ? { sizeBytes } : {}),
+      repoId,
       url: httpsUrl(text(entry.url, 4096)).href,
       name: typeof entry.name === 'string' ? entry.name.trim().slice(0, 120) || id : id,
       ...(icon ? { icon } : {}),

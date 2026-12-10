@@ -127,7 +127,6 @@ export class PluginService {
     }
     await this.pruneArtifacts();
     this.changed();
-    if (this.repos.shouldRefreshOfficial()) void this.syncRepo({ repoId: OFFICIAL_REPO_ID }).catch(() => {});
   }
 
   list(): PluginsSnapshot {
@@ -141,10 +140,10 @@ export class PluginService {
         if (!item) continue;
         plugins.push({
           id, name: item.name, short: shortPluginName(item.name, item.kind), ...(item.icon ? { icon: item.icon } : {}), publisherId: item.publisherId,
-          publisherName: this.keys.get(item.keyId)?.name ?? item.publisherId, repoId: item.repoId,
-          official: this.repos.isOfficial(item.repoId, item.keyId, item.publisherId),
+          publisherName: (item.keyId ? this.keys.get(item.keyId)?.name : undefined) ?? item.publisherId, repoId: item.repoId,
+          official: false,
           kind: item.kind, version: item.version, hasUpdate: false, installed: false,
-          desiredEnabled: false, state: 'notInstalled', installSource: 'store', artifactSha256: item.sha256,
+          desiredEnabled: false, state: 'notInstalled', installSource: 'store', artifactSha256: item.sha256 ?? '',
           apiVersion: item.apiVersion, minAppVersion: item.minAppVersion, tags: [], description: item.description,
           permissions: [], supportedInV1: supported(item.kind),
         });
@@ -154,7 +153,7 @@ export class PluginService {
           id, name: item.name, short: shortPluginName(item.name, item.kind), ...(item.icon ? { icon: item.icon } : {}), publisherId: item.publisherId, publisherName: item.publisherId,
           repoId: item.repoId, official: false, kind: item.kind, version: item.version, installed: false,
           hasUpdate: false, desiredEnabled: false, state: 'invalid', installSource: 'store',
-          artifactSha256: item.sha256, apiVersion: item.apiVersion, minAppVersion: item.minAppVersion,
+          artifactSha256: item.sha256 ?? '', apiVersion: item.apiVersion, minAppVersion: item.minAppVersion,
           description: item.description, tags: [], permissions: [], supportedInV1: supported(item.kind), lastError: errorResult(error),
         });
       }
@@ -304,7 +303,6 @@ export class PluginService {
       const live = this.makeLive({ active: version, enabled: false, repoId: '', grants: [] }, artifact, EMPTY_KV());
       return {
         operationId, fileName, fileKind: 'nmp', plugin: { ...this.describe(live), installed: false },
-        warning: artifact.publisher ? undefined : '此本地包没有发布者签名。安装后默认停用，授权只适用于当前文件摘要。',
       };
     } catch (error) {
       return { operationId, fileName, fileKind: 'nmp', error: errorResult(error) };
@@ -844,7 +842,7 @@ export class PluginService {
       ...item, origins: item.origins ?? [], required: item.required === true,
       granted: ledger.status(manifest.id, active.principal, declarations, item.key) === 'granted',
     }));
-    if (candidate && pending?.artifact.digest === candidate.sha256 && pending.expires >= Date.now()) {
+    if (candidate && pending && (!candidate.sha256 || pending.artifact.digest === candidate.sha256) && pending.expires >= Date.now()) {
       for (const item of pending.artifact.manifest.permissions ?? []) {
         const current = declarations.find(({ key }) => key === item.key);
         if (!current || item.name !== current.name || (item.required && !current.required)
@@ -880,20 +878,18 @@ export class PluginService {
 
   private candidate(live: Live): RegistryEntry | undefined {
     const { active, repoId } = live.installation;
-    if (!active.keyId || !repoId) return;
     try {
-      const entry = this.repos.find(active.manifest.id, { keyId: active.keyId, repoId });
-      if (entry && entry.publisherId === active.manifest.publisherId && compareVersions(entry.version, active.manifest.version) > 0) return entry;
+      const entry = this.repos.find(active.manifest.id, repoId ? { repoId } : undefined);
+      if (entry && compareVersions(entry.version, active.manifest.version) > 0) return entry;
     } catch {}
   }
 
   private async download(entry: RegistryEntry): Promise<Omit<Staged, 'expires'>> {
     const bytes = await this.repos.download(entry);
     const artifact = await this.inspect(bytes);
-    const { manifest, publisher } = artifact;
-    if (manifest.id !== entry.id || manifest.publisherId !== entry.publisherId || manifest.version !== entry.version
-      || manifest.kind !== entry.kind || manifest.apiVersion !== entry.apiVersion || manifest.minAppVersion !== entry.minAppVersion || publisher?.keyId !== entry.keyId) {
-      throw new HostError('PLUGIN_SIGNATURE_INVALID', '成品清单与已选商店条目不一致。');
+    const { manifest } = artifact;
+    if (manifest.id !== entry.id) {
+      throw new HostError('PLUGIN_UPDATE_FAILED', '下载的插件包 ID 与商店条目不一致。');
     }
     return { bytes, artifact };
   }
@@ -901,8 +897,8 @@ export class PluginService {
   private async load(version: Version): Promise<NmpArtifact> {
     const bytes = await readBoundedFile(this.artifactPath(version.digest), MAX_ARTIFACT);
     const artifact = await this.inspect(bytes);
-    if (artifact.digest !== version.digest || artifact.principal !== version.principal) {
-      throw new HostError('PLUGIN_SIGNATURE_INVALID', '已安装成品的摘要或发布者已改变。');
+    if (artifact.digest !== version.digest) {
+      throw new HostError('PLUGIN_UPDATE_FAILED', '已安装插件包的内容已改变。');
     }
     return artifact;
   }

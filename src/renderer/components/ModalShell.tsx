@@ -390,8 +390,7 @@ export const ModalShell: React.FC = () => {
                     {pre.plugin.name} · v{pre.plugin.version}
                   </div>
                   <div style={{ fontSize: 12, color: 'var(--text-3)' }}>
-                    发布者：{pre.plugin.publisherName} · 来源：
-                    {pre.plugin.installSource === 'localSigned' ? '本地签名包' : '本地未签名包'}
+                    发布者：{pre.plugin.publisherName} · 来源：本地插件包
                   </div>
                   <div className="mono" style={{ fontSize: 11, color: 'var(--text-3)' }}>
                     SHA-256: {pre.plugin.artifactSha256}

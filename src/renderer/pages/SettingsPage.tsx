@@ -1503,63 +1503,76 @@ export const SettingsPage: React.FC = () => {
                   全部同步
                 </button>
               </div>
-              <div className="set-card">
-                {pluginsSnap.repos.map((r) => (
-                  <div key={r.id} className="set-row">
-                    <div className="repo-row-l">
-                      <span className={`repo-ic ${r.official ? 'official' : ''}`}>
-                        <svg
-                          width="15"
-                          height="15"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="1.8"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        >
-                          <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
-                          <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
-                        </svg>
-                      </span>
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-                          <span className="set-row-title">{r.name}</span>
-                          <span className={r.official ? 'src-active-tag' : 'mini-tag'}>
-                            {r.official ? '官方内置' : '第三方源'}
-                          </span>
-                          <span style={{ fontSize: 11.5, color: 'var(--text-3)' }}>
-                            {r.pluginCount} 个插件 · 上次同步：{r.lastSync}
-                          </span>
-                        </div>
-                        <div className="set-row-sub mono ellipsis" style={{ marginTop: 3 }}>
-                          {r.url}
-                        </div>
-                        {r.lastError && (
-                          <div style={{ fontSize: 11.5, color: 'var(--accent-text)', marginTop: 4 }}>
-                            {r.lastError}
+              {pluginsSnap.repos.length === 0 ? (
+                <div className="plug-empty">
+                  <div>尚未添加插件商店源</div>
+                  <div style={{ fontSize: 12.5, color: 'var(--text-3)' }}>
+                    输入自定义插件仓库地址（支持 GitHub 仓库或 registry.json 链接）即可同步并安装插件
+                  </div>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={() => ui.openModal({ kind: 'addRepo' })}
+                  >
+                    <PlusIcon size={13} />
+                    <span>添加商店源</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="set-card">
+                  {pluginsSnap.repos.map((r) => (
+                    <div key={r.id} className="set-row">
+                      <div className="repo-row-l">
+                        <span className="repo-ic">
+                          <svg
+                            width="15"
+                            height="15"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.8"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          >
+                            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+                            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+                          </svg>
+                        </span>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                            <span className="set-row-title">{r.name}</span>
+                            <span className="mini-tag">自定义源</span>
+                            <span style={{ fontSize: 11.5, color: 'var(--text-3)' }}>
+                              {r.pluginCount} 个插件 · 上次同步：{r.lastSync}
+                            </span>
                           </div>
-                        )}
+                          <div className="set-row-sub mono ellipsis" style={{ marginTop: 3 }}>
+                            {r.url}
+                          </div>
+                          {r.lastError && (
+                            <div style={{ fontSize: 11.5, color: 'var(--accent-text)', marginTop: 4 }}>
+                              {r.lastError}
+                            </div>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                      <button
-                        type="button"
-                        className="btn"
-                        disabled={!r.enabled}
-                        onClick={async () => {
-                          const result = await client.plugins.syncRepo({ repoId: r.id });
-                          if (!result.ok) {
-                            ui.showToast(result.error.message);
-                            return;
-                          }
-                          const repo = result.data.repos.find(({ id }) => id === r.id);
-                          ui.showToast(repo?.lastError ?? `已同步「${r.name}」`);
-                        }}
-                      >
-                        同步
-                      </button>
-                      {!r.official && (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={!r.enabled}
+                          onClick={async () => {
+                            const result = await client.plugins.syncRepo({ repoId: r.id });
+                            if (!result.ok) {
+                              ui.showToast(result.error.message);
+                              return;
+                            }
+                            const repo = result.data.repos.find(({ id }) => id === r.id);
+                            ui.showToast(repo?.lastError ?? `已同步「${r.name}」`);
+                          }}
+                        >
+                          同步
+                        </button>
                         <button
                           type="button"
                           className="src-ic-btn danger"
@@ -1572,11 +1585,11 @@ export const SettingsPage: React.FC = () => {
                         >
                           <TrashIcon size={13} />
                         </button>
-                      )}
+                      </div>
                     </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </section>
 
             <div className="drop-hint-bar">
@@ -1689,8 +1702,25 @@ export const SettingsPage: React.FC = () => {
                 <div>
                   {nav.pluginSubTab === 'updates'
                     ? '所有已安装插件均为最新版本'
-                    : '未找到匹配的插件'}
+                    : nav.pluginSubTab === 'store' && pluginsSnap.repos.length === 0
+                      ? '尚未配置自定义插件商店源'
+                      : '未找到匹配的插件'}
                 </div>
+                {nav.pluginSubTab === 'store' && pluginsSnap.repos.length === 0 && (
+                  <>
+                    <div style={{ fontSize: 12.5, color: 'var(--text-3)' }}>
+                      请先添加自定义商店地址，或直接拖入本地 .nmp 插件包安装
+                    </div>
+                    <button
+                      type="button"
+                      className="btn primary"
+                      onClick={() => ui.openModal({ kind: 'addRepo' })}
+                    >
+                      <PlusIcon size={13} />
+                      <span>添加商店源</span>
+                    </button>
+                  </>
+                )}
                 {(pluginQuery || pluginCategory !== 'all') && (
                   <button
                     type="button"
