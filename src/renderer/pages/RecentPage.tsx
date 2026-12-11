@@ -8,38 +8,50 @@ import {
   formatDurationMs,
   HeartIcon,
   ModeIcon,
-  PauseIcon,
   PlayIcon,
+  PlusIcon,
 } from '../components/Icons';
 
-type FilterTab = 'all' | 'today' | 'liked';
+type FilterTab = 'all' | 'today' | 'week' | 'liked';
+type TimeGroupKey = 'today' | 'yesterday' | 'week' | 'earlier';
+
+const GROUP_ORDER: TimeGroupKey[] = ['today', 'yesterday', 'week', 'earlier'];
+const GROUP_LABELS: Record<TimeGroupKey, string> = {
+  today: '今天',
+  yesterday: '昨天',
+  week: '最近 7 天',
+  earlier: '更早',
+};
 
 function startOfTodayMs(now: Date): number {
   return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
 }
 
-function isPlayedToday(playedAtMs: number, now: Date): boolean {
-  if (!Number.isFinite(playedAtMs) || playedAtMs <= 0) return true;
-  return playedAtMs >= startOfTodayMs(now);
+function getTimeGroup(playedAtMs: number, now: Date): TimeGroupKey {
+  if (!Number.isFinite(playedAtMs) || playedAtMs <= 0) return 'today';
+  const todayStart = startOfTodayMs(now);
+  const yesterdayStart = todayStart - 86_400_000;
+  const weekStart = todayStart - 6 * 86_400_000;
+  if (playedAtMs >= todayStart) return 'today';
+  if (playedAtMs >= yesterdayStart) return 'yesterday';
+  if (playedAtMs >= weekStart) return 'week';
+  return 'earlier';
 }
 
-function formatRelativePlayedAt(entry: PlayHistoryEntry, now: Date): string {
+function formatGroupedTime(entry: PlayHistoryEntry, group: TimeGroupKey, now: Date): string {
   const ms = entry.playedAtMs;
   if (!Number.isFinite(ms) || ms <= 1_000) return entry.playedAtLabel;
   const diffMs = now.getTime() - ms;
-  if (diffMs >= 0 && diffMs < 60_000) return '刚刚';
-  if (diffMs >= 0 && diffMs < 3_600_000) return `${Math.floor(diffMs / 60_000)} 分钟前`;
-
+  if (group === 'today') {
+    if (diffMs >= 0 && diffMs < 60_000) return '刚刚';
+    if (diffMs >= 0 && diffMs < 3_600_000) return `${Math.floor(diffMs / 60_000)} 分钟前`;
+  }
   const date = new Date(ms);
   const hh = String(date.getHours()).padStart(2, '0');
   const mm = String(date.getMinutes()).padStart(2, '0');
-  const todayStart = startOfTodayMs(now);
-  const yesterdayStart = todayStart - 86_400_000;
-
-  if (ms >= todayStart) return `今天 ${hh}:${mm}`;
-  if (ms >= yesterdayStart) return `昨天 ${hh}:${mm}`;
+  if (group === 'today' || group === 'yesterday') return `${hh}:${mm}`;
   if (date.getFullYear() === now.getFullYear()) {
-    return `${date.getMonth() + 1}月${date.getDate()}日 ${hh}:${mm}`;
+    return `${date.getMonth() + 1}月${date.getDate()}日`;
   }
   return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`;
 }
@@ -53,8 +65,11 @@ function formatTotalDuration(totalMs: number): string {
   return m > 0 ? `${h} 小时 ${m} 分钟` : `${h} 小时`;
 }
 
-function getSourceText(entry: PlayHistoryEntry): string {
-  return entry.track.providerName?.trim() || (entry.track.key.kind === 'local' ? '本地资料库' : '曲库');
+function getAlbumOrOriginText(entry: PlayHistoryEntry): string {
+  const album = entry.track.album?.trim();
+  if (album) return album;
+  if (entry.track.key.kind === 'local') return '本地音乐';
+  return '—';
 }
 
 export const RecentPage: React.FC = () => {
@@ -66,7 +81,6 @@ export const RecentPage: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<FilterTab>('all');
   const [query, setQuery] = useState('');
-  const [focusedPlayId, setFocusedPlayId] = useState<string | null>(null);
   const [batchMode, setBatchMode] = useState(false);
   const [selectedPlayIds, setSelectedPlayIds] = useState<string[]>([]);
   const [removedPlayIds, setRemovedPlayIds] = useState<string[]>([]);
@@ -80,64 +94,36 @@ export const RecentPage: React.FC = () => {
       library.recentHistory
         .filter((entry) => !removedSet.has(entry.playId))
         .map((entry) => {
+          const group = getTimeGroup(entry.playedAtMs, now);
           const isCurrent = player.track?.id === entry.track.id;
           const isActivePlaying = isCurrent && player.status === 'playing';
-          const relativeLabel = isActivePlaying ? '正在播放' : formatRelativePlayedAt(entry, now);
-          const isToday = isPlayedToday(entry.playedAtMs, now);
+          const timeLabel = isActivePlaying ? '正在播放' : formatGroupedTime(entry, group, now);
           const isFav = favSet.has(entry.track.id);
           return {
             entry,
-            isToday,
+            group,
+            isToday: group === 'today',
+            isWithinWeek: group === 'today' || group === 'yesterday' || group === 'week',
             isCurrent,
             isActivePlaying,
             isFav,
-            relativeLabel,
-            sourceText: getSourceText(entry),
+            timeLabel,
+            albumText: getAlbumOrOriginText(entry),
             coverUrl: entry.track.artwork.url || '/assets/desktop/cover-1.jpg',
           };
         }),
     [favSet, library.recentHistory, player.status, player.track?.id, removedSet]
   );
 
-  // Pick the active focused entry (user-clicked quick-resume item, or currently playing track, or latest)
-  const focusedItem = useMemo(() => {
-    if (enrichedEntries.length === 0) return null;
-    if (focusedPlayId) {
-      const explicit = enrichedEntries.find((item) => item.entry.playId === focusedPlayId);
-      if (explicit) return explicit;
-    }
-    return enrichedEntries.find((item) => item.isCurrent) ?? enrichedEntries[0];
-  }, [enrichedEntries, focusedPlayId]);
-
-  const quickResumeItems = useMemo(() => {
-    if (!focusedItem) return [];
-    return enrichedEntries
-      .filter((item) => item.entry.playId !== focusedItem.entry.playId)
-      .slice(0, 3);
-  }, [enrichedEntries, focusedItem]);
-
-  const todayStats = useMemo(() => {
+  const headerStats = useMemo(() => {
     const todayItems = enrichedEntries.filter((item) => item.isToday);
-    const source = todayItems.length > 0 ? todayItems : enrichedEntries;
-    const totalMs = source.reduce((sum, item) => sum + (item.entry.track.durationMs ?? 0), 0);
+    const todayMs = todayItems.reduce((sum, item) => sum + (item.entry.track.durationMs ?? 0), 0);
+    const totalMs = enrichedEntries.reduce((sum, item) => sum + (item.entry.track.durationMs ?? 0), 0);
     return {
-      prefix: todayItems.length > 0 ? '今日' : '累计',
-      count: source.length,
-      durationText: formatTotalDuration(totalMs),
-    };
-  }, [enrichedEntries]);
-
-  const tabCounts = useMemo(() => {
-    let today = 0;
-    let liked = 0;
-    for (const item of enrichedEntries) {
-      if (item.isToday) today += 1;
-      if (item.isFav) liked += 1;
-    }
-    return {
-      all: enrichedEntries.length,
-      today,
-      liked,
+      totalCount: enrichedEntries.length,
+      todayCount: todayItems.length,
+      todayDuration: formatTotalDuration(todayMs),
+      totalDuration: formatTotalDuration(totalMs),
     };
   }, [enrichedEntries]);
 
@@ -145,19 +131,33 @@ export const RecentPage: React.FC = () => {
     const q = query.trim().toLowerCase();
     return enrichedEntries.filter((item) => {
       if (activeTab === 'today' && !item.isToday) return false;
+      if (activeTab === 'week' && !item.isWithinWeek) return false;
       if (activeTab === 'liked' && !item.isFav) return false;
       if (!q) return true;
       const t = item.entry.track;
       return (
         t.title.toLowerCase().includes(q) ||
         t.artistText.toLowerCase().includes(q) ||
-        (t.album || '').toLowerCase().includes(q) ||
-        item.sourceText.toLowerCase().includes(q)
+        (t.album || '').toLowerCase().includes(q)
       );
     });
   }, [activeTab, enrichedEntries, query]);
 
-  // Keep batch selection in sync with visible entries
+  const groupedEntries = useMemo(() => {
+    const buckets: Record<TimeGroupKey, typeof filteredEntries> = {
+      today: [],
+      yesterday: [],
+      week: [],
+      earlier: [],
+    };
+    for (const item of filteredEntries) {
+      buckets[item.group].push(item);
+    }
+    return GROUP_ORDER
+      .map((key) => ({ key, label: GROUP_LABELS[key], items: buckets[key] }))
+      .filter((g) => g.items.length > 0);
+  }, [filteredEntries]);
+
   const visiblePlayIdSet = useMemo(
     () => new Set(filteredEntries.map((item) => item.entry.playId)),
     [filteredEntries]
@@ -169,24 +169,13 @@ export const RecentPage: React.FC = () => {
   const allSelected = filteredEntries.length > 0 && selectedSet.size === filteredEntries.length;
   const someSelected = selectedSet.size > 0 && !allSelected;
 
-  const handleToggleSelectAll = () => {
-    if (allSelected) {
-      setSelectedPlayIds([]);
-    } else {
-      setSelectedPlayIds(filteredEntries.map((item) => item.entry.playId));
-    }
-  };
-
   useEffect(() => {
     if (!batchMode) {
       setSelectedPlayIds([]);
     }
   }, [batchMode]);
 
-  const playEntries = async (
-    items: typeof enrichedEntries,
-    startIndex = 0
-  ) => {
+  const playEntries = async (items: typeof enrichedEntries, startIndex = 0) => {
     if (items.length === 0) return;
     const res = await client.player.playTrackList({
       keys: items.map((item) => item.entry.track.key),
@@ -198,14 +187,9 @@ export const RecentPage: React.FC = () => {
     }
   };
 
-  const handleFocusPlay = () => {
-    if (!focusedItem) return;
-    if (focusedItem.isCurrent) {
-      void client.player.togglePlay();
-      return;
-    }
-    const idx = enrichedEntries.findIndex((item) => item.entry.playId === focusedItem.entry.playId);
-    void playEntries(enrichedEntries, idx >= 0 ? idx : 0);
+  const handlePlayAll = () => {
+    const list = filteredEntries.length > 0 ? filteredEntries : enrichedEntries;
+    void playEntries(list, 0);
   };
 
   const handleShuffleRevisit = async () => {
@@ -227,10 +211,43 @@ export const RecentPage: React.FC = () => {
     ui.showToast(nextFav ? '已添加到「喜爱的歌曲」' : '已取消喜爱');
   };
 
+  const handleEnqueueNext = async (e: React.MouseEvent, entry: PlayHistoryEntry) => {
+    e.stopPropagation();
+    const res = await client.queue.enqueueNext({
+      key: entry.track.key,
+      commandId: crypto.randomUUID(),
+    });
+    if (res.ok) {
+      ui.showToast(`已添加到下一首播放：${entry.track.title}`);
+    } else {
+      ui.showToast(res.error.message);
+    }
+  };
+
+  const handleSingleAddToPlaylist = (e: React.MouseEvent, entry: PlayHistoryEntry) => {
+    e.stopPropagation();
+    ui.openModal({ kind: 'batchPlaylist', keys: [entry.track.key] });
+  };
+
+  const handleSingleRemove = (e: React.MouseEvent, entry: PlayHistoryEntry) => {
+    e.stopPropagation();
+    setRemovedPlayIds((prev) => (prev.includes(entry.playId) ? prev : [...prev, entry.playId]));
+    setSelectedPlayIds((prev) => prev.filter((id) => id !== entry.playId));
+    ui.showToast(`已从最近播放移除「${entry.track.title}」`);
+  };
+
   const toggleSelectPlayId = (playId: string) => {
     setSelectedPlayIds((prev) =>
       prev.includes(playId) ? prev.filter((id) => id !== playId) : [...prev, playId]
     );
+  };
+
+  const handleToggleSelectAll = () => {
+    if (allSelected) {
+      setSelectedPlayIds([]);
+    } else {
+      setSelectedPlayIds(filteredEntries.map((item) => item.entry.playId));
+    }
   };
 
   const handleRowClick = (item: (typeof filteredEntries)[number]) => {
@@ -238,7 +255,6 @@ export const RecentPage: React.FC = () => {
       toggleSelectPlayId(item.entry.playId);
       return;
     }
-    setFocusedPlayId(item.entry.playId);
     if (item.isCurrent) {
       void client.player.togglePlay();
       return;
@@ -269,7 +285,7 @@ export const RecentPage: React.FC = () => {
     ui.showToast(`已从最近播放移除 ${ids.length} 首记录`);
   };
 
-  if (enrichedEntries.length === 0 || !focusedItem) {
+  if (enrichedEntries.length === 0) {
     return (
       <div className="recent-page">
         <div className="recent-empty-card">
@@ -286,133 +302,46 @@ export const RecentPage: React.FC = () => {
     );
   }
 
-  const focusTrack = focusedItem.entry.track;
-  const focusBadgeLabel = focusedItem.isActivePlaying
-    ? '正在播放'
-    : `刚才在听 · ${focusedItem.relativeLabel}`;
-
-  const filterTabs: Array<{ id: FilterTab; label: string; count: number }> = [
-    { id: 'all', label: '全部记录', count: tabCounts.all },
-    { id: 'today', label: '今天', count: tabCounts.today },
-    { id: 'liked', label: '已喜欢', count: tabCounts.liked },
+  const filterTabs: Array<{ id: FilterTab; label: string }> = [
+    { id: 'all', label: '全部' },
+    { id: 'today', label: '今天' },
+    { id: 'week', label: '近 7 天' },
+    { id: 'liked', label: '已喜欢' },
   ];
 
   return (
     <div className="recent-page">
-      {/* Top Bento Dual-Column Hero (58% Focus Card + 42% Quick Resume) */}
-      <section className="recent-bento" aria-label="最近播放焦点与快速续播">
-        <article
-          className="recent-focus-card"
-          onContextMenu={(e) => ui.openTrackContextMenu(e, focusTrack)}
-        >
-          <div className="recent-focus-ambient" aria-hidden="true">
-            <img src={focusedItem.coverUrl} alt="" />
-          </div>
-          <div className="recent-focus-scrim" aria-hidden="true" />
+      {/* Single-Line Sleek Header */}
+      <header className="recent-header">
+        <div className="recent-header-info">
+          <h1 className="recent-header-title">最近播放</h1>
+          <span className="recent-header-sub">
+            {headerStats.totalCount} 首
+            {headerStats.todayCount > 0
+              ? ` · 今日 ${headerStats.todayDuration}`
+              : ` · 共 ${headerStats.totalDuration}`}
+          </span>
+        </div>
 
-          <div className="recent-focus-body">
-            <div className="recent-focus-art">
-              <img className="img-fill" src={focusedItem.coverUrl} alt="" />
-            </div>
-
-            <div className="recent-focus-info">
-              <div className="recent-focus-eyebrow">
-                <span
-                  className={`recent-eq-bars ${focusedItem.isActivePlaying ? 'is-live' : ''}`}
-                  aria-hidden="true"
-                >
-                  <i />
-                  <i />
-                  <i />
-                </span>
-                <span>{focusBadgeLabel}</span>
-              </div>
-
-              <h2 className="recent-focus-title ellipsis" title={focusTrack.title}>
-                {focusTrack.title}
-              </h2>
-
-              <div className="recent-focus-meta ellipsis">
-                <span>{focusTrack.artistText || '未知歌手'}</span>
-                <span className="recent-meta-dot" aria-hidden="true">·</span>
-                <span>{focusedItem.sourceText}</span>
-                <span className="recent-meta-dot" aria-hidden="true">·</span>
-                <span className="mono">{formatDurationMs(focusTrack.durationMs)}</span>
-              </div>
-
-              <div className="recent-focus-actions">
-                <button
-                  type="button"
-                  className="recent-focus-btn-primary"
-                  onClick={handleFocusPlay}
-                >
-                  {focusedItem.isActivePlaying ? <PauseIcon size={13} /> : <PlayIcon size={13} />}
-                  <span>{focusedItem.isActivePlaying ? '暂停播放' : '继续播放'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  className="recent-focus-btn-glass"
-                  onClick={() => void handleShuffleRevisit()}
-                >
-                  <ModeIcon mode="shuffle" size={13} />
-                  <span>随机重温</span>
-                </button>
-
-                <button
-                  type="button"
-                  className={`recent-focus-btn-fav ${focusedItem.isFav ? 'liked' : ''}`}
-                  onClick={(e) => void handleToggleFav(e, focusedItem.entry)}
-                  title={focusedItem.isFav ? '取消喜爱' : '喜欢'}
-                  aria-label={focusedItem.isFav ? '取消喜爱' : '喜欢'}
-                  aria-pressed={focusedItem.isFav}
-                >
-                  <HeartIcon size={15} filled={focusedItem.isFav} />
-                </button>
-              </div>
-            </div>
-          </div>
-        </article>
-
-        <aside className="recent-quick-card" aria-label="快速续播">
-          <div className="recent-quick-head">
-            <h3 className="recent-quick-title">快速续播</h3>
-            <span className="recent-quick-stats">
-              {todayStats.prefix} {todayStats.count} 首 · {todayStats.durationText}
-            </span>
-          </div>
-
-          {quickResumeItems.length === 0 ? (
-            <div className="recent-quick-empty">暂无更多近期歌曲</div>
-          ) : (
-            <div className="recent-quick-list">
-              {quickResumeItems.map((item) => {
-                const track = item.entry.track;
-                return (
-                  <button
-                    key={item.entry.playId}
-                    type="button"
-                    className={`recent-quick-row ${item.isCurrent ? 'is-current' : ''}`}
-                    onClick={() => setFocusedPlayId(item.entry.playId)}
-                    onContextMenu={(e) => ui.openTrackContextMenu(e, track)}
-                  >
-                    <div className="recent-quick-art">
-                      <img className="img-fill" src={item.coverUrl} alt="" />
-                    </div>
-                    <div className="recent-quick-meta">
-                      <div className="recent-quick-name ellipsis">{track.title}</div>
-                      <div className="recent-quick-artist ellipsis">
-                        {track.artistText || '未知歌手'}
-                      </div>
-                    </div>
-                    <span className="recent-quick-time">{item.relativeLabel}</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </aside>
-      </section>
+        <div className="recent-header-actions">
+          <button
+            type="button"
+            className="recent-act-primary"
+            onClick={handlePlayAll}
+          >
+            <PlayIcon size={12} />
+            <span>播放全部</span>
+          </button>
+          <button
+            type="button"
+            className="recent-act-secondary"
+            onClick={() => void handleShuffleRevisit()}
+          >
+            <ModeIcon mode="shuffle" size={12} />
+            <span>随机重温</span>
+          </button>
+        </div>
+      </header>
 
       {/* Frameless Timeline Play History */}
       <section className="recent-timeline-sec" aria-label="播放记录">
@@ -427,8 +356,7 @@ export const RecentPage: React.FC = () => {
                 className={`recent-tl-tab ${activeTab === tab.id ? 'active' : ''}`}
                 onClick={() => setActiveTab(tab.id)}
               >
-                <span>{tab.label}</span>
-                <span className="recent-tl-tab-count mono">{tab.count}</span>
+                {tab.label}
               </button>
             ))}
           </div>
@@ -455,7 +383,7 @@ export const RecentPage: React.FC = () => {
                 className="recent-search-input"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="筛选歌曲或歌手..."
+                placeholder="筛选歌曲、歌手、专辑..."
                 aria-label="筛选最近播放"
               />
               {query && (
@@ -476,7 +404,7 @@ export const RecentPage: React.FC = () => {
               aria-pressed={batchMode}
               onClick={() => setBatchMode((prev) => !prev)}
             >
-              {batchMode ? '完成' : '批量管理'}
+              {batchMode ? '完成' : '多选'}
             </button>
           </div>
         </div>
@@ -534,19 +462,7 @@ export const RecentPage: React.FC = () => {
                 disabled={selectedSet.size === 0}
                 onClick={handleBatchAddToPlaylist}
               >
-                <svg
-                  width="13"
-                  height="13"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M12 5v14M5 12h14" />
-                </svg>
+                <PlusIcon size={13} />
                 <span>加入歌单</span>
               </button>
 
@@ -577,7 +493,7 @@ export const RecentPage: React.FC = () => {
           </div>
         )}
 
-        {filteredEntries.length === 0 ? (
+        {groupedEntries.length === 0 ? (
           <div className="recent-filter-empty">
             <span>没有匹配当前筛选条件的播放记录</span>
             <button
@@ -592,104 +508,188 @@ export const RecentPage: React.FC = () => {
             </button>
           </div>
         ) : (
-          <div className="recent-tl-list" role="list">
-            {filteredEntries.map((item) => {
-              const track = item.entry.track;
-              const isFocused = focusedItem.entry.playId === item.entry.playId;
-              const isHighlighted = !batchMode && (item.isCurrent || isFocused);
-              const isSelected = selectedSet.has(item.entry.playId);
-
-              return (
-                <div
-                  key={item.entry.playId}
-                  role="listitem"
-                  tabIndex={0}
-                  className={`recent-tl-row ${isHighlighted ? 'is-active' : ''} ${
-                    isSelected ? 'is-selected' : ''
-                  }`}
-                  onClick={() => handleRowClick(item)}
-                  onContextMenu={(e) => ui.openTrackContextMenu(e, track)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      handleRowClick(item);
-                    }
-                  }}
-                >
-                  {batchMode && (
+          <div className="recent-tl-groups">
+            {groupedEntries.map((group) => (
+              <div key={group.key} className="recent-tl-group">
+                <div className="recent-group-head">
+                  <div className="recent-group-head-left">
+                    <h2 className="recent-group-title">{group.label}</h2>
+                    <span className="recent-group-count mono">{group.items.length} 首</span>
+                  </div>
+                  <span className="recent-group-line" aria-hidden="true" />
+                  {!batchMode && (
                     <button
                       type="button"
-                      className="recent-tl-check-btn"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleSelectPlayId(item.entry.playId);
-                      }}
-                      aria-label={`选择 ${track.title}`}
-                      aria-pressed={isSelected}
+                      className="recent-group-play"
+                      onClick={() => void playEntries(group.items, 0)}
                     >
-                      <span className={`recent-checkbox ${isSelected ? 'checked' : ''}`} aria-hidden="true">
-                        {isSelected && (
-                          <svg width="11" height="11" viewBox="0 0 12 12" fill="none">
-                            <path
-                              d="M2.5 6.2L5 8.7L9.6 3.5"
-                              stroke="currentColor"
-                              strokeWidth="1.9"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            />
-                          </svg>
-                        )}
-                      </span>
+                      <PlayIcon size={11} />
+                      <span>播放{group.label}</span>
                     </button>
                   )}
-
-                  <div className="recent-tl-cover">
-                    <img className="img-fill" src={item.coverUrl} alt="" />
-                    <span
-                      className={`recent-tl-cover-overlay ${
-                        item.isActivePlaying ? 'is-playing' : ''
-                      }`}
-                      aria-hidden="true"
-                    >
-                      {item.isActivePlaying ? (
-                        <span className="recent-eq-bars is-live">
-                          <i />
-                          <i />
-                          <i />
-                        </span>
-                      ) : (
-                        <PlayIcon size={14} />
-                      )}
-                    </span>
-                  </div>
-
-                  <div className="recent-tl-track">
-                    <div className="recent-tl-title ellipsis">{track.title}</div>
-                    <div className="recent-tl-artist ellipsis">
-                      {track.artistText || '未知歌手'}
-                    </div>
-                  </div>
-
-                  <div className="recent-tl-right">
-                    <span className="recent-tl-source ellipsis">{item.sourceText}</span>
-                    <span className="recent-tl-time">{item.relativeLabel}</span>
-                    <button
-                      type="button"
-                      className={`recent-tl-fav ${item.isFav ? 'liked' : ''}`}
-                      onClick={(e) => void handleToggleFav(e, item.entry)}
-                      title={item.isFav ? '取消喜爱' : '喜欢'}
-                      aria-label={item.isFav ? '取消喜爱' : '喜欢'}
-                      aria-pressed={item.isFav}
-                    >
-                      <HeartIcon size={14} filled={item.isFav} />
-                    </button>
-                    <span className="recent-tl-dur mono">
-                      {formatDurationMs(track.durationMs)}
-                    </span>
-                  </div>
                 </div>
-              );
-            })}
+
+                <div className="recent-tl-list" role="list">
+                  {group.items.map((item) => {
+                    const track = item.entry.track;
+                    const isHighlighted = !batchMode && item.isCurrent;
+                    const isSelected = selectedSet.has(item.entry.playId);
+
+                    return (
+                      <div
+                        key={item.entry.playId}
+                        role="listitem"
+                        tabIndex={0}
+                        className={`recent-tl-row ${isHighlighted ? 'is-active' : ''} ${
+                          isSelected ? 'is-selected' : ''
+                        }`}
+                        onClick={() => handleRowClick(item)}
+                        onContextMenu={(e) => ui.openTrackContextMenu(e, track)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            handleRowClick(item);
+                          }
+                        }}
+                      >
+                        {batchMode && (
+                          <button
+                            type="button"
+                            className="recent-tl-check-btn"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleSelectPlayId(item.entry.playId);
+                            }}
+                            aria-label={`选择 ${track.title}`}
+                            aria-pressed={isSelected}
+                          >
+                            <span
+                              className={`recent-checkbox ${isSelected ? 'checked' : ''}`}
+                              aria-hidden="true"
+                            >
+                              {isSelected && (
+                                <svg width="11" height="11" viewBox="0 0 12 12" fill="none">
+                                  <path
+                                    d="M2.5 6.2L5 8.7L9.6 3.5"
+                                    stroke="currentColor"
+                                    strokeWidth="1.9"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                  />
+                                </svg>
+                              )}
+                            </span>
+                          </button>
+                        )}
+
+                        <div className="recent-tl-cover">
+                          <img className="img-fill" src={item.coverUrl} alt="" />
+                          <span
+                            className={`recent-tl-cover-overlay ${
+                              item.isActivePlaying ? 'is-playing' : ''
+                            }`}
+                            aria-hidden="true"
+                          >
+                            {item.isActivePlaying ? (
+                              <span className="recent-eq-bars is-live">
+                                <i />
+                                <i />
+                                <i />
+                              </span>
+                            ) : (
+                              <PlayIcon size={14} />
+                            )}
+                          </span>
+                        </div>
+
+                        <div className="recent-tl-track">
+                          <div className="recent-tl-title ellipsis" title={track.title}>
+                            {track.title}
+                          </div>
+                          <div className="recent-tl-artist ellipsis" title={track.artistText || '未知歌手'}>
+                            {track.artistText || '未知歌手'}
+                          </div>
+                        </div>
+
+                        <div className="recent-tl-album ellipsis" title={item.albumText}>
+                          {item.albumText}
+                        </div>
+
+                        <div className="recent-tl-right">
+                          {!batchMode && (
+                            <div className="recent-tl-quick">
+                              <button
+                                type="button"
+                                className="recent-tl-qbtn"
+                                onClick={(e) => void handleEnqueueNext(e, item.entry)}
+                                title="下一首播放"
+                                aria-label={`将 ${track.title} 添加到下一首播放`}
+                              >
+                                <svg
+                                  width="14"
+                                  height="14"
+                                  viewBox="0 0 24 24"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth="1.9"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  aria-hidden="true"
+                                >
+                                  <path d="M3 6h12" />
+                                  <path d="M3 12h9" />
+                                  <path d="M3 18h6" />
+                                  <path d="M16 14l5 3-5 3v-6z" />
+                                </svg>
+                              </button>
+                              <button
+                                type="button"
+                                className="recent-tl-qbtn"
+                                onClick={(e) => handleSingleAddToPlaylist(e, item.entry)}
+                                title="加入歌单"
+                                aria-label={`将 ${track.title} 加入歌单`}
+                              >
+                                <PlusIcon size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                className="recent-tl-qbtn danger"
+                                onClick={(e) => handleSingleRemove(e, item.entry)}
+                                title="移除这条记录"
+                                aria-label={`从最近播放移除 ${track.title}`}
+                              >
+                                <CloseIcon size={13} />
+                              </button>
+                            </div>
+                          )}
+
+                          <span
+                            className={`recent-tl-time ${item.isActivePlaying ? 'is-live' : ''}`}
+                          >
+                            {item.timeLabel}
+                          </span>
+
+                          <button
+                            type="button"
+                            className={`recent-tl-fav ${item.isFav ? 'liked' : ''}`}
+                            onClick={(e) => void handleToggleFav(e, item.entry)}
+                            title={item.isFav ? '取消喜爱' : '喜欢'}
+                            aria-label={item.isFav ? '取消喜爱' : '喜欢'}
+                            aria-pressed={item.isFav}
+                          >
+                            <HeartIcon size={14} filled={item.isFav} />
+                          </button>
+
+                          <span className="recent-tl-dur mono">
+                            {formatDurationMs(track.durationMs)}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
           </div>
         )}
       </section>

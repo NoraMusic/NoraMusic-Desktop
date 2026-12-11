@@ -16,7 +16,14 @@ type Submenu = 'playlist' | 'download' | 'artist';
 type MenuState = NonNullable<ContextMenuState>;
 const EDGE = 8;
 const GAP = 4;
-const DOWNLOAD_TIERS = { flac24bit: 'Hi-Res', flac: 'SQ', '320k': 'HQ', '128k': 'STD' };
+const DOWNLOAD_TIERS: Record<Quality, string> = { flac24bit: 'Hi-Res', flac: 'SQ', '320k': 'HQ', '128k': 'STD' };
+const ESTIMATED_KBPS: Record<Quality, number> = { flac24bit: 1800, flac: 900, '320k': 320, '128k': 128 };
+
+function estimateQualitySize(durationMs: number | null | undefined, quality: Quality): string {
+  if (!durationMs || !Number.isFinite(durationMs) || durationMs <= 0) return '可下载';
+  const mb = ((durationMs / 1000) * (ESTIMATED_KBPS[quality] / 8)) / 1024;
+  return mb >= 10 ? `~${Math.round(mb)} MB` : `~${Math.max(0.1, mb).toFixed(1)} MB`;
+}
 
 function clampMenu(position: number, size: number, limit: number) {
   return Math.max(EDGE, Math.min(position, limit - size - EDGE));
@@ -26,22 +33,32 @@ function menuButtons(menu: HTMLElement | null) {
   return Array.from(menu?.querySelectorAll<HTMLButtonElement>(':scope > button[role]') ?? []);
 }
 
-function describeQuality(track: TrackSummary, source: MusicSourceDTO | undefined, tasks: DownloadTask[], quality: Quality) {
+type QualityVisualState = 'ready' | 'active' | 'done' | 'muted';
+
+function describeQuality(
+  track: TrackSummary,
+  source: MusicSourceDTO | undefined,
+  tasks: DownloadTask[],
+  quality: Quality
+): { text: string; state: QualityVisualState } {
   const active = activeDownload(tasks, quality);
-  if (active?.status === 'queued') return '等待中';
+  if (active?.status === 'queued') return { text: '等待中', state: 'active' };
   if (active?.status === 'downloading') {
-    return active.totalBytes ? `下载中 ${Math.min(100, Math.round(active.receivedBytes / active.totalBytes * 100))}%` : '下载中';
+    return {
+      text: active.totalBytes ? `下载中 ${Math.min(100, Math.round(active.receivedBytes / active.totalBytes * 100))}%` : '下载中',
+      state: 'active',
+    };
   }
   const complete = completedDownload(tasks, quality);
-  if (complete) return complete.quality === quality ? '已下载' : '已下载 · 降级';
-  if (!source?.supportedInV1) return '未选用音源';
-  if (source.handshakeStatus === 'needsPermission') return '待授权';
-  if (!source.platforms.includes(track.key.kind === 'remote' ? track.key.platform : '')) return '平台不可用';
+  if (complete) return { text: complete.quality === quality ? '已下载' : '已下载 · 降级', state: 'done' };
+  if (!source?.supportedInV1) return { text: '未选用音源', state: 'muted' };
+  if (source.handshakeStatus === 'needsPermission') return { text: '待授权', state: 'muted' };
+  if (!source.platforms.includes(track.key.kind === 'remote' ? track.key.platform : '')) return { text: '平台不可用', state: 'muted' };
   const available = QUALITY_ORDER.filter((item) => (!track.qualities?.length || track.qualities.includes(item))
     && (!source.qualities.length || source.qualities.includes(item)));
-  if (available.includes(quality)) return '可下载';
-  if (available.some((item) => QUALITY_ORDER.indexOf(item) < QUALITY_ORDER.indexOf(quality))) return '音源可能降级';
-  return '音质不可用';
+  if (available.includes(quality)) return { text: estimateQualitySize(track.durationMs, quality), state: 'ready' };
+  if (available.some((item) => QUALITY_ORDER.indexOf(item) < QUALITY_ORDER.indexOf(quality))) return { text: '可能降级', state: 'muted' };
+  return { text: '不可用', state: 'muted' };
 }
 
 function activeDownload(tasks: DownloadTask[], quality: Quality) {
@@ -331,8 +348,9 @@ function OpenMenu({ ctx }: { ctx: MenuState }) {
               const downloaded = active ? undefined : completedDownload(tasks, choice.value);
               const status = describeQuality(track, source, tasks, choice.value);
               const actual = QUALITY_CHOICES.find((value) => value.value === downloaded?.quality)?.label;
-              const title = active ? '查看下载任务' : downloaded ? `${revealLabel} · ${actual}` : status;
-              return <button key={choice.value} type="button" className="dl-opt-item" role="menuitem" tabIndex={-1} title={title}
+              const title = active ? '查看下载任务' : downloaded ? `${revealLabel} · ${actual}` : `${choice.label} · ${status.text}`;
+              const tierCls = choice.value === 'flac24bit' ? ' master' : choice.value === 'flac' ? ' lossless' : '';
+              return <button key={choice.value} type="button" className={`dl-opt-item is-${status.state}`} role="menuitem" tabIndex={-1} title={title}
                 onClick={async () => {
                   close();
                   if (active) { nav.setLocalTab('tasks'); return; }
@@ -341,12 +359,12 @@ function OpenMenu({ ctx }: { ctx: MenuState }) {
                   if (!result.ok) reportError(result.error, track);
                   else ui.showToast(result.data.added ? `已将「${track.title}」加入下载队列` : '此曲目的所选音质已排队或已下载');
                 }}>
-                <span className={`dl-tier-pill${choice.value === 'flac24bit' ? ' master' : ''}`} aria-hidden="true">{DOWNLOAD_TIERS[choice.value]}</span>
+                <span className={`dl-tier-pill${tierCls}`} aria-hidden="true">{DOWNLOAD_TIERS[choice.value]}</span>
                 <span className="dl-opt-copy">
                   <span className="dl-opt-name ellipsis">{choice.label}</span>
                   <span className="dl-opt-spec ellipsis">{choice.spec}</span>
                 </span>
-                <span className="dl-opt-size ellipsis">{status}</span>
+                <span className="dl-opt-size ellipsis">{status.text}</span>
               </button>;
             })}
           </>;

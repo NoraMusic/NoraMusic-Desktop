@@ -103,8 +103,10 @@ export const FullPlay: React.FC = () => {
 
   const [volOpen, setVolOpen] = useState(false);
   const [eqOpen, setEqOpen] = useState(false);
+  const [chromeIdle, setChromeIdle] = useState(false);
   const [draggingPct, setDraggingPct] = useState<number | null>(null);
   const lyricsBoxRef = useRef<HTMLDivElement | null>(null);
+  const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const track = player.track;
   const isPlaying = player.status === 'playing';
@@ -127,25 +129,64 @@ export const FullPlay: React.FC = () => {
     [lyrics.lines]
   );
 
+  const syncedPosMs = position.positionMs + lyrics.offsetMs;
   const activeLyricIdx = useMemo(
-    () => lyrics.playId === position.playId ? activeLyricIndex(lyrics.lines, position.positionMs + lyrics.offsetMs) : -1,
-    [lyrics.lines, lyrics.playId, position.playId, position.positionMs, lyrics.offsetMs]
+    () => lyrics.playId === position.playId ? activeLyricIndex(lyrics.lines, syncedPosMs) : -1,
+    [lyrics.lines, lyrics.playId, position.playId, syncedPosMs]
   );
 
-  // Smoothly scroll current lyric line to 22% anchor when fullPlay is open and line changes
+  // During an interlude (activeLyricIdx === -1), anchor around the last passed line so lyrics never all blur out
+  const anchorLyricIdx = useMemo(() => {
+    if (activeLyricIdx >= 0) return activeLyricIdx;
+    if (lyrics.playId !== position.playId || lyrics.lines.length === 0) return -1;
+    let last = -1;
+    for (let i = 0; i < lyrics.lines.length; i += 1) {
+      if (lyrics.lines[i].startMs <= syncedPosMs) last = i;
+      else break;
+    }
+    return last;
+  }, [activeLyricIdx, lyrics.lines, lyrics.playId, position.playId, syncedPosMs]);
+
+  const inInterlude =
+    lyrics.playId === position.playId &&
+    lyrics.lines.length > 0 &&
+    activeLyricIdx === -1 &&
+    (anchorLyricIdx < 0 || anchorLyricIdx < lyrics.lines.length - 1);
+
+  const bumpChromeActivity = () => {
+    setChromeIdle(false);
+    if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
+    if (!ui.fullPlay || !isPlaying || eqOpen || volOpen || ui.queueOpen) return;
+    idleTimerRef.current = setTimeout(() => setChromeIdle(true), 3600);
+  };
+
   useEffect(() => {
-    if (!ui.fullPlay || activeLyricIdx < 0) return;
+    if (!ui.fullPlay || !isPlaying || eqOpen || volOpen || ui.queueOpen) {
+      setChromeIdle(false);
+      if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
+      return;
+    }
+    idleTimerRef.current = setTimeout(() => setChromeIdle(true), 3600);
+    return () => {
+      if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
+    };
+  }, [ui.fullPlay, isPlaying, eqOpen, volOpen, ui.queueOpen]);
+
+  // Smoothly scroll current lyric line to 26% anchor when fullPlay is open and line changes
+  useEffect(() => {
+    const scrollIdx = anchorLyricIdx >= 0 ? anchorLyricIdx : 0;
+    if (!ui.fullPlay || lyrics.lines.length === 0) return;
     const box = lyricsBoxRef.current;
     if (!box) return;
-    const target = box.querySelector<HTMLElement>(`[data-lrc-idx="${activeLyricIdx}"]`);
+    const target = box.querySelector<HTMLElement>(`[data-lrc-idx="${scrollIdx}"]`);
     if (!target) return;
-    const top = Math.max(0, target.offsetTop - box.clientHeight * 0.22);
+    const top = Math.max(0, target.offsetTop - box.clientHeight * 0.26);
     if (typeof box.scrollTo === 'function') {
       box.scrollTo({ top, behavior: settings.lrcAnim && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant' });
     } else {
       box.scrollTop = top;
     }
-  }, [activeLyricIdx, ui.fullPlay, ui.fpPure, lyrics.playId, settings.lrcAnim]);
+  }, [anchorLyricIdx, ui.fullPlay, ui.fpPure, lyrics.playId, lyrics.lines.length, settings.lrcAnim]);
 
   const handleCommitSeek = async (pct: number) => {
     setDraggingPct(null);
@@ -181,9 +222,11 @@ export const FullPlay: React.FC = () => {
   return (
     <section
       id="fullplay"
-      className={`fullplay ${ui.fullPlay ? '' : 'closed'} ${settings.visBgMotion && ui.fullPlay ? 'fp-motion' : ''}`}
+      className={`fullplay ${ui.fullPlay ? '' : 'closed'} ${settings.visBgMotion && ui.fullPlay ? 'fp-motion' : ''} ${chromeIdle ? 'fp-chrome-idle' : ''}`}
       aria-label="全屏沉浸播放"
       aria-hidden={!ui.fullPlay}
+      onMouseMove={bumpChromeActivity}
+      onPointerDown={bumpChromeActivity}
       onClick={() => {
         setVolOpen(false);
         setEqOpen(false);
@@ -194,10 +237,16 @@ export const FullPlay: React.FC = () => {
         src={track?.artwork.url || '/assets/desktop/cover-1.jpg'}
         alt=""
       />
+      <img
+        className="fp-bg-orb"
+        src={track?.artwork.url || '/assets/desktop/cover-1.jpg'}
+        alt=""
+        aria-hidden="true"
+      />
       <div className="fp-bg-vignette" />
       {settings.visAudioSpectrum && ui.fullPlay && <LiveSpectrum playing={isPlaying} />}
 
-      <div className="fp-top">
+      <div className="fp-top" onMouseEnter={() => setChromeIdle(false)}>
         <button
           type="button"
           className="fp-close-btn"
@@ -239,8 +288,7 @@ export const FullPlay: React.FC = () => {
           <div className="fp-glass-pill">
             <button
               type="button"
-              className={`fp-btn ic ${ui.fpTrans ? 'on' : ''}`}
-              style={hasTranslation ? undefined : { opacity: 0.48 }}
+              className={`fp-btn ic ${ui.fpTrans && hasTranslation ? 'on' : ''} ${!hasTranslation ? 'muted' : ''}`}
               onClick={() => {
                 const next = !ui.fpTrans;
                 ui.setFpTrans(next);
@@ -387,26 +435,68 @@ export const FullPlay: React.FC = () => {
                 <div className="vinyl-sheen" />
               </div>
               <svg className="vinyl-arm-svg" viewBox="0 0 396 388" fill="none" aria-hidden="true">
-                <circle cx="342" cy="64" r="23" fill="#27272a" stroke="rgba(255,255,255,0.18)" />
+                <defs>
+                  <radialGradient id="vinylPivotOuter" cx="35%" cy="30%" r="70%">
+                    <stop offset="0%" stopColor="#52525b" />
+                    <stop offset="55%" stopColor="#27272a" />
+                    <stop offset="100%" stopColor="#121215" />
+                  </radialGradient>
+                  <radialGradient id="vinylPivotInner" cx="35%" cy="30%" r="70%">
+                    <stop offset="0%" stopColor="#f4f4f5" />
+                    <stop offset="50%" stopColor="#a1a1aa" />
+                    <stop offset="100%" stopColor="#52525b" />
+                  </radialGradient>
+                  <linearGradient id="vinylArmMetal" x1="342" y1="64" x2="292" y2="264" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stopColor="#e4e4e7" />
+                    <stop offset="42%" stopColor="#a1a1aa" />
+                    <stop offset="76%" stopColor="#d4d4d8" />
+                    <stop offset="100%" stopColor="#71717a" />
+                  </linearGradient>
+                  <linearGradient id="vinylHeadShell" x1="-9" y1="0" x2="9" y2="30" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stopColor="#3f3f46" />
+                    <stop offset="55%" stopColor="#1f1f23" />
+                    <stop offset="100%" stopColor="#09090b" />
+                  </linearGradient>
+                </defs>
+                {/* Pivot Base */}
+                <circle cx="342" cy="64" r="24" fill="url(#vinylPivotOuter)" stroke="rgba(255,255,255,0.18)" strokeWidth="1" />
+                <circle cx="342" cy="64" r="16" fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="1" />
                 <g className={`vinyl-arm ${isPlaying ? '' : 'paused'}`}>
+                  {/* Counterweight tail */}
+                  <line x1="344" y1="42" x2="342" y2="64" stroke="#71717a" strokeWidth="7" strokeLinecap="round" />
+                  <rect x="336" y="34" width="14" height="10" rx="3" fill="#27272a" stroke="rgba(255,255,255,0.2)" strokeWidth="0.8" />
+                  {/* Tonearm Metallic Tube */}
                   <path
-                    d="M342 64 L328 192 C325 218 308 233 294 262"
-                    stroke="#e4e4e7"
-                    strokeWidth="5.2"
+                    d="M342 64 L328 192 C325 218 308 234 294 262"
+                    stroke="url(#vinylArmMetal)"
+                    strokeWidth="5.4"
                     strokeLinecap="round"
                   />
-                  <circle cx="342" cy="64" r="9.5" fill="#f4f4f5" />
+                  {/* Specular highlight edge */}
+                  <path
+                    d="M340.5 68 L326.8 192 C324 216 307.5 232 294.5 258"
+                    stroke="rgba(255,255,255,0.45)"
+                    strokeWidth="1.2"
+                    strokeLinecap="round"
+                  />
+                  {/* Center Pivot Cap */}
+                  <circle cx="342" cy="64" r="9.5" fill="url(#vinylPivotInner)" stroke="rgba(255,255,255,0.35)" strokeWidth="0.8" />
+                  <circle cx="342" cy="64" r="3" fill="#27272a" />
+                  {/* Headshell & Stylus Cartridge */}
                   <g transform="translate(294 262) rotate(26)">
                     <rect
-                      x="-8"
-                      y="2"
-                      width="16"
-                      height="26"
-                      rx="4"
-                      fill="#27272a"
-                      stroke="rgba(255,255,255,0.28)"
+                      x="-8.5"
+                      y="1"
+                      width="17"
+                      height="29"
+                      rx="4.5"
+                      fill="url(#vinylHeadShell)"
+                      stroke="rgba(255,255,255,0.24)"
+                      strokeWidth="0.9"
                     />
-                    <circle cx="0" cy="23" r="2" fill="#fff" />
+                    <line x1="-5" y1="8" x2="5" y2="8" stroke="rgba(255,255,255,0.18)" strokeWidth="1.2" strokeLinecap="round" />
+                    <rect x="-3.5" y="19" width="7" height="7" rx="1.5" fill="#d4d4d8" />
+                    <circle cx="0" cy="24" r="1.4" fill="#e83b48" />
                   </g>
                 </g>
               </svg>
@@ -562,7 +652,11 @@ export const FullPlay: React.FC = () => {
             >
               <NextSolidIcon size={24} />
             </button>
-            <div className="fp-vol-wrap">
+            <div
+              className="fp-vol-wrap"
+              onMouseEnter={() => setVolOpen(true)}
+              onMouseLeave={() => setVolOpen(false)}
+            >
               <button
                 type="button"
                 id="fp-vol-btn"
@@ -675,38 +769,58 @@ export const FullPlay: React.FC = () => {
                   +0.2s
                 </button>
               </div>
+              {inInterlude && anchorLyricIdx < 0 && (
+                <div className={`fp-interlude-dots ${isPlaying ? 'is-live' : ''}`} aria-hidden="true">
+                  <i />
+                  <i />
+                  <i />
+                </div>
+              )}
               {lyrics.lines.map((line, idx) => {
+                const dist = anchorLyricIdx >= 0 ? Math.abs(idx - anchorLyricIdx) : idx + 1;
                 const stateCls =
                   idx === activeLyricIdx
                     ? 'now'
-                    : Math.abs(idx - activeLyricIdx) === 1
+                    : dist === 0
                       ? 'near'
-                      : '';
+                      : dist === 1
+                        ? 'near'
+                        : dist === 2
+                          ? 'mid'
+                          : '';
                 return (
-                  <div
-                    key={`${line.startMs}-${idx}`}
-                    data-lrc-idx={idx}
-                    className={`fp-lrc-line ${stateCls}`}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => void handleSeekToLine(line.startMs)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') void handleSeekToLine(line.startMs);
-                    }}
-                  >
-                    <div className={idx === activeLyricIdx ? (settings.visBounceLyric ? 'fp-lyric-bounce' : settings.lrcAnim ? 'lyric-enter' : undefined) : undefined}>
-                      <TimedLyric
-                        line={line}
-                        nextStartMs={lyrics.lines[idx + 1]?.startMs}
-                        positionMs={position.positionMs + lyrics.offsetMs}
-                        playing={isPlaying}
-                        enabled={idx === activeLyricIdx && settings.lrcWordByWord}
-                      />
+                  <React.Fragment key={`${line.startMs}-${idx}`}>
+                    <div
+                      data-lrc-idx={idx}
+                      className={`fp-lrc-line ${stateCls}`}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => void handleSeekToLine(line.startMs)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void handleSeekToLine(line.startMs);
+                      }}
+                    >
+                      <div className={idx === activeLyricIdx ? (settings.visBounceLyric ? 'fp-lyric-bounce' : settings.lrcAnim ? 'lyric-enter' : undefined) : undefined}>
+                        <TimedLyric
+                          line={line}
+                          nextStartMs={lyrics.lines[idx + 1]?.startMs}
+                          positionMs={syncedPosMs}
+                          playing={isPlaying}
+                          enabled={idx === activeLyricIdx && settings.lrcWordByWord}
+                        />
+                      </div>
+                      {ui.fpTrans && line.translation && (
+                        <div className="fp-lrc-trans">{line.translation}</div>
+                      )}
                     </div>
-                    {ui.fpTrans && line.translation && (
-                      <div className="fp-lrc-trans">{line.translation}</div>
+                    {inInterlude && idx === anchorLyricIdx && (
+                      <div className={`fp-interlude-dots ${isPlaying ? 'is-live' : ''}`} aria-hidden="true">
+                        <i />
+                        <i />
+                        <i />
+                      </div>
                     )}
-                  </div>
+                  </React.Fragment>
                 );
               })}
             </>

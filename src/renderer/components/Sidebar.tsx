@@ -19,6 +19,7 @@ type SourceHealth = 'idle' | 'live' | 'warning' | 'error';
 function formatSourceLabel(raw: string): string {
   const cleaned = raw
     .replace(/\s*[\[【]\s*(?:已)?过期\s*[\]】]\s*/gi, ' ')
+    .replace(/\s*[\[【]\s*(?:已)?过(?:期)?\s*$/gi, '')
     .replace(/\s*已过期\s*/gi, ' ')
     .replace(/\s*[（(]([^()（）]+)[)）]\s*/g, ' · $1 ')
     .replace(/\s*·\s*$/, '')

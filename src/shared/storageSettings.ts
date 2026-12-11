@@ -6,8 +6,10 @@ export const LYRIC_FORMATS: Array<{ value: LyricExportFormat; label: string }> =
   { value: 'ttml', label: 'TTML' }, { value: 'lyl', label: 'Lyricify Lines（LYL）' },
 ];
 export const QUALITY_CHOICES: Array<{ value: Quality; label: string; spec: string }> = [
-  { value: 'flac24bit', label: 'Hi-Res 母带', spec: '最高 24-bit FLAC' }, { value: 'flac', label: 'FLAC 无损', spec: '按音源可用音质' },
-  { value: '320k', label: '320k 极高', spec: '有损压缩' }, { value: '128k', label: '128k 标准', spec: '有损压缩' },
+  { value: 'flac24bit', label: 'Hi-Res 母带', spec: '24-bit 无损母带' },
+  { value: 'flac', label: 'FLAC 无损', spec: '16-bit CD 级无损' },
+  { value: '320k', label: '320k 极高', spec: '320 kbps · 音质体积均衡' },
+  { value: '128k', label: '128k 标准', spec: '128 kbps · 节省空间' },
 ];
 export const QUALITY_ORDER: readonly Quality[] = ['128k', '320k', 'flac', 'flac24bit'];
 export const GIB = 1024 ** 3;
