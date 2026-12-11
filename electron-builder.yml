@@ -11,8 +11,11 @@ files:
 asar: true
 win:
   icon: build/icon.ico
+  artifactName: ${productName}-${version}-win-${arch}.${ext}
   target:
     - target: nsis
+      arch: [x64]
+    - target: zip
       arch: [x64]
 nsis:
   oneClick: false
@@ -32,6 +35,7 @@ nsis:
   artifactName: ${productName}-Setup-${version}-${arch}.${ext}
 mac:
   icon: build/icon.png
+  artifactName: ${productName}-${version}-mac-${arch}.${ext}
   target:
     - target: dmg
       arch: [arm64]
