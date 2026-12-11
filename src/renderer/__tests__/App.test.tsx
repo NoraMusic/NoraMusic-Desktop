@@ -47,7 +47,7 @@ describe('NoraMusic Desktop Frontend (F01 / F02 / F03)', () => {
     // 默认仅加载当前选中的曲库插件，不再默认聚合全部插件
     expect(screen.queryByText('另一个曲库暂时不可用')).not.toBeInTheDocument();
     // 顶部曲库切换菜单不包含内置“聚合”项
-    fireEvent.click(screen.getByRole('button', { name: '筛选搜索曲库源' }));
+    fireEvent.click(screen.getByRole('button', { name: '切换搜索平台' }));
     expect(screen.queryByRole('option', { name: '聚合' })).not.toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
     const feed = screen.getByRole('region', { name: '推荐预览' });

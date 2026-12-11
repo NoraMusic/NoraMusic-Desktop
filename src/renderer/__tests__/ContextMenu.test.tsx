@@ -245,7 +245,7 @@ describe('track and playlist context menus', () => {
     fireEvent.change(input, { target: { value: track.title } });
     fireEvent.keyDown(input, { key: 'Enter' });
     await screen.findByRole('heading', { name: `“${track.title}”` });
-    fireEvent.click(screen.getByRole('button', { name: '筛选搜索曲库源' }));
+    fireEvent.click(screen.getByRole('button', { name: '切换搜索平台' }));
     const scopeMenu = screen.getByRole('listbox');
     const option = within(scopeMenu).getByRole('option', { name: '网易' });
     fireEvent.click(option);

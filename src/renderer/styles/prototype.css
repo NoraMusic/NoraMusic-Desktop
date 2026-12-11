@@ -754,7 +754,7 @@
         inset 0 0 18px var(--rim-glow);
       padding: 0 14px 0 11px;
       display: grid;
-      grid-template-columns: minmax(200px, 1.02fr) minmax(260px, 1.38fr) minmax(180px, 0.92fr);
+      grid-template-columns: minmax(240px, 1.4fr) minmax(240px, 1.1fr) minmax(160px, 0.8fr);
       align-items: center;
       gap: 16px;
     }

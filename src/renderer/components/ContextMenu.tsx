@@ -413,6 +413,11 @@ function OpenMenu({ ctx }: { ctx: MenuState }) {
         {move?.up && item('上移', <ChevronMove up />, move.up)}
         {move?.down && item('下移', <ChevronMove />, move.down)}
 
+        {state.extraItems?.length ? <>
+          <div className="ctx-sep" role="separator" />
+          {state.extraItems.map((extra) => item(extra.label, <TrashIcon />, extra.action, extra.danger ? 'danger' : ''))}
+        </> : null}
+
         {(localView || contextPlaylistId) && <div className="ctx-sep" role="separator" />}
         {localView === 'cached' && item('清除此曲缓存', <TrashIcon />, () => ui.openModal({
           kind: 'confirmLibraryAction', title: '清除歌曲缓存？', label: '确认清除',

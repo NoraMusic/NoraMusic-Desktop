@@ -153,7 +153,7 @@ export const PlayerDock: React.FC = () => {
 
   const pendingStatusLabel =
     player.status === 'resolving'
-      ? '解析音源中…'
+      ? '准备播放中…'
       : player.status === 'loading'
         ? '加载音频中…'
         : player.status === 'buffering'
@@ -255,27 +255,19 @@ export const PlayerDock: React.FC = () => {
                 <span id="pb-title" className="ellipsis pb-title">
                   {track ? track.title : '未在播放'}
                 </span>
-                {track && (
-                  <span id="pb-q" className="pb-lossless mono">
-                    {qualityDisplayLabel(player.quality || track.qualityBadge)}
-                  </span>
-                )}
               </div>
               <div className="pb-sub-row">
                 <span id="pb-artist" className="ellipsis pb-artist">
                   {track ? track.artistText : '选择本地或曲库曲目开始播放'}
                 </span>
+                {track && (
+                  <span id="pb-q" className="pb-lossless mono">
+                    {qualityDisplayLabel(player.quality || track.qualityBadge)}
+                  </span>
+                )}
                 {pendingStatusLabel && (
                   <span className="unseekable-tag" role="status">
                     {pendingStatusLabel}
-                  </span>
-                )}
-                {track && !position.seekable && !pendingStatusLabel && (
-                  <span
-                    className="unseekable-tag"
-                    title={player.unseekableReason || '当前流不支持拖动进度'}
-                  >
-                    不可拖动
                   </span>
                 )}
               </div>

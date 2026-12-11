@@ -225,8 +225,8 @@ export const Topbar: React.FC = () => {
             type="button"
             className={`tb-src-btn ${sourceMenuOpen ? 'open' : ''}`}
             onClick={handleSourceMenu}
-            title="切换插件曲库源"
-            aria-label="筛选搜索曲库源"
+            title="切换搜索平台"
+            aria-label="切换搜索平台"
             aria-haspopup="listbox"
             aria-expanded={sourceMenuOpen}
           >

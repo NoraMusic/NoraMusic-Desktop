@@ -6,6 +6,12 @@ interface TrackMoveActions {
   down?: () => void;
 }
 
+export interface ContextMenuExtraItem {
+  label: string;
+  action: () => void;
+  danger?: boolean;
+}
+
 function contextMenuAnchor(event: React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>) {
   event.preventDefault();
   event.stopPropagation();
@@ -28,6 +34,7 @@ export type ContextMenuState =
       contextPlaylistId?: string;
       localView?: 'downloaded' | 'cached';
       move?: TrackMoveActions;
+      extraItems?: ContextMenuExtraItem[];
     }
   | {
       kind: 'playlist';
@@ -103,6 +110,7 @@ interface UIContextValue {
     contextPlaylistId?: string,
     localView?: 'downloaded' | 'cached',
     move?: TrackMoveActions,
+    extraItems?: ContextMenuExtraItem[],
   ) => void;
   openPlaylistContextMenu: (e: React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>, playlist: PlaylistSummary) => void;
 
@@ -178,7 +186,7 @@ export const UIProvider: React.FC<{ children: React.ReactNode }> = ({ children }
   const toggleQueue = useCallback(() => setQueueOpen((v) => !v), []);
 
   const openTrackContextMenu = useCallback(
-    (e: React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>, track: TrackSummary, contextPlaylistId?: string, localView?: 'downloaded' | 'cached', move?: TrackMoveActions) => {
+    (e: React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>, track: TrackSummary, contextPlaylistId?: string, localView?: 'downloaded' | 'cached', move?: TrackMoveActions, extraItems?: ContextMenuExtraItem[]) => {
       setSelectMenu(null);
       setContextMenu({
         kind: 'track',
@@ -187,6 +195,7 @@ export const UIProvider: React.FC<{ children: React.ReactNode }> = ({ children }
         contextPlaylistId,
         localView,
         move,
+        extraItems,
       });
     },
     []
