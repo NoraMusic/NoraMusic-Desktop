@@ -2606,8 +2606,9 @@ html[data-window-role="main"] {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  min-height: 26px;
-  margin-bottom: 12px;
+  min-height: 30px;
+  margin-bottom: 14px;
+  padding: 0 2px;
 }
 .sidebar .sb-win-bar .mac-lights {
   margin-bottom: 0;
@@ -2631,21 +2632,20 @@ html[data-window-role="main"] {
   background: rgba(255, 255, 255, 0.08);
 }
 
-.sidebar .sb-top {
-  padding: 0 2px 15px;
+.sidebar .sb-scroll {
+  gap: 18px;
+  padding-bottom: 8px;
 }
 
 .window.sidebar-collapsed .sidebar .sb-win-bar {
   flex-direction: column;
   align-items: center;
   gap: 10px;
-  margin-bottom: 10px;
+  margin-bottom: 12px;
+  padding: 0;
 }
 .window.sidebar-collapsed .sidebar .sb-win-bar .sb-toggle-btn {
   margin-left: 0;
-}
-.window.sidebar-collapsed .sidebar .sb-top {
-  padding: 0 0 12px;
 }
 
 .sidebar .sb-label {
@@ -2715,9 +2715,9 @@ html[data-window-role="main"] {
 }
 
 .sidebar .sb-playlist-cover {
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
   border: 1px solid rgba(0, 0, 0, 0.08);
   object-fit: cover;
   flex-shrink: 0;
@@ -2733,8 +2733,8 @@ html[data-window-role="main"] {
 }
 .sb-src-meta {
   width: 100%;
-  padding: 8px 10px;
-  border-radius: 10px;
+  padding: 7px 10px;
+  border-radius: 9px;
   border: 1px solid rgba(0, 0, 0, 0.07);
   background: rgba(255, 255, 255, 0.86);
   color: var(--text-1);
@@ -2770,7 +2770,11 @@ html[data-window-role="main"] {
   background: #22c55e;
   box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.18);
 }
-.sb-src-dot.expired {
+.sb-src-dot.warning {
+  background: #f59e0b;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.2);
+}
+.sb-src-dot.error {
   background: #ef4444;
   box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.2);
 }
@@ -2787,7 +2791,9 @@ html[data-window-role="main"] {
   font-weight: 600;
   color: #18181b;
   line-height: 1.3;
-  word-break: break-word;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 [data-theme="dark"] .sb-src-name {
   color: var(--text-1);
@@ -2797,8 +2803,17 @@ html[data-window-role="main"] {
   font-weight: 500;
   color: #8e8e93;
   line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.sb-src-sub.expired {
+.sb-src-sub.warning {
+  color: #d97706;
+}
+[data-theme="dark"] .sb-src-sub.warning {
+  color: #fbbf24;
+}
+.sb-src-sub.error {
   color: #e83b48;
 }
 .sb-src-chev {

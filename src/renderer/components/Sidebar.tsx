@@ -12,16 +12,58 @@ import { ChevRightIcon, GearIcon, PlusIcon } from './Icons';
 import { useStorage } from '../client/useStorage';
 import { useTogether } from '../client/useTogether';
 
-function formatSourceDisplay(raw: string): { label: string; expired: boolean } {
-  const expired = /[\[【]?(?:已)?过期[\]】]?|expired/i.test(raw);
+import type { MusicSourceDTO } from '../../shared';
+
+type SourceHealth = 'idle' | 'live' | 'warning' | 'error';
+
+function formatSourceLabel(raw: string): string {
   const cleaned = raw
-    .replace(/\s*[\[【]\s*(?:已)?过期\s*[\]】]?\s*/gi, '')
-    .replace(/\s*已过期\s*/gi, '')
+    .replace(/\s*[\[【]\s*(?:已)?过期\s*[\]】]\s*/gi, ' ')
+    .replace(/\s*已过期\s*/gi, ' ')
     .replace(/\s*[（(]([^()（）]+)[)）]\s*/g, ' · $1 ')
     .replace(/\s*·\s*$/, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
-  return { label: cleaned || raw, expired };
+  return cleaned || raw;
+}
+
+function getSourceStatus(source?: MusicSourceDTO): {
+  health: SourceHealth;
+  label: string;
+  subtitle: string;
+  title: string;
+} {
+  if (!source) {
+    return {
+      health: 'idle',
+      label: '未激活音源',
+      subtitle: '点击前往音源设置',
+      title: '切换或管理当前音源',
+    };
+  }
+  const label = formatSourceLabel(source.short || source.name);
+  if (source.pendingOrigins.length > 0 || source.handshakeStatus === 'needsPermission') {
+    return {
+      health: 'warning',
+      label,
+      subtitle: '待授权 · 点击处理',
+      title: `${source.name}（待授权，点击前往管理）`,
+    };
+  }
+  if (source.handshakeStatus === 'failed' || source.lastTest?.status === 'failed') {
+    return {
+      health: 'error',
+      label,
+      subtitle: '连接异常 · 点击管理',
+      title: `${source.name}（${source.lastTest?.message || '连接异常'}）`,
+    };
+  }
+  return {
+    health: 'live',
+    label,
+    subtitle: '运行正常 · 点击切换',
+    title: `${source.name}（运行正常，点击切换音源）`,
+  };
 }
 
 export const Sidebar: React.FC = () => {
@@ -36,7 +78,7 @@ export const Sidebar: React.FC = () => {
   const together = useTogether();
 
   const activeSource = sourcesSnap.sources.find((s) => s.active && s.supportedInV1);
-  const sourceDisplay = activeSource ? formatSourceDisplay(activeSource.short) : null;
+  const sourceStatus = getSourceStatus(activeSource);
   const updateCount = pluginsSnap.plugins.filter((p) => p.installed && p.hasUpdate).length;
   const activeDownloads = storage.downloads.filter(({ status }) => status === 'queued' || status === 'downloading').length;
   const customPlaylists = library.playlists.filter((playlist) => playlist.custom);
@@ -65,63 +107,52 @@ export const Sidebar: React.FC = () => {
 
   return (
     <aside id="sidebar" className="sidebar lg-surface" aria-label="主导航">
-      <div>
-        <div className="sb-win-bar">
-          <div className="mac-lights" role="group" aria-label="窗口控制">
-            <button
-              type="button"
-              className="dot dot-r"
-              onClick={handleWindowClose}
-              title="关闭窗口"
-              aria-label="关闭窗口"
-            />
-            <button
-              type="button"
-              className="dot dot-y"
-              onClick={() => void client.app.minimize()}
-              title="最小化窗口"
-              aria-label="最小化窗口"
-            />
-            <button
-              type="button"
-              className="dot dot-g"
-              onClick={() => ui.setFullPlay(!ui.fullPlay)}
-              title="切换全屏播放"
-              aria-label="切换全屏播放"
-            />
-          </div>
-
+      <div className="sb-win-bar">
+        <div className="mac-lights" role="group" aria-label="窗口控制">
           <button
             type="button"
-            className="ic-btn sb-toggle-btn"
-            onClick={ui.toggleSidebar}
-            title="折叠或展开侧边栏"
-            aria-label="折叠或展开侧边栏"
-          >
-            <svg
-              width="15"
-              height="15"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.75"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <rect x="3" y="4" width="18" height="16" rx="3" />
-              <path d="M9 4v16" />
-            </svg>
-          </button>
+            className="dot dot-r"
+            onClick={handleWindowClose}
+            title="关闭窗口"
+            aria-label="关闭窗口"
+          />
+          <button
+            type="button"
+            className="dot dot-y"
+            onClick={() => void client.app.minimize()}
+            title="最小化窗口"
+            aria-label="最小化窗口"
+          />
+          <button
+            type="button"
+            className="dot dot-g"
+            onClick={() => ui.setFullPlay(!ui.fullPlay)}
+            title="切换全屏播放"
+            aria-label="切换全屏播放"
+          />
         </div>
 
-        <div className="sb-top">
-          <div className="brand">
-            <span className="brand-icon" aria-hidden="true">
-              <img className="brand-logo-img" src="/assets/brand/logo.svg" alt="" />
-            </span>
-            <span className="brand-name">NoraMusic</span>
-          </div>
-        </div>
+        <button
+          type="button"
+          className="ic-btn sb-toggle-btn"
+          onClick={ui.toggleSidebar}
+          title="折叠或展开侧边栏"
+          aria-label="折叠或展开侧边栏"
+        >
+          <svg
+            width="15"
+            height="15"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.75"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <rect x="3" y="4" width="18" height="16" rx="3" />
+            <path d="M9 4v16" />
+          </svg>
+        </button>
       </div>
 
       <div className="sb-scroll">
@@ -321,24 +352,20 @@ export const Sidebar: React.FC = () => {
       <div className="sb-footer">
         <button
           type="button"
-          className={`sb-src-meta ${sourceDisplay?.expired ? 'expired' : ''}`}
+          className={`sb-src-meta ${sourceStatus.health}`}
           onClick={() => nav.openSettingsTab('sources')}
-          title="切换或管理当前音源"
+          title={sourceStatus.title}
         >
           <span
-            className={`sb-src-dot ${sourceDisplay ? (sourceDisplay.expired ? 'expired' : 'live') : 'idle'}`}
+            className={`sb-src-dot ${sourceStatus.health}`}
             aria-hidden="true"
           />
           <span className="sb-src-info">
             <span id="sb-live-txt" className="sb-src-name">
-              {sourceDisplay ? sourceDisplay.label : '未激活音源'}
+              {sourceStatus.label}
             </span>
-            <span className={`sb-src-sub ${sourceDisplay?.expired ? 'expired' : ''}`}>
-              {sourceDisplay
-                ? sourceDisplay.expired
-                  ? '已过期 · 点击管理'
-                  : '运行正常 · 点击切换'
-                : '点击前往音源设置'}
+            <span className={`sb-src-sub ${sourceStatus.health}`}>
+              {sourceStatus.subtitle}
             </span>
           </span>
           <span className="sb-src-chev" aria-hidden="true">
