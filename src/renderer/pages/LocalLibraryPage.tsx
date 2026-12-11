@@ -1,13 +1,22 @@
 import React, { useState } from 'react';
 import { GIB, QUALITY_CHOICES } from '../../shared/storageSettings';
+import type { TrackKey } from '../../shared';
 import { useDesktopClient, useDesktopSettings, useLibrarySnapshot } from '../client';
 import { useStorage } from '../client/useStorage';
 import { useUI } from '../state/UIContext';
 import { useNavigation } from '../state/NavigationContext';
 import { useTrackActions } from '../state/useTrackActions';
-import { TrackList } from '../components/TrackList';
+import { TrackStream } from '../components/TrackStream';
 import { requireResult } from '../components/LibraryDialogs';
 import { FolderPlusIcon, PlayIcon } from '../components/Icons';
+
+const STATUS_LABELS = {
+  queued: '等待下载',
+  downloading: '下载中',
+  completed: '已完成',
+  cancelled: '已取消',
+  failed: '失败',
+} as const;
 
 export const LocalLibraryPage: React.FC = () => {
   const client = useDesktopClient();
@@ -28,9 +37,7 @@ export const LocalLibraryPage: React.FC = () => {
   const cachedTracks = storage.cached;
   const downloadedTracks = [...new Map(storage.downloads.filter((task) => task.status === 'completed').map((task) => [task.track.id, task.track])).values()];
   const activeTasksCount = storage.downloads.filter((task) => task.status === 'queued' || task.status === 'downloading').length;
-  const statusLabels = { queued: '等待下载', downloading: '下载中', completed: '已完成', cancelled: '已取消', failed: '失败' };
   const bytes = (value: number) => value < 1024 ? `${value} B` : value < 1024 ** 2 ? `${(value / 1024).toFixed(1)} KiB` : `${(value / 1024 ** 2).toFixed(2)} MiB`;
-
 
   const handleImportLocalFolder = async () => {
     if (client.isElectron) {
@@ -56,6 +63,7 @@ export const LocalLibraryPage: React.FC = () => {
     });
     if (!res.ok) ui.showToast(res.error.message);
   };
+
   const scan = async (rootId?: string) => {
     setStartingScan(true);
     try {
@@ -64,9 +72,33 @@ export const LocalLibraryPage: React.FC = () => {
     } finally { setStartingScan(false); }
   };
 
+  const removeDownloads = (keys: TrackKey[]) => {
+    ui.openModal({
+      kind: 'confirmLibraryAction', title: '删除所选下载', label: '确认删除',
+      description: `将从磁盘删除这 ${keys.length} 首曲目的下载文件及其附带歌词。`,
+      confirm: async () => {
+        const { deleted } = requireResult(await client.storage.deleteDownloads(keys));
+        return `已删除 ${deleted} 个下载文件`;
+      },
+    });
+  };
+
+  const clearCached = (keys: TrackKey[]) => {
+    ui.openModal({
+      kind: 'confirmLibraryAction', title: '清除所选缓存', label: '确认清除',
+      description: `将删除这 ${keys.length} 首曲目的缓存文件。以后播放时可重新缓存。`,
+      confirm: async () => {
+        requireResult(await client.storage.clearCacheTracks(keys));
+        return `已清除所选 ${keys.length} 首的缓存`;
+      },
+    });
+  };
+
+  const showRoots = (tab === 'all' || tab === 'missing') && library.local.roots.length > 0;
+
   return (
-    <>
-      <div className="page-header">
+    <div className="ps-page local-page">
+      <header className="page-header">
         <h1 className="h1">本地资料库</h1>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <div className="seg-control" role="tablist" aria-label="本地与下载分类">
@@ -137,14 +169,14 @@ export const LocalLibraryPage: React.FC = () => {
             <span>导入本地目录</span>
           </button>
         </div>
-      </div>
+      </header>
 
-      {(tab === 'all' || tab === 'missing') && (
+      {showRoots && (
         <div className="local-roots-bar">
           <div className="local-root-chips">
             <span style={{ fontSize: 12, color: 'var(--text-3)' }}>已授权本地目录：</span>
-            {library.local.roots.length > 0 && <button type="button" className="btn" disabled={scanning}
-              onClick={() => void scan()}>全部重新扫描</button>}
+            <button type="button" className="btn" disabled={scanning}
+              onClick={() => void scan()}>全部重新扫描</button>
             {library.local.roots.map((root) => (
               <div key={root.rootId} className="local-root-chip">
                 <span>{root.displayName} · {root.trackCount} 首</span>
@@ -185,7 +217,7 @@ export const LocalLibraryPage: React.FC = () => {
 
       {tab === 'cached' && (
         <>
-          <div className="route-row" style={{ marginBottom: 14 }}>
+          <div className="route-row">
             <span style={{ fontSize: 13, color: 'var(--text-2)' }}>
               已缓存 <strong className="mono">{(storage.cacheBytes / GIB).toFixed(2)} GB</strong> /{' '}
               <span className="mono">{settings.cacheMaxGb} GB</span> · {cachedTracks.length} 首
@@ -203,97 +235,137 @@ export const LocalLibraryPage: React.FC = () => {
               清除缓存
             </button>
           </div>
-          <TrackList
+          <TrackStream
             key="cached"
             tracks={cachedTracks}
             localView="cached"
-            emptyText="暂无缓存曲目，播放流媒体歌曲后将自动缓存至本地"
+            batchRemoveLabel="批量清除缓存"
+            onBatchRemove={clearCached}
+            emptyText="播放过的歌曲会自动缓存到这里，下次离线也能听。"
           />
         </>
       )}
 
       {tab === 'downloaded' && (
-        <TrackList
+        <TrackStream
           key="downloaded"
           tracks={downloadedTracks}
           localView="downloaded"
-          emptyText="暂无已下载曲目，可在任意歌曲右键菜单或歌单页点击「下载音频」"
+          batchRemoveLabel="批量删除下载"
+          onBatchRemove={removeDownloads}
+          emptyText="在任意歌曲的菜单里选择「下载音频」，下载好的歌曲会出现在这里。"
         />
       )}
 
       {tab === 'tasks' && (
-        <div>
-          {storage.downloads.length === 0 ? (
-            <div className="plug-empty">
-              <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-1)' }}>
-                暂无下载任务
-              </div>
-              <div>
-                在任意曲目右键选择「下载音频」，或在歌单详情页点击「全部下载」即可添加到此处管理。
-              </div>
+        storage.downloads.length === 0 ? (
+          <div className="ps-empty-card">
+            <div className="ps-empty-icon" aria-hidden="true">
+              <PlayIcon size={22} />
             </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {storage.downloads.map((task) => {
-                const active = task.status === 'queued' || task.status === 'downloading';
-                const manage = async (action: 'retry' | 'cancel' | 'delete') => {
-                  const result = await client.storage.manageDownload(task.id, action);
-                  if (!result.ok) reportError(result.error, task.track);
-                  else if (action === 'delete') ui.showToast(`已删除《${task.track.title}》的下载任务`);
-                };
-                const requested = QUALITY_CHOICES.find((choice) => choice.value === task.requestedQuality)?.label;
-                const actual = QUALITY_CHOICES.find((choice) => choice.value === task.quality)?.label;
-                return <div key={task.id} className="route-row">
-                  <div className="t-thumb"><img className="img-fill" src={task.track.artwork.url} alt="" /></div>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div className="set-row-title ellipsis">{task.track.title} · {task.track.artistText}</div>
-                    <div className="set-row-sub">
-                      {statusLabels[task.status]} · {actual}
-                      {requested && requested !== actual && `（请求 ${requested}）`}
-                      {' · '}{bytes(task.receivedBytes)}{task.totalBytes ? ` / ${bytes(task.totalBytes)}` : ''}
-                    </div>
-                    {task.status === 'downloading' && <progress aria-label="下载进度" value={task.totalBytes ? Math.min(task.totalBytes, task.receivedBytes) : undefined} max={task.totalBytes ?? undefined} />}
-                    {task.message && <div className="set-row-sub" role="status">{task.message}</div>}
+            <h3>暂无下载任务</h3>
+            <p>在任意歌曲的菜单里选择「下载音频」，或在歌单页点「全部下载」。</p>
+          </div>
+        ) : (
+          <div className="dl-task-list">
+            {storage.downloads.map((task) => {
+              const active = task.status === 'queued' || task.status === 'downloading';
+              const manage = async (action: 'retry' | 'cancel' | 'delete') => {
+                const result = await client.storage.manageDownload(task.id, action);
+                if (!result.ok) reportError(result.error, task.track);
+                else if (action === 'delete') ui.showToast(`已删除《${task.track.title}》的下载任务`);
+              };
+              const requested = QUALITY_CHOICES.find((choice) => choice.value === task.requestedQuality)?.label;
+              const actual = QUALITY_CHOICES.find((choice) => choice.value === task.quality)?.label;
+              const size = task.totalBytes && task.receivedBytes !== task.totalBytes
+                ? `${bytes(task.receivedBytes)} / ${bytes(task.totalBytes)}`
+                : bytes(task.receivedBytes);
+              return (
+                <div key={task.id} className="dl-task">
+                  <div className="dl-task-cover">
+                    <img className="img-fill" src={task.track.artwork.url} alt="" />
                   </div>
-                  {active ? <button type="button" className="btn" onClick={() => void manage('cancel')}>取消</button> : <>
-                    {task.status === 'completed' ? <>
-                      <button type="button" className="ic-btn" aria-label={`播放 ${task.track.title}`} onClick={async () => {
-                      const result = await client.player.playTrack({ key: task.track.key });
-                      if (!result.ok) reportError(result.error, task.track);
-                      }}><PlayIcon size={13} /></button>
-                      <button type="button" className="btn" onClick={async () => {
-                        const result = await client.storage.revealDownload(task.id);
-                        if (!result.ok) reportError(result.error);
-                      }}>{revealLabel}</button>
-                    </> : <button type="button" className="btn" onClick={() => void manage('retry')}>重试</button>}
-                    <button type="button" className="btn" onClick={() => {
-                      if (task.status !== 'completed') { void manage('delete'); return; }
-                      ui.openModal({
-                        kind: 'confirmLibraryAction', title: '删除下载文件？', label: '确认删除',
-                        description: `将从磁盘删除《${task.track.title}》的这个下载版本及其附带歌词。`,
-                        confirm: async () => { requireResult(await client.storage.manageDownload(task.id, 'delete')); return '已删除下载文件'; },
-                      });
-                    }}>删除</button>
-                  </>}
-                </div>;
-              })}
-            </div>
-          )}
-        </div>
+                  <div className="dl-task-main">
+                    <div className="dl-task-title ellipsis">{task.track.title} · {task.track.artistText}</div>
+                    <div className="dl-task-sub ellipsis">
+                      {STATUS_LABELS[task.status]} · {actual}
+                      {requested && requested !== actual && `（请求 ${requested}）`}
+                      {' · '}{size}
+                    </div>
+                    {task.status === 'downloading' && (
+                      <progress
+                        aria-label="下载进度"
+                        value={task.totalBytes ? Math.min(task.totalBytes, task.receivedBytes) : undefined}
+                        max={task.totalBytes ?? undefined}
+                      />
+                    )}
+                    {task.message && <div className="dl-task-sub" role="status">{task.message}</div>}
+                  </div>
+                  <div className="dl-task-actions">
+                    {active ? (
+                      <button type="button" className="dl-task-btn" onClick={() => void manage('cancel')}>取消</button>
+                    ) : (
+                      <>
+                        {task.status === 'completed' ? (
+                          <>
+                            <button
+                              type="button"
+                              className="dl-task-play"
+                              aria-label={`播放 ${task.track.title}`}
+                              onClick={async () => {
+                                const result = await client.player.playTrack({ key: task.track.key });
+                                if (!result.ok) reportError(result.error, task.track);
+                              }}
+                            >
+                              <PlayIcon size={12} />
+                            </button>
+                            <button type="button" className="dl-task-btn" onClick={async () => {
+                              const result = await client.storage.revealDownload(task.id);
+                              if (!result.ok) reportError(result.error);
+                            }}>{revealLabel}</button>
+                          </>
+                        ) : (
+                          <button type="button" className="dl-task-btn" onClick={() => void manage('retry')}>重试</button>
+                        )}
+                        <button type="button" className="dl-task-btn danger" onClick={() => {
+                          if (task.status !== 'completed') { void manage('delete'); return; }
+                          ui.openModal({
+                            kind: 'confirmLibraryAction', title: '删除下载文件？', label: '确认删除',
+                            description: `将从磁盘删除《${task.track.title}》的这个下载版本及其附带歌词。`,
+                            confirm: async () => { requireResult(await client.storage.manageDownload(task.id, 'delete')); return '已删除下载文件'; },
+                          });
+                        }}>删除</button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )
       )}
 
       {(tab === 'all' || tab === 'missing') && (
-        <TrackList
-          key={tab}
-          tracks={tab === 'missing' ? missingTracks : localTracks}
-          showAudioSpecs
-          emptyText={
-            tab === 'missing'
-              ? '所有本地曲目路径均有效，没有缺失文件'
-              : '尚未导入本地音乐，点击右上角「导入本地目录」开始离线播放'
-          }
-        />
+        tab === 'all' && localTracks.length === 0 ? (
+          <div className="ps-empty-card">
+            <div className="ps-empty-icon" aria-hidden="true">
+              <FolderPlusIcon size={22} />
+            </div>
+            <h3>还没有本地音乐</h3>
+            <p>导入一个文件夹，里面的 MP3 / AAC / FLAC 就能离线播放。</p>
+            <button type="button" className="btn primary" onClick={() => void handleImportLocalFolder()}>
+              选择音乐文件夹
+            </button>
+          </div>
+        ) : (
+          <TrackStream
+            key={tab}
+            tracks={tab === 'missing' ? missingTracks : localTracks}
+            showSpecs
+            emptyText="所有本地曲目的路径都有效，没有缺失文件。"
+          />
+        )
       )}
-    </>
+    </div>
   );
 };

@@ -1,0 +1,518 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { TrackKey, TrackSummary } from '../../shared';
+import { useDesktopClient, usePlayerSnapshot } from '../client';
+import { useNavigation } from '../state/NavigationContext';
+import { useUI } from '../state/UIContext';
+import { ChevDownIcon, CloseIcon, formatDurationMs, MoreIcon, PlayIcon } from './Icons';
+import { requireResult } from './LibraryDialogs';
+
+type SortMode = 'default' | 'title' | 'artist' | 'duration';
+
+const SORT_LABELS: Record<Exclude<SortMode, 'default'>, string> = {
+  title: '按歌名',
+  artist: '按歌手',
+  duration: '按时长',
+};
+
+export interface TrackStreamProps {
+  tracks: TrackSummary[];
+  contextPlaylistId?: string;
+  localView?: 'downloaded' | 'cached';
+  canReorder?: boolean;
+  defaultSortLabel?: string;
+  emptyText?: string;
+  showSpecs?: boolean;
+  batchRemoveLabel?: string;
+  onBatchRemove?: (keys: TrackKey[]) => void;
+  onLoadMore?: () => void;
+  loadingMore?: boolean;
+  moreError?: string;
+  totalTracks?: number;
+}
+
+const FALLBACK_COVER = '/assets/desktop/cover-1.jpg';
+
+export const TrackStream: React.FC<TrackStreamProps> = ({
+  tracks,
+  contextPlaylistId,
+  localView,
+  canReorder = false,
+  defaultSortLabel = '默认顺序',
+  emptyText,
+  showSpecs = false,
+  batchRemoveLabel,
+  onBatchRemove,
+  onLoadMore,
+  loadingMore = false,
+  moreError,
+  totalTracks,
+}) => {
+  const client = useDesktopClient();
+  const player = usePlayerSnapshot();
+  const nav = useNavigation();
+  const ui = useUI();
+
+  const [query, setQuery] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [sortMode, setSortMode] = useState<SortMode>('default');
+  const [selecting, setSelecting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [working, setWorking] = useState(false);
+  const anchor = useRef<string | null>(null);
+  const reordering = useRef(false);
+
+  const sortItems = [
+    { value: 'default', label: defaultSortLabel },
+    { value: 'title', label: '按歌名 A–Z' },
+    { value: 'artist', label: '按歌手 A–Z' },
+    { value: 'duration', label: '按时长从短到长' },
+  ];
+  const sortLabel = sortMode === 'default' ? defaultSortLabel : SORT_LABELS[sortMode];
+
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    let list = tracks;
+    if (q) {
+      list = list.filter(
+        (track) =>
+          track.title.toLowerCase().includes(q) ||
+          track.artistText.toLowerCase().includes(q) ||
+          (track.album || '').toLowerCase().includes(q)
+      );
+    }
+    if (sortMode !== 'default') {
+      list = [...list].sort((a, b) => {
+        if (sortMode === 'title') return a.title.localeCompare(b.title, 'zh-CN');
+        if (sortMode === 'artist') return a.artistText.localeCompare(b.artistText, 'zh-CN');
+        return (a.durationMs ?? Number.MAX_SAFE_INTEGER) - (b.durationMs ?? Number.MAX_SAFE_INTEGER);
+      });
+    }
+    return list;
+  }, [query, sortMode, tracks]);
+
+  const trackById = useMemo(() => new Map(visible.map((track) => [track.id, track])), [visible]);
+  const selection = new Set(selectedIds.filter((id) => trackById.has(id)));
+  const selectedKeys = [...selection].map((id) => trackById.get(id)!.key);
+  const allSelected = visible.length > 0 && selection.size === visible.length;
+
+  const filtered = Boolean(query.trim()) || sortMode !== 'default';
+  const reorderEnabled = canReorder && !filtered && Boolean(contextPlaylistId);
+
+  const clear = () => {
+    setSelectedIds([]);
+    setSelecting(false);
+    anchor.current = null;
+  };
+  const selectAll = () => setSelectedIds(visible.map((track) => track.id));
+  const invertSelection = () =>
+    setSelectedIds(visible.filter((track) => !selection.has(track.id)).map((track) => track.id));
+
+  useEffect(() => {
+    if (!selecting) {
+      setSelectedIds([]);
+      anchor.current = null;
+    }
+  }, [selecting]);
+
+  useEffect(() => {
+    const ids = new Set(visible.map((track) => track.id));
+    setSelectedIds((previous) => (previous.every((id) => ids.has(id)) ? previous : previous.filter((id) => ids.has(id))));
+    if (anchor.current && !ids.has(anchor.current)) anchor.current = null;
+  }, [visible]);
+
+  useEffect(() => {
+    if (!selecting || ui.modal || ui.contextMenu || ui.selectMenu || ui.fullPlay || ui.queueOpen || ui.splashVisible) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') clear();
+    };
+    window.addEventListener('keydown', escape);
+    return () => window.removeEventListener('keydown', escape);
+  }, [selecting, ui.modal, ui.contextMenu, ui.selectMenu, ui.fullPlay, ui.queueOpen, ui.splashVisible]);
+
+  const select = (index: number, range = false, keep = true) => {
+    const id = visible[index].id;
+    const from = range ? visible.findIndex((track) => track.id === anchor.current) : -1;
+    setSelecting(true);
+    if (from >= 0) {
+      const ids = visible.slice(Math.min(from, index), Math.max(from, index) + 1).map((track) => track.id);
+      setSelectedIds((previous) => (keep ? [...new Set([...previous, ...ids])] : ids));
+    } else {
+      setSelectedIds((previous) => (previous.includes(id) ? previous.filter((value) => value !== id) : [...previous, id]));
+      anchor.current = id;
+    }
+  };
+
+  const reorder = async (from: number, to: number) => {
+    if (!reorderEnabled || !contextPlaylistId || reordering.current || from === to || to < 0 || to >= tracks.length) return;
+    const trackIds = tracks.map((track) => track.id);
+    trackIds.splice(to, 0, ...trackIds.splice(from, 1));
+    reordering.current = true;
+    try {
+      const result = await client.library.reorderPlaylist({ playlistId: contextPlaylistId, trackIds });
+      ui.showToast(result.ok ? `已移至第 ${to + 1} 首` : result.error.message);
+    } finally {
+      reordering.current = false;
+    }
+  };
+
+  const moveFor = (index: number) => {
+    if (!reorderEnabled || selecting) return undefined;
+    return {
+      up: index > 0 ? () => void reorder(index, index - 1) : undefined,
+      down: index < visible.length - 1 ? () => void reorder(index, index + 1) : undefined,
+    };
+  };
+
+  const relocate = async (track: TrackSummary) => {
+    if (track.key.kind !== 'local') return;
+    if (client.isElectron) {
+      const res = await client.library.relocateLocalFile({ fileId: track.key.fileId });
+      ui.showToast(res.ok ? `已重新定位「${track.title}」，原收藏与歌单引用已保留` : res.error.message);
+      return;
+    }
+    ui.openModal({
+      kind: 'relocateLocalFile',
+      fileId: track.key.fileId,
+      trackTitle: track.title,
+      oldPath: track.localDisplayPath,
+    });
+  };
+
+  const playFrom = async (index: number) => {
+    const track = visible[index];
+    if (!track) return;
+    if (track.key.kind === 'local' && track.localFileMissing) {
+      await relocate(track);
+      return;
+    }
+    if (player.track?.id === track.id) {
+      await client.player.togglePlay();
+      return;
+    }
+    const res = await client.player.playTrackList({ keys: visible.map((item) => item.key), startIndex: index });
+    if (!res.ok) {
+      ui.showToast(res.error.message);
+      if (res.error.action === 'chooseSource') nav.openSettingsTab('sources');
+    }
+  };
+
+  const enqueueSelected = async () => {
+    setWorking(true);
+    try {
+      requireResult(await client.queue.enqueueBatch({ keys: selectedKeys, commandId: crypto.randomUUID() }));
+      ui.showToast(`已将 ${selectedKeys.length} 首加入下一首播放`);
+    } catch (error) {
+      ui.showToast(error instanceof Error ? error.message : '操作失败，请重试。');
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const openMenu = (
+    event: React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>,
+    track: TrackSummary,
+    index: number
+  ) => {
+    ui.openTrackContextMenu(event, track, contextPlaylistId, localView, moveFor(index));
+  };
+
+  const handleRowClick = (event: React.MouseEvent<HTMLElement>, index: number) => {
+    if (selecting || event.metaKey || event.ctrlKey || event.shiftKey) {
+      select(index, event.shiftKey, event.metaKey || event.ctrlKey);
+      return;
+    }
+    void playFrom(index);
+  };
+
+  if (tracks.length === 0) {
+    return emptyText ? (
+      <div className="ps-empty-card">
+        <div className="ps-empty-icon" aria-hidden="true">
+          <PlayIcon size={22} />
+        </div>
+        <p>{emptyText}</p>
+      </div>
+    ) : null;
+  }
+
+  const searchVisible = searchOpen || query.length > 0;
+
+  return (
+    <>
+      <div className="ps-toolbar">
+        <button
+          type="button"
+          className={`ps-sort ${sortMode !== 'default' ? 'active' : ''}`}
+          aria-label="排序方式"
+          onClick={(event) => {
+            event.stopPropagation();
+            ui.openSelectMenu(event.currentTarget, sortItems, sortMode, (next) => setSortMode(next as SortMode));
+          }}
+        >
+          <span>{sortLabel}</span>
+          <ChevDownIcon size={11} />
+        </button>
+
+        <div className="ps-toolbar-right">
+          {searchVisible ? (
+            <div className="ps-search">
+              <svg
+                className="ps-search-ic"
+                width="13"
+                height="13"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="11" cy="11" r="7" />
+                <path d="M20 20l-3.5-3.5" />
+              </svg>
+              <input
+                type="text"
+                className="ps-search-input"
+                autoFocus
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="筛选歌曲、歌手..."
+                aria-label="筛选歌曲、歌手"
+              />
+              <button
+                type="button"
+                className="ps-search-clear"
+                onClick={() => {
+                  setQuery('');
+                  setSearchOpen(false);
+                }}
+                aria-label="关闭筛选"
+              >
+                <CloseIcon size={11} />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="ps-search-btn"
+              onClick={() => setSearchOpen(true)}
+              title="筛选"
+              aria-label="筛选歌曲、歌手"
+            >
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="11" cy="11" r="7" />
+                <path d="M20 20l-3.5-3.5" />
+              </svg>
+            </button>
+          )}
+
+          <button
+            type="button"
+            className={`ps-multi ${selecting ? 'active' : ''}`}
+            aria-pressed={selecting}
+            onClick={() => (selecting ? clear() : setSelecting(true))}
+          >
+            多选
+          </button>
+        </div>
+      </div>
+
+      {selection.size > 0 && (
+        <div className="track-batch-bar" role="group" aria-label="批量操作">
+          <div className="track-batch-meta">
+            <strong role="status">已选 {selection.size} 首</strong>
+            <button className="btn" type="button" onClick={selectAll} disabled={allSelected}>
+              全选
+            </button>
+            <button className="btn" type="button" onClick={invertSelection}>
+              反选
+            </button>
+            <button className="btn" type="button" onClick={clear}>
+              取消
+            </button>
+          </div>
+          <div className="track-batch-actions">
+            <button className="btn tinted" type="button" disabled={working} onClick={() => void enqueueSelected()}>
+              下一首播放
+            </button>
+            <button className="btn" type="button" onClick={() => ui.openModal({ kind: 'batchPlaylist', keys: selectedKeys })}>
+              添加到歌单
+            </button>
+            <button className="btn" type="button" onClick={() => ui.openModal({ kind: 'batchDownload', keys: selectedKeys })}>
+              批量下载
+            </button>
+            {onBatchRemove && batchRemoveLabel && (
+              <button
+                className="danger-btn"
+                type="button"
+                onClick={() => {
+                  onBatchRemove(selectedKeys);
+                  clear();
+                }}
+              >
+                {batchRemoveLabel}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {visible.length === 0 ? (
+        <div className="recent-filter-empty">
+          <span>没有找到匹配当前筛选条件的歌曲</span>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              setQuery('');
+              setSearchOpen(false);
+              setSortMode('default');
+            }}
+          >
+            清除筛选
+          </button>
+        </div>
+      ) : (
+        <ul className="ts-list" role="list" aria-label="曲目列表">
+          {visible.map((track, index) => {
+            const isCurrent = player.track?.id === track.id;
+            const isPlaying = isCurrent && player.status === 'playing';
+            const checked = selection.has(track.id);
+            const artist = track.artistText || '未知歌手';
+            const spec = showSpecs ? [track.qualityBadge, track.srLabel].filter(Boolean).join(' · ') : '';
+            const move = moveFor(index);
+            return (
+              <li
+                key={track.id}
+                role="listitem"
+                tabIndex={0}
+                className={`ts-row${isCurrent ? ' is-current' : ''}${checked ? ' is-selected' : ''}`}
+                onClick={(event) => handleRowClick(event, index)}
+                onContextMenu={(event) => openMenu(event, track, index)}
+                onKeyDown={(event) => {
+                  if (move && event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+                    event.preventDefault();
+                    (event.key === 'ArrowUp' ? move.up : move.down)?.();
+                    return;
+                  }
+                  if (event.target !== event.currentTarget) return;
+                  const modified = selecting || event.ctrlKey || event.metaKey || event.shiftKey;
+                  if (event.key === 'Enter' || (event.key === ' ' && modified)) {
+                    event.preventDefault();
+                    if (modified) select(index, event.shiftKey, event.ctrlKey || event.metaKey);
+                    else void playFrom(index);
+                  } else if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+                    openMenu(event, track, index);
+                  }
+                }}
+              >
+                <button
+                  type="button"
+                  className="ts-row-art"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    handleRowClick(event, index);
+                  }}
+                  aria-label={`播放「${track.title}」`}
+                >
+                  <img
+                    className="img-fill"
+                    src={track.artwork.url || FALLBACK_COVER}
+                    alt=""
+                    loading="lazy"
+                    decoding="async"
+                  />
+                  <span className={`ts-row-overlay${isPlaying ? ' is-playing' : ''}`} aria-hidden="true">
+                    {isPlaying ? (
+                      <span className="recent-eq-bars is-live">
+                        <i />
+                        <i />
+                        <i />
+                      </span>
+                    ) : (
+                      <PlayIcon size={14} />
+                    )}
+                  </span>
+                  {checked && (
+                    <span className="ts-row-check" aria-hidden="true">
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+                        <polyline points="20 6 9 17 4 12" />
+                      </svg>
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  className="ts-row-main"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    handleRowClick(event, index);
+                  }}
+                >
+                  <span className="ts-row-title ellipsis" title={track.title}>
+                    {track.title}
+                  </span>
+                  <span className="ts-row-artist ellipsis" title={artist}>
+                    {artist}
+                  </span>
+                </button>
+
+                <span className="ts-row-album ellipsis" title={track.album || ''}>
+                  {track.album || ''}
+                </span>
+
+                <div className="ts-row-right">
+                  {track.localFileMissing && <span className="ts-row-missing">文件缺失 · 点击重定位</span>}
+                  {spec && (
+                    <span className="ts-row-spec ellipsis" title={spec}>
+                      {spec}
+                    </span>
+                  )}
+                  <span className="ts-row-dur mono">{formatDurationMs(track.durationMs)}</span>
+
+                  <button
+                    type="button"
+                    className="ts-row-more"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      openMenu(event, track, index);
+                    }}
+                    title="更多操作"
+                    aria-label={`更多操作：${track.title}`}
+                  >
+                    <MoreIcon size={13} />
+                  </button>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      {onLoadMore && (
+        <div className="ps-more">
+          {moreError && (
+            <span className="ps-more-error" role="alert">
+              {moreError}
+            </span>
+          )}
+          <button type="button" className="btn" onClick={onLoadMore} disabled={loadingMore}>
+            {loadingMore ? '正在加载歌曲…' : moreError ? '重试加载更多歌曲' : `加载更多歌曲（${tracks.length} / ${totalTracks || '…'}）`}
+          </button>
+        </div>
+      )}
+    </>
+  );
+};
