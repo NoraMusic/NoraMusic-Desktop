@@ -800,6 +800,25 @@ export const SettingsPage: React.FC = () => {
           <div className="set-card">
             <div className="set-row">
               <div>
+                <div className="set-row-title">桌面歌词样式</div>
+                <div className="set-row-sub">玻璃质感底板、悬浮无底或紧凑单行的浮窗外观</div>
+              </div>
+              <div className="seg-control">
+                {(['glass', 'float', 'compact'] as const).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    className={`seg-tab ${settings.dlStyle === st ? 'active' : ''}`}
+                    onClick={() => patchSettings({ dlStyle: st })}
+                  >
+                    {st === 'glass' ? '玻璃' : st === 'float' ? '悬浮' : '紧凑'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="set-row">
+              <div>
                 <div className="set-row-title">歌词字号</div>
                 <div className="set-row-sub">范围 16px – 44px，实时作用于预览与桌面歌词</div>
               </div>
@@ -807,7 +826,10 @@ export const SettingsPage: React.FC = () => {
                 <button
                   type="button"
                   aria-label="减小字号"
-                  onClick={() => patchSettings({ lrcSize: Math.max(16, settings.lrcSize - 2) })}
+                  onClick={() => {
+                    const next = Math.max(16, settings.lrcSize - 2);
+                    patchSettings({ lrcSize: next, dlFontSize: next });
+                  }}
                 >
                   −
                 </button>
@@ -815,7 +837,10 @@ export const SettingsPage: React.FC = () => {
                 <button
                   type="button"
                   aria-label="增大字号"
-                  onClick={() => patchSettings({ lrcSize: Math.min(44, settings.lrcSize + 2) })}
+                  onClick={() => {
+                    const next = Math.min(44, settings.lrcSize + 2);
+                    patchSettings({ lrcSize: next, dlFontSize: next });
+                  }}
                 >
                   +
                 </button>
@@ -855,7 +880,7 @@ export const SettingsPage: React.FC = () => {
                     key={al}
                     type="button"
                     className={`seg-tab ${settings.lrcAlign === al ? 'active' : ''}`}
-                    onClick={() => patchSettings({ lrcAlign: al })}
+                    onClick={() => patchSettings({ lrcAlign: al, dlAlign: al })}
                   >
                     {al === 'left' ? '居左' : al === 'center' ? '居中' : '居右'}
                   </button>
@@ -995,7 +1020,13 @@ export const SettingsPage: React.FC = () => {
                 role="switch"
                 aria-checked={settings.lrcShowTrans}
                 className={`switch ${settings.lrcShowTrans ? 'on' : ''}`}
-                onClick={() => patchSettings({ lrcShowTrans: !settings.lrcShowTrans })}
+                onClick={() => {
+                  const next = !settings.lrcShowTrans;
+                  patchSettings({
+                    lrcShowTrans: next,
+                    dlSubMode: next ? 'trans' : settings.lrcDoubleLine ? 'next' : 'none',
+                  });
+                }}
               />
             </div>
 
@@ -1009,7 +1040,13 @@ export const SettingsPage: React.FC = () => {
                 role="switch"
                 aria-checked={settings.lrcDoubleLine}
                 className={`switch ${settings.lrcDoubleLine ? 'on' : ''}`}
-                onClick={() => patchSettings({ lrcDoubleLine: !settings.lrcDoubleLine })}
+                onClick={() => {
+                  const next = !settings.lrcDoubleLine;
+                  patchSettings({
+                    lrcDoubleLine: next,
+                    dlSubMode: settings.lrcShowTrans ? 'trans' : next ? 'next' : 'none',
+                  });
+                }}
               />
             </div>
 

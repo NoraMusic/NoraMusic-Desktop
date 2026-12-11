@@ -132,6 +132,7 @@ export interface DesktopClient {
     removeRoot(input: { rootId: string }): Promise<Result<LibrarySnapshot>>;
     relocateLocalFile(input: { fileId: string; newDisplayPath?: string }): Promise<Result<LibrarySnapshot>>;
     revealLocalFile(key: Extract<TrackKey, { kind: 'local' }>): Promise<Result<void>>;
+    removeRecent(input: { playId: string }): Promise<Result<LibrarySnapshot>>;
   };
 
   together: {

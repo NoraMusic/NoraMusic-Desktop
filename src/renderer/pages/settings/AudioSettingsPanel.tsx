@@ -474,7 +474,7 @@ export const AudioSettingsPanel: React.FC = () => {
                   </button>
                 ))}
               </div>
-              <div className="fx-hint">模拟 5.1 / 7.1 虚拟声场与环境混响。</div>
+              <div className="fx-hint">立体声虚拟声场扩展与环境混响（双声道输出）。</div>
             </div>
           </div>
 

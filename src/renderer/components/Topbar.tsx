@@ -96,14 +96,17 @@ export const Topbar: React.FC = () => {
     (p) => p.kind === 'catalog' && p.installed && p.desiredEnabled && p.state === 'ready'
   );
   const requestedSourceId = nav.view === 'discover' ? nav.discoverPlugin : nav.searchSource;
+  const searchingAll = nav.view === 'search' && nav.searchSource === 'all';
   const selectedPlugin =
     activeCatalogPlugins.find((p) => p.id === requestedSourceId) ?? activeCatalogPlugins[0];
   const effectiveSourceId = selectedPlugin?.id ?? '';
-  const sourceVisual = getCatalogSourceVisual(selectedPlugin);
+  const sourceVisual = searchingAll
+    ? { label: '全部曲库', glyph: '全', color: 'var(--accent-vivid)' }
+    : getCatalogSourceVisual(selectedPlugin);
 
   const submitSearch = (query: string, source?: string) => {
     cancelSearchDebounce();
-    nav.openSearch(query, source ?? effectiveSourceId);
+    nav.openSearch(query, source ?? (searchingAll ? 'all' : effectiveSourceId));
   };
 
   const handleInputChange = (val: string) => {
@@ -301,7 +304,7 @@ export const Topbar: React.FC = () => {
             <div className="tb-src-menu" role="listbox" aria-label="切换曲库源">
               {activeCatalogPlugins.map((plugin) => {
                 const visual = getCatalogSourceVisual(plugin);
-                const isSelected = plugin.id === effectiveSourceId;
+                const isSelected = !searchingAll && plugin.id === effectiveSourceId;
                 return (
                   <button
                     key={plugin.id}

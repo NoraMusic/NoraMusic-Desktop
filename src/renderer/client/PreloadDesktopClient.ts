@@ -112,6 +112,7 @@ export class PreloadDesktopClient implements DesktopClient {
     removeRoot: (input) => this.bridge.invoke('library:removeRoot', input),
     relocateLocalFile: (input) => this.bridge.invoke<LibrarySnapshot>('library:relocateLocalFile', input),
     revealLocalFile: (key) => this.bridge.invoke('library:revealLocalFile', { key }),
+    removeRecent: (input) => this.bridge.invoke<LibrarySnapshot>('library:removeRecent', input),
   };
 
   together: DesktopClient['together'] = {

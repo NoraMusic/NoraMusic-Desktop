@@ -72,6 +72,7 @@ export const IPC_CHANNELS = [
   'library:rescanRoot', 'library:removeRoot',
   'library:relocateLocalFile',
   'library:revealLocalFile',
+  'library:removeRecent',
   'catalog:search',
   'catalog:cancelSearch',
   'catalog:getHome',
@@ -260,6 +261,9 @@ function validatePayload(channel: IpcChannel, payload: unknown): Result<void> {
       break;
     case 'library:removeRoot':
       if (!hasOnlyFields(payload, ['rootId'], (v) => isOpaqueId(v.rootId))) return badLibraryInput();
+      break;
+    case 'library:removeRecent':
+      if (!hasOnlyFields(payload, ['playId'], (v) => isBoundedString(v.playId, 128))) return badLibraryInput();
       break;
     case 'storage:clearCacheTracks': case 'storage:deleteDownloads':
       if (!hasOnlyFields(payload, ['keys'], (v) => keyBatch(v.keys))) return badLibraryInput();

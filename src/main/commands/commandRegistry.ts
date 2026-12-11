@@ -426,6 +426,9 @@ export class CommandRegistry {
       show(path);
       return { ok: true, data: undefined };
     });
+    this.register('library:removeRecent', async (payload) => ({
+      ok: true, data: await this.library.removeRecent(text(record(payload).playId)),
+    }));
   }
 
   private registerCatalogCommands(): void {

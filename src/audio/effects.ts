@@ -19,6 +19,11 @@ export class AudioEffects {
   private readonly dry = this.context.createGain();
   private readonly wet = this.context.createGain();
   private readonly reverb = this.context.createConvolver();
+  private readonly widen = this.context.createGain();
+  private readonly widenSplit = this.context.createChannelSplitter(2);
+  private readonly widenMerge = this.context.createChannelMerger(2);
+  private readonly widenDelay = [0, 1].map(() => this.context.createDelay(0.05));
+  private readonly widenCross = [0, 1].map(() => this.context.createGain());
   private readonly pan = this.context.createStereoPanner();
   private readonly compressor = this.context.createDynamicsCompressor();
   private readonly compensation = this.context.createGain();
@@ -34,9 +39,24 @@ export class AudioEffects {
     this.bass.frequency.value = 105;
     this.wet.gain.value = 0;
     this.compressor.ratio.value = 1;
-    chain(this.context.createMediaElementSource(element), this.envelope, ...this.equalizer, this.bass, this.dry, this.pan,
-      this.compressor, this.compensation, this.analyser, this.main, this.context.destination);
-    chain(this.bass, this.reverb, this.wet, this.pan);
+    this.widen.channelCount = 2;
+    this.widen.channelCountMode = 'explicit';
+    this.widen.channelInterpretation = 'speakers';
+    this.widenDelay.forEach((delay) => { delay.delayTime.value = 0.012; });
+    this.widenCross.forEach((gain) => { gain.gain.value = 0; });
+    chain(this.context.createMediaElementSource(element), this.envelope, ...this.equalizer, this.bass, this.dry, this.widen);
+    this.widen.connect(this.widenSplit);
+    this.widenSplit.connect(this.widenMerge, 0, 0);
+    this.widenSplit.connect(this.widenMerge, 1, 1);
+    // Out-of-phase cross feed with a short delay widens the stereo image beyond the source material.
+    this.widenSplit.connect(this.widenDelay[0], 1);
+    this.widenDelay[0].connect(this.widenCross[0]);
+    this.widenCross[0].connect(this.widenMerge, 0, 0);
+    this.widenSplit.connect(this.widenDelay[1], 0);
+    this.widenDelay[1].connect(this.widenCross[1]);
+    this.widenCross[1].connect(this.widenMerge, 0, 1);
+    chain(this.widenMerge, this.pan, this.compressor, this.compensation, this.analyser, this.main, this.context.destination);
+    chain(this.bass, this.reverb, this.wet, this.widen);
   }
 
   async select(id: string): Promise<void> {
@@ -73,8 +93,11 @@ export class AudioEffects {
     const buffer = this.rooms.get(room);
     if (buffer && this.reverb.buffer !== buffer) this.reverb.buffer = buffer;
     const wet = { 关闭: 0, 小房间: 0.13, 中厅堂: 0.2, 大教堂: 0.29 }[room];
+    const width = { 关闭: 0, 小房间: 0.16, 中厅堂: 0.22, 大教堂: 0.28 }[room];
     set(this.dry.gain, 1 - wet * 0.6);
     set(this.wet.gain, wet);
+    set(this.widenCross[0].gain, -width);
+    set(this.widenCross[1].gain, -width);
     set(this.pan.pan, settings.fxBalanceOn ? settings.fxBalanceVal / 100 : 0);
     const [threshold, ratio, makeUp] = settings.fxLoudnessOn
       ? { 轻度: [-14, 1.7, 1.8], 标准: [-21, 2.75, 3.4], 强力: [-28, 5, 5] }[settings.fxLoudnessLevel]

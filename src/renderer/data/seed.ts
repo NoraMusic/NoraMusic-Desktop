@@ -189,6 +189,7 @@ export const LOCAL_SHORTCUTS = [
 ];
 
 export const LRC_FONT_OPTIONS = [
+  { id: 'system-ui', label: '系统默认', family: 'system-ui, -apple-system, "Segoe UI", sans-serif' },
   { id: 'PingFangSC-Semibold', label: '苹方中粗', family: '"PingFang SC", "Hiragino Sans GB"' },
   { id: 'SFProDisplay', label: 'SF Pro Display', family: '"SF Pro Display", -apple-system' },
   { id: 'SegoeUI', label: 'Segoe UI Variable', family: '"Segoe UI Variable", "Microsoft YaHei UI"' },

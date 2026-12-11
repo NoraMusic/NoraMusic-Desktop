@@ -265,7 +265,12 @@ export const StorageSettingsPanel: React.FC = () => {
         </div>
         <div className="set-card">
           <div className="set-row">
-            <span className="set-row-title">写入基础 ID3 / Vorbis 标签（曲名、歌手、专辑）</span>
+            <div>
+              <div className="set-row-title">写入基础 ID3 / Vorbis 标签（曲名、歌手、专辑）</div>
+              <div className="set-row-sub">
+                仅 MP3 / FLAC 支持写入标签；M4A、OGG、WAV、AAC 会保留原标签并在下载任务中提示
+              </div>
+            </div>
             <button
               type="button"
               role="switch"

@@ -1156,6 +1156,15 @@ export class MemoryDesktopClient implements DesktopClient {
       this.emit('library.changed', snap);
       return ok(snap);
     },
+    removeRecent: async ({ playId }) => {
+      const entry = this.playHistory.find((item) => item.playId === playId);
+      if (!entry) return fail({ code: 'UNKNOWN', message: '这条播放记录已不存在。', retryable: true });
+      this.playHistory = this.playHistory.filter((item) => item.track.id !== entry.track.id);
+      const snapshot = this.buildLibrarySnapshot();
+      this.emit('library.changed', snapshot);
+      this.savePersisted();
+      return ok(snapshot);
+    },
   };
 
   private editPreviewPlaylist(playlistId: string, keys: TrackKey[], add: boolean): Result<PlaylistBatchResult> {

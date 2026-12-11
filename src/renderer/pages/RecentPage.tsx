@@ -64,16 +64,13 @@ export const RecentPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<FilterTab>('all');
   const [query, setQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
-  const [removedPlayIds, setRemovedPlayIds] = useState<string[]>([]);
 
   const now = new Date();
   const favSet = useMemo(() => new Set(library.favoriteTrackIds), [library.favoriteTrackIds]);
-  const removedSet = useMemo(() => new Set(removedPlayIds), [removedPlayIds]);
 
   const enrichedEntries = useMemo(
     () =>
       library.recentHistory
-        .filter((entry) => !removedSet.has(entry.playId))
         .map((entry) => {
           const isCurrent = player.track?.id === entry.track.id;
           return {
@@ -87,7 +84,7 @@ export const RecentPage: React.FC = () => {
             coverUrl: entry.track.artwork.url || '/assets/desktop/cover-1.jpg',
           };
         }),
-    [favSet, library.recentHistory, player.status, player.track?.id, removedSet]
+    [favSet, library.recentHistory, player.status, player.track?.id]
   );
 
   const latest = useMemo(
@@ -182,9 +179,9 @@ export const RecentPage: React.FC = () => {
     });
   };
 
-  const removeEntry = (entry: PlayHistoryEntry) => {
-    setRemovedPlayIds((prev) => (prev.includes(entry.playId) ? prev : [...prev, entry.playId]));
-    ui.showToast(`已从最近播放移除「${entry.track.title}」`);
+  const removeEntry = async (entry: PlayHistoryEntry) => {
+    const result = await client.library.removeRecent({ playId: entry.playId });
+    ui.showToast(result.ok ? `已从最近播放移除「${entry.track.title}」` : result.error.message);
   };
 
   const openMenu = (
@@ -192,7 +189,7 @@ export const RecentPage: React.FC = () => {
     item: (typeof enrichedEntries)[number]
   ) => {
     ui.openTrackContextMenu(event, item.entry.track, undefined, undefined, undefined, [
-      { label: '从最近播放移除', danger: true, action: () => removeEntry(item.entry) },
+      { label: '从最近播放移除', danger: true, action: () => void removeEntry(item.entry) },
     ]);
   };
 

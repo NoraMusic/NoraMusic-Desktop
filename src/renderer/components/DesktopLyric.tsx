@@ -151,7 +151,7 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
 
   const wrapClasses = [
     'desktop-lyric-wrap',
-    'style-float',
+    `style-${settings.dlStyle}`,
     locked ? 'locked' : '',
     isPlaying ? 'playing' : 'paused',
     settings.dlUseCustomStyle ? 'custom-style' : '',
@@ -182,15 +182,31 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
     fontFamily: fontStack,
   };
 
+  const textColStyle: React.CSSProperties | undefined = settings.lrcMaskOn
+    ? {
+        background: settings.lrcMaskColor || 'rgba(0, 0, 0, 0.32)',
+        padding: '10px 18px',
+        borderRadius: 12,
+      }
+    : undefined;
+
+  const songInfo = settings.lrcAlwaysSongInfo && track
+    ? `${track.title}${track.artistText ? ` — ${track.artistText}` : ''}`
+    : '';
+
   const cycleSubMode = () => {
     const idx = SUB_MODE_ORDER.indexOf(settings.dlSubMode);
     const next = SUB_MODE_ORDER[(idx + 1) % SUB_MODE_ORDER.length];
-    void client.settings.patch({ dlSubMode: next });
+    void client.settings.patch({
+      dlSubMode: next,
+      lrcShowTrans: next === 'trans',
+      lrcDoubleLine: next === 'next',
+    });
   };
 
   const stepFont = (delta: number) => {
-    const next = Math.max(15, Math.min(44, settings.dlFontSize + delta));
-    void client.settings.patch({ dlFontSize: next });
+    const next = Math.max(16, Math.min(44, settings.dlFontSize + delta));
+    void client.settings.patch({ dlFontSize: next, lrcSize: next });
   };
 
   return (
@@ -302,7 +318,12 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
           }
         }}
       >
-        <div className="dl-text-col">
+        <div className="dl-text-col" style={textColStyle}>
+          {songInfo && (
+            <div className="dl-song" style={{ fontFamily: fontStack }}>
+              {songInfo}
+            </div>
+          )}
           <div
             key={`${lyrics.playId}-${displayIdx}`}
             className={`dl-main no-sweep ${settings.lrcAnim ? 'lyric-enter' : ''}`}

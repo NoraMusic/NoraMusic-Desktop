@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { TrackSummary } from '../../shared';
+import type { CatalogScope, TrackSummary } from '../../shared';
 import {
   useCatalogSearchState,
   useDesktopClient,
@@ -43,21 +43,29 @@ export const SearchPage: React.FC = () => {
   );
   const favSet = useMemo(() => new Set(library.favoriteTrackIds), [library.favoriteTrackIds]);
 
-  const selectedPlugin = activeCatalogs.find((p) => p.id === nav.searchSource) ?? activeCatalogs[0];
+  const allSources = nav.searchSource === 'all';
+  const selectedPlugin = allSources
+    ? undefined
+    : activeCatalogs.find((p) => p.id === nav.searchSource) ?? activeCatalogs[0];
   const source = selectedPlugin?.id ?? '';
   const query = nav.searchQuery.trim();
   const catalogKey = selectedPlugin?.id ?? '';
+  const sourceLabel = allSources ? '全部曲库' : getCatalogSourceVisual(selectedPlugin).label;
+  const scope = useMemo<CatalogScope>(
+    () => (allSources ? { kind: 'all' } : { kind: 'plugin', pluginId: source }),
+    [allSources, source]
+  );
   const searchState =
     snapshot?.query === query &&
-    snapshot.scope.kind === 'plugin' &&
-    snapshot.scope.pluginId === source
+    (allSources
+      ? snapshot.scope.kind === 'all'
+      : snapshot.scope.kind === 'plugin' && snapshot.scope.pluginId === source)
       ? snapshot
       : null;
 
   const runSearch = useCallback(
     (cursor: string | null = null, retryPluginId?: string) => {
-      if (!source) return;
-      const scope = { kind: 'plugin', pluginId: source } as const;
+      if (!allSources && !source) return;
       void client.catalog.search({
         query,
         scope,
@@ -66,18 +74,18 @@ export const SearchPage: React.FC = () => {
         retryPluginId,
       });
     },
-    [client, query, source]
+    [client, query, scope, allSources, source]
   );
 
   useEffect(() => {
-    if (nav.searchSource !== source) nav.setSearchSource(source);
-    if (!source) return;
-    const key = JSON.stringify([query, source, catalogKey]);
+    if (!allSources && nav.searchSource !== source) nav.setSearchSource(source);
+    if (!allSources && !source) return;
+    const key = JSON.stringify([query, allSources ? 'all' : source, catalogKey]);
     if (lastInitialSearch.current === key) return;
     lastInitialSearch.current = key;
     setSelectedIds([]);
     runSearch();
-  }, [nav.searchSource, nav.setSearchSource, source, query, catalogKey, runSearch]);
+  }, [nav.searchSource, nav.setSearchSource, source, query, catalogKey, allSources, runSearch]);
 
   useEffect(() => {
     if (!batchMode) setSelectedIds([]);
@@ -86,7 +94,7 @@ export const SearchPage: React.FC = () => {
   const items = searchState?.items ?? [];
   const providers = searchState?.providers ?? [];
   const failedProvider = providers.find((p) => p.status === 'error');
-  const isSearching = Boolean(source && query && !searchState?.finished);
+  const isSearching = Boolean((allSources || source) && query && !searchState?.finished);
 
   const visibleIdSet = useMemo(() => new Set(items.map((t) => t.id)), [items]);
   const selectedSet = useMemo(
@@ -163,10 +171,20 @@ export const SearchPage: React.FC = () => {
           <h1 className="search-head-title">
             {query ? `“${query}”` : '探索曲库'}
           </h1>
-          {source && query && (
+          {(allSources || source) && query && (
             <span className="search-head-count">
               {isSearching ? '正在检索…' : `${items.length} 首结果`}
             </span>
+          )}
+          {!allSources && source && (
+            <button
+              type="button"
+              className="search-filter-chip"
+              onClick={() => nav.setSearchSource('all')}
+              title="清除曲库筛选，改为搜索全部曲库"
+            >
+              <span>已筛选：{sourceLabel}</span>
+            </button>
           )}
         </div>
 
@@ -195,6 +213,15 @@ export const SearchPage: React.FC = () => {
       {/* Quick Catalog Switcher Tabs (only when multiple catalogs are enabled) */}
       {activeCatalogs.length > 1 && (
         <div className="search-source-tabs" role="tablist" aria-label="切换搜索曲库">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={allSources}
+            className={`search-source-tab ${allSources ? 'active' : ''}`}
+            onClick={() => nav.setSearchSource('all')}
+          >
+            <span>全部曲库</span>
+          </button>
           {activeCatalogs.map((plugin) => {
             const visual = getCatalogSourceVisual(plugin);
             const active = plugin.id === source;
@@ -351,11 +378,11 @@ export const SearchPage: React.FC = () => {
             query ? (
               <div className="search-empty-state">
                 {isSearching ? (
-                  <span>正在「{getCatalogSourceVisual(selectedPlugin).label}」中搜索 “{query}”…</span>
+                  <span>正在「{sourceLabel}」中搜索 “{query}”…</span>
                 ) : (
                   <>
                     <span>
-                      在「{getCatalogSourceVisual(selectedPlugin).label}」中未找到与 “{query}” 匹配的曲目
+                      在「{sourceLabel}」中未找到与 “{query}” 匹配的曲目
                     </span>
                     <span className="search-empty-hint">
                       可以尝试切换上方其他曲库插件或更换关键词
@@ -490,7 +517,7 @@ export const SearchPage: React.FC = () => {
                           ui.openTrackContextMenu(e, track);
                         }}
                         title="更多操作"
-                        aria-label="更多操作"
+                        aria-label={`更多操作：${track.title}`}
                       >
                         <MoreIcon size={14} />
                       </button>

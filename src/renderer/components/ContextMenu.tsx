@@ -12,7 +12,7 @@ import { useUI, type ContextMenuState } from '../state/UIContext';
 import { requireResult } from './LibraryDialogs';
 import { ArtistIcon, CheckIcon, ChevRightIcon, DownloadIcon, FolderIcon, HeartIcon, ModeIcon, MoreIcon, PlayIcon, PlusIcon, TrashIcon, formatDurationMs } from './Icons';
 
-type Submenu = 'playlist' | 'download' | 'artist';
+type Submenu = 'playlist' | 'download' | 'artist' | 'playlistDownload';
 type MenuState = NonNullable<ContextMenuState>;
 const EDGE = 8;
 const GAP = 4;
@@ -257,35 +257,55 @@ function OpenMenu({ ctx }: { ctx: MenuState }) {
       else reportError(result.error);
     };
     const quality = QUALITY_CHOICES.find((choice) => choice.value === settings.prefQuality);
+    const downloadAll = async (chosen: Quality) => {
+      const result = await client.storage.download({ playlistId: pl.id, quality: chosen });
+      if (!result.ok) { reportError(result.error); return; }
+      const { added, skipped, warning } = result.data;
+      ui.showToast(added || skipped ? `已加入 ${added} 首，跳过 ${skipped} 首。${warning?.message ?? ''}` : '歌单暂无可下载的曲目');
+    };
     return <>
-      <MenuHeading cover={<PlaylistCover playlist={pl} />} title={pl.name} subtitle={`${pl.trackCount} 首歌曲`} />
-      {item('顺序播放歌单', <PlayIcon size={13} />, () => play(false))}
-      {item('随机播放歌单', <ModeIcon mode="shuffle" size={13} />, () => play(true))}
-      {item('全部加入下一首', <PlusIcon size={13} />, enqueue)}
-      {item(`全部下载（${quality?.label ?? settings.prefQuality}）`, <DownloadIcon size={13} />, async () => {
-        const result = await client.storage.download({ playlistId: pl.id, quality: settings.prefQuality });
-        if (!result.ok) { reportError(result.error); return; }
-        const { added, skipped, warning } = result.data;
-        ui.showToast(added || skipped ? `已加入 ${added} 首，跳过 ${skipped} 首。${warning?.message ?? ''}` : '歌单暂无可下载的曲目');
-      })}
-      {pl.custom && <>
-        <div className="ctx-sep" role="separator" />
-        {item('编辑歌单信息', <MoreIcon size={13} />, async () => {
-          const detail = await client.library.getPlaylistDetail({ playlistId: pl.id });
-          if (!detail.ok) { reportError(detail.error); return; }
-          const { playlist, tracks } = detail.data;
-          const byId = new Map(tracks.map((track) => [track.id, track.artwork]));
-          const automaticArtwork = updatePlaylistTracks({ ...playlist, artwork: NO_ARTWORK, customArtwork: false },
-            playlist.trackIds, (id) => byId.get(id)).artwork;
-          ui.openModal({ kind: 'editPlaylist', playlist, automaticArtwork });
+      <div ref={rootRef} id="ctx-menu" className="glass-menu context-menu-panel" role="menu" aria-label={`${pl.name}的歌单菜单`} onScroll={position}>
+        <MenuHeading cover={<PlaylistCover playlist={pl} />} title={pl.name} subtitle={`${pl.trackCount} 首歌曲`} />
+        {item('顺序播放歌单', <PlayIcon size={13} />, () => play(false))}
+        {item('随机播放歌单', <ModeIcon mode="shuffle" size={13} />, () => play(true))}
+        {item('全部加入下一首', <PlusIcon size={13} />, enqueue)}
+        {submenuTrigger('playlistDownload', `全部下载（${quality?.label ?? settings.prefQuality}）`, <DownloadIcon size={13} />)}
+        {pl.custom && <>
+          <div className="ctx-sep" role="separator" />
+          {item('编辑歌单信息', <MoreIcon size={13} />, async () => {
+            const detail = await client.library.getPlaylistDetail({ playlistId: pl.id });
+            if (!detail.ok) { reportError(detail.error); return; }
+            const { playlist, tracks } = detail.data;
+            const byId = new Map(tracks.map((track) => [track.id, track.artwork]));
+            const automaticArtwork = updatePlaylistTracks({ ...playlist, artwork: NO_ARTWORK, customArtwork: false },
+              playlist.trackIds, (id) => byId.get(id)).artwork;
+            ui.openModal({ kind: 'editPlaylist', playlist, automaticArtwork });
+          })}
+          {item('删除此歌单', <TrashIcon />, async () => {
+            const result = await client.library.deletePlaylist({ playlistId: pl.id });
+            if (!result.ok) { reportError(result.error); return; }
+            ui.showToast(`已删除歌单「${pl.name}」`);
+            if (nav.view === 'playlist_detail' && nav.playlistId === pl.id) nav.go('my_playlists');
+          }, 'danger')}
+        </>}
+      </div>
+      {openSub === 'playlistDownload' && <div id="ctx-submenu" ref={subRef} className="ctx-submenu ctx-download-menu"
+        role="menu" aria-label="选择下载音质" onPointerEnter={cancelHover}>
+        <div className="ctx-sub-title" aria-hidden="true">选择下载音质</div>
+        {QUALITY_CHOICES.map((choice) => {
+          const tierCls = choice.value === 'flac24bit' ? ' master' : choice.value === 'flac' ? ' lossless' : '';
+          return <button key={choice.value} type="button" className="dl-opt-item" role="menuitem" tabIndex={-1}
+            title={`${choice.label} · ${choice.spec}`}
+            onClick={() => { close(); void downloadAll(choice.value); }}>
+            <span className={`dl-tier-pill${tierCls}`} aria-hidden="true">{DOWNLOAD_TIERS[choice.value]}</span>
+            <span className="dl-opt-copy">
+              <span className="dl-opt-name ellipsis">{choice.label}</span>
+              <span className="dl-opt-spec ellipsis">{choice.spec}</span>
+            </span>
+            <span className="dl-opt-size ellipsis">{choice.value === settings.prefQuality ? '默认' : ''}</span>
+          </button>;
         })}
-        {item('删除此歌单', <TrashIcon />, async () => {
-          const result = await client.library.deletePlaylist({ playlistId: pl.id });
-          if (!result.ok) { reportError(result.error); return; }
-          ui.showToast(`已删除歌单「${pl.name}」`);
-          if (nav.view === 'playlist_detail' && nav.playlistId === pl.id) nav.go('my_playlists');
-        }, 'danger')}
-      </>}
+      </div>}
     </>;
   };
 
@@ -448,9 +468,7 @@ function OpenMenu({ ctx }: { ctx: MenuState }) {
   return <div className="context-menu-layer" onKeyDown={onKeyDown} onClick={(event) => event.stopPropagation()}
     onPointerLeave={() => hoverRootItem(null)}>
     {ctx.kind === 'track' && renderTrackMenu(ctx)}
-    {playlist && <div ref={rootRef} id="ctx-menu" className="glass-menu context-menu-panel" role="menu" aria-label={`${playlist.name}的歌单菜单`}>
-      {renderPlaylistMenu(playlist)}
-    </div>}
+    {playlist && renderPlaylistMenu(playlist)}
   </div>;
 }
 

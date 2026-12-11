@@ -29,6 +29,7 @@ interface LocalTrack {
 }
 interface Root { dto: LibraryRootDTO; path: string }
 export interface HistoryRecord { playId: string; trackId: string; playedAtMs: number }
+export interface HistoryDismissal { trackId: string; untilMs: number }
 export interface RemoteTrack {
   track: TrackSummary;
   artworkSource?: TrackArtworkSource;
@@ -66,6 +67,7 @@ export class LibraryService {
   private playlists = new Map<string, LibraryPlaylist>();
   private history = new Map<string, HistoryRecord>();
   private cloudHistory: readonly HistoryRecord[] = [];
+  private dismissed = new Map<string, number>();
   private scan: LocalScanProgress | null = null;
   private scanController?: AbortController;
   private writes: Promise<unknown> = Promise.resolve();
@@ -79,10 +81,11 @@ export class LibraryService {
   ) {}
 
   async restore(): Promise<void> {
-    const [roots, files, remote, favorite, playlists, history] = await Promise.all([
+    const [roots, files, remote, favorite, playlists, history, dismissed] = await Promise.all([
       this.storage.read<Root>('root'), this.storage.read<LocalTrack>('file'),
       this.storage.read<RemoteTrack>('remote'), this.storage.read<string>('favorite'),
       this.storage.read<LibraryPlaylist>('playlist'), this.storage.read<HistoryRecord>('history'),
+      this.storage.read<HistoryDismissal>('historyDismissed'),
     ]);
     this.roots = new Map(roots.map((root) => [root.dto.rootId, root]));
     this.tracks = new Map(files.map((file) => [file.track.id, file]));
@@ -90,6 +93,7 @@ export class LibraryService {
     this.favorites = new Set(favorite);
     this.playlists = new Map(playlists.map((item) => [item.id, item]));
     this.history = new Map(history.map((record) => [record.playId, record]));
+    this.dismissed = new Map(dismissed.map((entry) => [entry.trackId, entry.untilMs]));
     const covers = await readdir(this.artDir).catch(() => []);
     await this.cleanArtwork(covers.filter((name) => name.startsWith('pl-')).map(localArt));
     this.changed();
@@ -104,6 +108,7 @@ export class LibraryService {
     for (const record of history) {
       const track = this.trackById(record.trackId);
       if (!track || seen.has(track.id)) continue;
+      if ((this.dismissed.get(record.trackId) ?? -1) >= record.playedAtMs) continue;
       seen.add(track.id);
       recentHistory.push({
         playId: record.playId, track, playedAtMs: record.playedAtMs,
@@ -563,6 +568,23 @@ export class LibraryService {
       this.history.set(playId, value);
       if (entries[1]) this.history.delete(entries[1].id);
       this.changed();
+    });
+  }
+
+  async removeRecent(playId: string): Promise<LibrarySnapshot> {
+    return this.serialize(async () => {
+      const record = [...this.history.values(), ...this.cloudHistory].find((entry) => entry.playId === playId);
+      if (!record) throw new HostError('UNKNOWN', '这条播放记录已不存在。', true);
+      const untilMs = Math.max(record.playedAtMs, this.dismissed.get(record.trackId) ?? 0);
+      const stale = [...this.history.values()].filter((entry) => entry.trackId === record.trackId && entry.playedAtMs <= untilMs);
+      await this.storage.write([
+        ...stale.map(({ playId: id }) => ({ namespace: 'history', id })),
+        { namespace: 'historyDismissed', id: record.trackId, value: { trackId: record.trackId, untilMs } },
+      ]);
+      for (const { playId: id } of stale) this.history.delete(id);
+      this.dismissed.set(record.trackId, untilMs);
+      this.changed();
+      return this.snapshot();
     });
   }
 
