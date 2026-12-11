@@ -3,9 +3,9 @@ import type { PlaylistSummary, TrackKey, TrackSummary } from '../../shared';
 import { useDesktopClient } from '../client';
 import { useNavigation } from '../state/NavigationContext';
 import { useUI } from '../state/UIContext';
-import { ModeIcon, MoreIcon, PlayIcon } from './Icons';
+import { HeartIcon, ModeIcon, MoreIcon, PlayIcon } from './Icons';
 import { requireResult } from './LibraryDialogs';
-import { TrackStream } from './TrackStream';
+import { TrackStream, describeQuality, isLosslessTrack } from './TrackStream';
 
 export interface PlaylistStreamViewProps {
   playlist: PlaylistSummary;
@@ -56,6 +56,12 @@ export const PlaylistStreamView: React.FC<PlaylistStreamViewProps> = ({
     [tracks]
   );
   const durationLabel = useMemo(() => formatTotalDuration(tracks), [tracks]);
+  const lossless = useMemo(() => {
+    const rated = tracks.filter((track) => describeQuality(track));
+    if (rated.length === 0) return null;
+    const count = rated.filter(isLosslessTrack).length;
+    return { count, total: rated.length, percent: Math.round((count / rated.length) * 100) };
+  }, [tracks]);
 
   const playList = async (shuffle: boolean) => {
     if (tracks.length === 0) return;
@@ -116,92 +122,98 @@ export const PlaylistStreamView: React.FC<PlaylistStreamViewProps> = ({
       ? `已加载 ${tracks.length} / ${totalTracks} 首歌曲`
       : `${tracks.length} 首歌曲`;
 
+  const eyebrow = isFavorites ? '资料库 · 收藏歌单' : playlist.custom ? '资料库 · 自建歌单' : '曲库 · 歌单';
+
   return (
     <div className="ps-page">
       <header className="ps-hero">
-        <div className="ps-hero-art" aria-hidden="true">
-          {isFavorites ? (
-            <svg width="34" height="34" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
-            </svg>
-          ) : (
-            <img className="img-fill" src={playlist.artwork.url} alt="" />
-          )}
-        </div>
+        <div className="ps-hero-ambient" aria-hidden="true" />
 
-        <div className="ps-hero-body">
-          <h1 className="ps-hero-title">{playlist.name}</h1>
-          {playlist.description && <p className="ps-hero-desc">{playlist.description}</p>}
-          <div className="ps-hero-meta">
-            <span>{countLabel}</span>
-            {artistCount > 0 && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span>{artistCount} 位歌手</span>
-              </>
-            )}
-            {durationLabel && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span>{durationLabel}</span>
-              </>
-            )}
+        <div className="ps-hero-main">
+          <div className={`ps-hero-art${isFavorites ? ' is-favorites' : ''}`} aria-hidden="true">
+            {isFavorites ? <HeartIcon size={62} filled /> : <img className="img-fill" src={playlist.artwork.url} alt="" />}
           </div>
 
-          <div className="ps-hero-actions">
-            <button type="button" className="ps-play" onClick={() => void playList(false)}>
-              <PlayIcon size={12} />
-              <span>播放全部</span>
-            </button>
-            <button
-              type="button"
-              className="ps-icon-btn"
-              onClick={() => void playList(true)}
-              title="随机播放"
-              aria-label="随机播放"
-            >
-              <ModeIcon mode="shuffle" size={15} />
-            </button>
-            <button
-              type="button"
-              className="ps-icon-btn"
-              disabled={downloading}
-              onClick={() => void downloadAll()}
-              title={downloading ? '正在获取全部曲目' : '全部下载'}
-              aria-label={downloading ? '正在获取全部曲目' : '全部下载'}
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="7 10 12 15 17 10" />
-                <line x1="12" y1="15" x2="12" y2="3" />
-              </svg>
-            </button>
-            {onEdit && (
+          <div className="ps-hero-body">
+            <div className="ps-hero-eyebrow">{eyebrow}</div>
+            <h1 className="ps-hero-title">{playlist.name}</h1>
+            {playlist.description && <p className="ps-hero-desc">{playlist.description}</p>}
+            <div className="ps-hero-meta">
+              <span>{countLabel}</span>
+              {artistCount > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{artistCount} 位歌手</span>
+                </>
+              )}
+              {durationLabel && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{durationLabel}</span>
+                </>
+              )}
+            </div>
+
+            <div className="ps-hero-actions">
+              <button type="button" className="ps-play" onClick={() => void playList(false)}>
+                <PlayIcon size={12} />
+                <span>播放全部</span>
+              </button>
+              <button type="button" className="ps-tonal" onClick={() => void playList(true)}>
+                <ModeIcon mode="shuffle" size={14} />
+                <span>随机播放</span>
+              </button>
               <button
                 type="button"
                 className="ps-icon-btn"
-                onClick={onEdit}
-                title="编辑歌单信息"
-                aria-label="编辑歌单信息"
+                disabled={downloading}
+                onClick={() => void downloadAll()}
+                title={downloading ? '正在获取全部曲目' : '全部下载'}
+                aria-label={downloading ? '正在获取全部曲目' : '全部下载'}
               >
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M12 20h9" />
-                  <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z" />
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
                 </svg>
               </button>
-            )}
-            <button
-              type="button"
-              className="ps-icon-btn"
-              aria-haspopup="menu"
-              onClick={(event) => ui.openPlaylistContextMenu(event, playlist)}
-              title="更多歌单操作"
-              aria-label="更多歌单操作"
-            >
-              <MoreIcon size={15} />
-            </button>
+              {onEdit && (
+                <button
+                  type="button"
+                  className="ps-icon-btn"
+                  onClick={onEdit}
+                  title="编辑歌单信息"
+                  aria-label="编辑歌单信息"
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M12 20h9" />
+                    <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z" />
+                  </svg>
+                </button>
+              )}
+              <button
+                type="button"
+                className="ps-icon-btn"
+                aria-haspopup="menu"
+                onClick={(event) => ui.openPlaylistContextMenu(event, playlist)}
+                title="更多歌单操作"
+                aria-label="更多歌单操作"
+              >
+                <MoreIcon size={15} />
+              </button>
+            </div>
           </div>
         </div>
+
+        {lossless && (
+          <div className="ps-hero-stat">
+            <span className="ps-hero-stat-label">无损覆盖率</span>
+            <strong className="ps-hero-stat-value">{lossless.percent}%</strong>
+            <span className="ps-hero-stat-sub">
+              Lossless · {lossless.count}/{lossless.total}
+            </span>
+          </div>
+        )}
       </header>
 
       <TrackStream

@@ -32,6 +32,25 @@ export interface TrackStreamProps {
 
 const FALLBACK_COVER = '/assets/desktop/cover-1.jpg';
 
+const HIRES_BADGES = new Set(['hi-res', 'hires', 'flac24bit']);
+const LOSSLESS_BADGES = new Set(['sq', 'flac', 'lossless', 'alac', 'wav']);
+
+export type QualityTone = 'hires' | 'lossless' | 'plain';
+
+export function describeQuality(track: TrackSummary): { label: string; tone: QualityTone } | null {
+  const raw = (track.qualityBadge || '').trim();
+  if (!raw) return null;
+  const key = raw.toLowerCase();
+  if (HIRES_BADGES.has(key)) return { label: 'Hi-Res', tone: 'hires' };
+  if (LOSSLESS_BADGES.has(key)) return { label: 'Lossless', tone: 'lossless' };
+  return { label: /^[a-z]{2,5}$/.test(key) ? raw.toUpperCase() : raw, tone: 'plain' };
+}
+
+export function isLosslessTrack(track: TrackSummary): boolean {
+  const quality = describeQuality(track);
+  return quality !== null && quality.tone !== 'plain';
+}
+
 export const TrackStream: React.FC<TrackStreamProps> = ({
   tracks,
   contextPlaylistId,
@@ -384,121 +403,156 @@ export const TrackStream: React.FC<TrackStreamProps> = ({
           </button>
         </div>
       ) : (
-        <ul className="ts-list" role="list" aria-label="曲目列表">
-          {visible.map((track, index) => {
-            const isCurrent = player.track?.id === track.id;
-            const isPlaying = isCurrent && player.status === 'playing';
-            const checked = selection.has(track.id);
-            const artist = track.artistText || '未知歌手';
-            const spec = showSpecs ? [track.qualityBadge, track.srLabel].filter(Boolean).join(' · ') : '';
-            const move = moveFor(index);
-            return (
-              <li
-                key={track.id}
-                role="listitem"
-                tabIndex={0}
-                className={`ts-row${isCurrent ? ' is-current' : ''}${checked ? ' is-selected' : ''}`}
-                onClick={(event) => handleRowClick(event, index)}
-                onContextMenu={(event) => openMenu(event, track, index)}
-                onKeyDown={(event) => {
-                  if (move && event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
-                    event.preventDefault();
-                    (event.key === 'ArrowUp' ? move.up : move.down)?.();
-                    return;
-                  }
-                  if (event.target !== event.currentTarget) return;
-                  const modified = selecting || event.ctrlKey || event.metaKey || event.shiftKey;
-                  if (event.key === 'Enter' || (event.key === ' ' && modified)) {
-                    event.preventDefault();
-                    if (modified) select(index, event.shiftKey, event.ctrlKey || event.metaKey);
-                    else void playFrom(index);
-                  } else if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
-                    openMenu(event, track, index);
-                  }
-                }}
-              >
-                <button
-                  type="button"
-                  className="ts-row-art"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    handleRowClick(event, index);
+        <>
+          <div className="ts-head" aria-hidden="true">
+            <span className="ts-col-idx">#</span>
+            <span>歌曲</span>
+            <span className="ts-col-album">专辑</span>
+            <span className="ts-col-q">音质</span>
+            <span className="ts-col-dur">时长</span>
+          </div>
+          <ul className="ts-list" role="list" aria-label="曲目列表">
+            {visible.map((track, index) => {
+              const isCurrent = player.track?.id === track.id;
+              const isPlaying = isCurrent && player.status === 'playing';
+              const checked = selection.has(track.id);
+              const artist = track.artistText || '未知歌手';
+              const quality = describeQuality(track);
+              const specTitle = [track.qualityBadge, track.srLabel].filter(Boolean).join(' · ');
+              const album = track.album || '单曲';
+              const duration = track.durationMs ? formatDurationMs(track.durationMs) : '—';
+              const move = moveFor(index);
+              return (
+                <li
+                  key={track.id}
+                  role="listitem"
+                  tabIndex={0}
+                  className={`ts-row${isCurrent ? ' is-current' : ''}${checked ? ' is-selected' : ''}${selecting ? ' is-selecting' : ''}`}
+                  onClick={(event) => handleRowClick(event, index)}
+                  onContextMenu={(event) => openMenu(event, track, index)}
+                  onKeyDown={(event) => {
+                    if (move && event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+                      event.preventDefault();
+                      (event.key === 'ArrowUp' ? move.up : move.down)?.();
+                      return;
+                    }
+                    if (event.target !== event.currentTarget) return;
+                    const modified = selecting || event.ctrlKey || event.metaKey || event.shiftKey;
+                    if (event.key === 'Enter' || (event.key === ' ' && modified)) {
+                      event.preventDefault();
+                      if (modified) select(index, event.shiftKey, event.ctrlKey || event.metaKey);
+                      else void playFrom(index);
+                    } else if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+                      openMenu(event, track, index);
+                    }
                   }}
-                  aria-label={`播放「${track.title}」`}
                 >
-                  <img
-                    className="img-fill"
-                    src={track.artwork.url || FALLBACK_COVER}
-                    alt=""
-                    loading="lazy"
-                    decoding="async"
-                  />
-                  <span className={`ts-row-overlay${isPlaying ? ' is-playing' : ''}`} aria-hidden="true">
-                    {isPlaying ? (
-                      <span className="recent-eq-bars is-live">
+                  <span className="ts-row-idx" aria-hidden="true">
+                    {selecting ? (
+                      <span className={`ts-row-box${checked ? ' is-on' : ''}`}>
+                        {checked && (
+                          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round">
+                            <polyline points="20 6 9 17 4 12" />
+                          </svg>
+                        )}
+                      </span>
+                    ) : isPlaying ? (
+                      <span className="recent-eq-bars is-live ts-row-eq">
                         <i />
                         <i />
                         <i />
                       </span>
                     ) : (
-                      <PlayIcon size={14} />
+                      <>
+                        <span className="ts-row-num mono">{index + 1}</span>
+                        <span className="ts-row-play-ic">
+                          <PlayIcon size={12} />
+                        </span>
+                      </>
                     )}
                   </span>
-                  {checked && (
-                    <span className="ts-row-check" aria-hidden="true">
-                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
-                        <polyline points="20 6 9 17 4 12" />
-                      </svg>
-                    </span>
-                  )}
-                </button>
 
-                <button
-                  type="button"
-                  className="ts-row-main"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    handleRowClick(event, index);
-                  }}
-                >
-                  <span className="ts-row-title ellipsis" title={track.title}>
-                    {track.title}
+                  <div className="ts-row-song">
+                    <button
+                      type="button"
+                      className="ts-row-art"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        handleRowClick(event, index);
+                      }}
+                      aria-label={`播放「${track.title}」`}
+                    >
+                      <img
+                        className="img-fill"
+                        src={track.artwork.url || FALLBACK_COVER}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                      />
+                      <span className="ts-row-overlay" aria-hidden="true">
+                        <PlayIcon size={14} />
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="ts-row-main"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        handleRowClick(event, index);
+                      }}
+                    >
+                      <span className="ts-row-title ellipsis" title={track.title}>
+                        {track.title}
+                      </span>
+                      <span className="ts-row-artist ellipsis" title={artist}>
+                        {artist}
+                      </span>
+                    </button>
+
+                    {track.localFileMissing && <span className="ts-row-missing">文件缺失 · 点击重定位</span>}
+                  </div>
+
+                  <span className="ts-row-album ellipsis" title={track.album || ''}>
+                    {album}
                   </span>
-                  <span className="ts-row-artist ellipsis" title={artist}>
-                    {artist}
+
+                  <span className="ts-row-q">
+                    {quality ? (
+                      <span className={`ts-q-tag is-${quality.tone}`} title={specTitle || quality.label}>
+                        {quality.label}
+                      </span>
+                    ) : (
+                      <span className="ts-q-none">—</span>
+                    )}
+                    {showSpecs && track.srLabel && (
+                      <span className="ts-row-spec ellipsis" title={track.srLabel}>
+                        {track.srLabel}
+                      </span>
+                    )}
                   </span>
-                </button>
 
-                <span className="ts-row-album ellipsis" title={track.album || ''}>
-                  {track.album || ''}
-                </span>
+                  <div className="ts-row-right">
+                    <span className="ts-row-dur mono">{duration}</span>
 
-                <div className="ts-row-right">
-                  {track.localFileMissing && <span className="ts-row-missing">文件缺失 · 点击重定位</span>}
-                  {spec && (
-                    <span className="ts-row-spec ellipsis" title={spec}>
-                      {spec}
-                    </span>
-                  )}
-                  <span className="ts-row-dur mono">{formatDurationMs(track.durationMs)}</span>
-
-                  <button
-                    type="button"
-                    className="ts-row-more"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      openMenu(event, track, index);
-                    }}
-                    title="更多操作"
-                    aria-label={`更多操作：${track.title}`}
-                  >
-                    <MoreIcon size={13} />
-                  </button>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
+                    <button
+                      type="button"
+                      className="ts-row-more"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        openMenu(event, track, index);
+                      }}
+                      title="更多操作"
+                      aria-label={`更多操作：${track.title}`}
+                    >
+                      <MoreIcon size={13} />
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </>
       )}
 
       {onLoadMore && (

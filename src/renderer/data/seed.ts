@@ -110,16 +110,16 @@ export interface AccentPreset {
 export const ACCENTS: AccentPreset[] = [
   {
     name: '苹果红',
-    light: '#d61f3c',
-    dark: '#e02442',
-    hoverLight: '#bf1a35',
-    hoverDark: '#cf1d3a',
+    light: '#fa2d48',
+    dark: '#fa2d48',
+    hoverLight: '#e01e3c',
+    hoverDark: '#e01e3c',
     fgLight: '#ffffff',
     fgDark: '#ffffff',
-    vivid: '#fa233b',
-    textLight: '#c81935',
+    vivid: '#fa2d48',
+    textLight: '#d01536',
     textDark: '#ff5c72',
-    soft: 'rgba(250,35,59,0.12)',
+    soft: 'rgba(250,45,72,0.12)',
   },
   {
     name: '深海蓝',
