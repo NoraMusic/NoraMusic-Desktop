@@ -20,7 +20,8 @@ export const Topbar: React.FC = () => {
   const pluginsSnap = usePluginsSnapshot();
   const nav = useNavigation();
   const cloud = useCloud();
-  const canSignIn = useCapabilities().cloudSync;
+  const capabilities = useCapabilities();
+  const canSignIn = capabilities.cloudSync;
   const account = cloud.account;
   const accountName = account?.nickname || account?.email;
   const ui = useUI();
@@ -343,6 +344,22 @@ export const Topbar: React.FC = () => {
       </div>
 
       <div className="tb-cluster tb-right">
+        {capabilities.aiAssistant && settings.aiShowOrb && (
+          <button
+            id="ai-orb"
+            type="button"
+            className="tb-ai-btn"
+            onClick={() => ui.openModal({ kind: 'aiAssistant' })}
+            title="Nora AI 音乐助手"
+            aria-label="打开 AI 音乐助手"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 2.5l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.9L12 2.5z" />
+              <path d="M18.6 15.2l.9 2.3 2.3.9-2.3.9-.9 2.3-.9-2.3-2.3-.9 2.3-.9.9-2.3z" opacity="0.78" />
+            </svg>
+            <span>AI 助手</span>
+          </button>
+        )}
         {canSignIn && (
           <div ref={accountWrapRef} className="tb-user-wrap">
             <button

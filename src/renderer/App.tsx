@@ -3,7 +3,6 @@ import { acceleratorFromEvent, normalizeAccelerator, RESERVED_SHORTCUTS } from '
 import type { WindowRole } from '../shared';
 import {
   DesktopProvider,
-  useCapabilities,
   useDesktopClient,
   useDesktopSettings,
   useLibrarySnapshot,
@@ -49,43 +48,6 @@ function isTextInputElement(el: Element | null): boolean {
   return (el as HTMLElement).isContentEditable === true;
 }
 
-const LiquidRefractFilter: React.FC = () => (
-  <svg
-    width="0"
-    height="0"
-    style={{ position: 'fixed', pointerEvents: 'none', opacity: 0 }}
-    aria-hidden="true"
-  >
-    <defs>
-      <filter
-        id="lg-refract"
-        x="-10%"
-        y="-10%"
-        width="120%"
-        height="120%"
-        colorInterpolationFilters="sRGB"
-      >
-        <feTurbulence
-          type="fractalNoise"
-          baseFrequency="0.012 0.018"
-          numOctaves="2"
-          seed="7"
-          result="noise"
-        />
-        <feGaussianBlur in="noise" stdDeviation="3" result="softNoise" />
-        <feDisplacementMap
-          id="lg-disp-map"
-          in="SourceGraphic"
-          in2="softNoise"
-          scale="6"
-          xChannelSelector="R"
-          yChannelSelector="G"
-        />
-      </filter>
-    </defs>
-  </svg>
-);
-
 const MainShell: React.FC = () => {
   const client = useDesktopClient();
   const settings = useDesktopSettings();
@@ -95,7 +57,6 @@ const MainShell: React.FC = () => {
   const winState = useWindowState();
   const nav = useNavigation();
   usePagePreload(nav.discoverPlugin, nav.view === 'discover' ? nav.discoverTab : '');
-  const capabilities = useCapabilities();
   const ui = useUI();
 
   const viewportRef = useRef<HTMLElement | null>(null);
@@ -129,19 +90,6 @@ const MainShell: React.FC = () => {
     if (!vp) return;
     vp.scrollTop = nav.getSavedScrollTop();
   }, [nav.view, nav.playlistId, nav.discoverTab, nav.homeRoute, nav.settingsTab, nav.localTab, nav.getSavedScrollTop]);
-
-  // Optical Liquid Glass pointer sheen tracking
-  useEffect(() => {
-    const onMove = (e: PointerEvent) => {
-      const target = (e.target as HTMLElement | null)?.closest<HTMLElement>('.lg-surface');
-      if (!target) return;
-      const rect = target.getBoundingClientRect();
-      target.style.setProperty('--gx', `${e.clientX - rect.left}px`);
-      target.style.setProperty('--gy', `${e.clientY - rect.top}px`);
-    };
-    window.addEventListener('pointermove', onMove, { passive: true });
-    return () => window.removeEventListener('pointermove', onMove);
-  }, []);
 
   // Global keyboard handler (layered Esc, Cmd/Ctrl+K, Space, Arrows, F, global shortcuts, shortcut recorder)
   useEffect(() => {
@@ -403,7 +351,6 @@ const MainShell: React.FC = () => {
       className="app-desktop-root"
       onClick={() => ui.closeFloatingMenus(false)}
     >
-      <LiquidRefractFilter />
       <div
         id="main-window"
         className={`window ${ui.sidebarCollapsed ? 'sidebar-collapsed' : ''} ${
@@ -414,6 +361,11 @@ const MainShell: React.FC = () => {
         onDragLeave={handleDragLeave}
         onDrop={(e) => void handleDrop(e)}
       >
+        {!settings.bgEnabled && player.track?.artwork?.url && (
+          <div className="album-ambient" aria-hidden="true">
+            <img src={player.track.artwork.url} alt="" />
+          </div>
+        )}
         <div
           id="global-bg-layer"
           className={`global-bg-layer ${settings.bgEnabled ? 'on' : ''}`}
@@ -469,42 +421,13 @@ const MainShell: React.FC = () => {
         <Topbar />
         <PlayerDock />
         <QueueDrawer />
-        {capabilities.aiAssistant && settings.aiShowOrb && (
-          <button
-            id="ai-orb"
-            type="button"
-            className="ai-orb"
-            onClick={() => ui.openModal({ kind: 'aiAssistant' })}
-            title="Nora AI 音乐助手"
-            aria-label="打开 AI 音乐助手"
-          >
-            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <defs>
-                <linearGradient id="aiOrbGrad" x1="4" y1="4" x2="20" y2="20" gradientUnits="userSpaceOnUse">
-                  <stop offset="0%" stopColor="#ff6b8b" />
-                  <stop offset="52%" stopColor="var(--accent-vivid)" />
-                  <stop offset="100%" stopColor="#a78bfa" />
-                </linearGradient>
-              </defs>
-              <path
-                d="M10.5 5.3 Q11.4 11.6 17.7 12.5 Q11.4 13.4 10.5 19.7 Q9.6 13.4 3.3 12.5 Q9.6 11.6 10.5 5.3 Z"
-                fill="url(#aiOrbGrad)"
-              />
-              <path
-                d="M18.2 3.6 Q18.55 5.85 20.8 6.2 Q18.55 6.55 18.2 8.8 Q17.85 6.55 15.6 6.2 Q17.85 5.85 18.2 3.6 Z"
-                fill="url(#aiOrbGrad)"
-                opacity="0.88"
-              />
-            </svg>
-          </button>
-        )}
         <FullPlay />
         <DropOverlay />
         <ModalShell />
       </div>
 
       <MiniWindow />
-      {!winState.isElectron && <DesktopLyric />}
+      {!winState.isElectron && !ui.fullPlay && <DesktopLyric />}
       <ContextMenu />
       <GlassSelectMenu />
       <Toast />
@@ -524,12 +447,10 @@ export const App: React.FC<AppProps> = ({ client, role = 'main' }) => {
         <UIProvider>
           {role === 'mini' ? (
             <div className="standalone-role-root">
-              <LiquidRefractFilter />
               <MiniWindow standalone />
             </div>
           ) : role === 'lyric' ? (
             <div className="standalone-role-root">
-              <LiquidRefractFilter />
               <DesktopLyric standalone />
             </div>
           ) : (

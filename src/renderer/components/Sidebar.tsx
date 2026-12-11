@@ -133,6 +133,8 @@ export const Sidebar: React.FC = () => {
           />
         </div>
 
+        <span className="sb-brand-win">NoraMusic</span>
+
         <button
           type="button"
           className="ic-btn sb-toggle-btn"

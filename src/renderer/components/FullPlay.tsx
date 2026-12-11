@@ -412,7 +412,7 @@ export const FullPlay: React.FC = () => {
         <div className="fp-left">
           {ui.fpStyle === 'vinyl' ? (
             <div
-              className="vinyl-stage"
+              className={`vinyl-stage ${isPlaying ? 'playing' : 'paused'}`}
               role="button"
               tabIndex={0}
               aria-label={isPlaying ? '暂停播放' : '开始播放'}
@@ -421,6 +421,15 @@ export const FullPlay: React.FC = () => {
                 if (e.key === 'Enter') void client.player.togglePlay();
               }}
             >
+              {/* Dynamic Album-Art Luminous Aura & Rotating Halo Corona */}
+              <div className="vinyl-aura" aria-hidden="true">
+                <img
+                  className="vinyl-aura-img"
+                  src={track?.artwork.url || '/assets/desktop/cover-1.jpg'}
+                  alt=""
+                />
+                <div className="vinyl-aura-corona" />
+              </div>
               <div className="vinyl-platter">
                 <div className={`vinyl-disc ${isPlaying ? '' : 'paused'}`}>
                   <div className="vinyl-label">

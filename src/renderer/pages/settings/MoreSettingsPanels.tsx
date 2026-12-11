@@ -504,8 +504,8 @@ export const AiSettingsPanel: React.FC = () => {
           </div>
         </div>
         <div className="set-row">
-          <div className="set-row-title">显示右下角 AI 悬浮球</div>
-          <button type="button" role="switch" aria-label="显示右下角 AI 悬浮球" aria-checked={aiShowOrb} className={`switch ${aiShowOrb ? 'on' : ''}`}
+          <div className="set-row-title">在顶栏显示 AI 助手入口</div>
+          <button type="button" role="switch" aria-label="在顶栏显示 AI 助手入口" aria-checked={aiShowOrb} className={`switch ${aiShowOrb ? 'on' : ''}`}
             onClick={() => void client.settings.patch({ aiShowOrb: !aiShowOrb }).then((result) => { if (!result.ok) ui.showToast(result.error.message); })} />
         </div>
       </div>

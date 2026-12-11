@@ -363,8 +363,8 @@ export const SettingsPage: React.FC = () => {
 
             <div className="set-row">
               <div>
-                <div className="set-row-title">液态玻璃通透度</div>
-                <div className="set-row-sub">调整侧边栏、顶栏与悬浮播放条的玻璃质感</div>
+                <div className="set-row-title">磨砂玻璃通透度</div>
+                <div className="set-row-sub">调整侧边栏、顶栏与底部播放栏的磨砂玻璃质感</div>
               </div>
               <div className="seg-control">
                 {(['soft', 'standard', 'clear'] as const).map((lvl) => (
