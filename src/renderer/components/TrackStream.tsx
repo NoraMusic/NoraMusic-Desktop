@@ -3,7 +3,7 @@ import type { TrackKey, TrackSummary } from '../../shared';
 import { useDesktopClient, usePlayerSnapshot } from '../client';
 import { useNavigation } from '../state/NavigationContext';
 import { useUI } from '../state/UIContext';
-import { ChevDownIcon, CloseIcon, formatDurationMs, MoreIcon, PlayIcon } from './Icons';
+import { ChevDownIcon, CloseIcon, formatDurationMs, HeartIcon, MoreIcon, PlayIcon } from './Icons';
 import { requireResult } from './LibraryDialogs';
 
 type SortMode = 'default' | 'title' | 'artist' | 'duration';
@@ -22,6 +22,9 @@ export interface TrackStreamProps {
   defaultSortLabel?: string;
   emptyText?: string;
   showSpecs?: boolean;
+  favoritesClean?: boolean;
+  allowViewSwitch?: boolean;
+  toolbarLeading?: React.ReactNode;
   batchRemoveLabel?: string;
   onBatchRemove?: (keys: TrackKey[]) => void;
   onLoadMore?: () => void;
@@ -59,6 +62,9 @@ export const TrackStream: React.FC<TrackStreamProps> = ({
   defaultSortLabel = '默认顺序',
   emptyText,
   showSpecs = false,
+  favoritesClean = false,
+  allowViewSwitch = false,
+  toolbarLeading,
   batchRemoveLabel,
   onBatchRemove,
   onLoadMore,
@@ -74,6 +80,7 @@ export const TrackStream: React.FC<TrackStreamProps> = ({
   const [query, setQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [sortMode, setSortMode] = useState<SortMode>('default');
+  const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
   const [selecting, setSelecting] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [working, setWorking] = useState(false);
@@ -243,6 +250,13 @@ export const TrackStream: React.FC<TrackStreamProps> = ({
     void playFrom(index);
   };
 
+  const toggleFavoriteRow = async (event: React.MouseEvent, track: TrackSummary) => {
+    event.stopPropagation();
+    const res = await client.library.setFavorite({ key: track.key, favorite: false });
+    if (res.ok) ui.showToast(`已取消喜爱「${track.title}」`);
+    else ui.showToast(res.error.message);
+  };
+
   if (tracks.length === 0) {
     return emptyText ? (
       <div className="ps-empty-card">
@@ -256,21 +270,45 @@ export const TrackStream: React.FC<TrackStreamProps> = ({
 
   const searchVisible = searchOpen || query.length > 0;
 
+  const effectiveView = selecting || !allowViewSwitch ? 'list' : viewMode;
+
   return (
     <>
-      <div className="ps-toolbar">
-        <button
-          type="button"
-          className={`ps-sort ${sortMode !== 'default' ? 'active' : ''}`}
-          aria-label="排序方式"
-          onClick={(event) => {
-            event.stopPropagation();
-            ui.openSelectMenu(event.currentTarget, sortItems, sortMode, (next) => setSortMode(next as SortMode));
-          }}
-        >
-          <span>{sortLabel}</span>
-          <ChevDownIcon size={11} />
-        </button>
+      <div className={`ps-toolbar${toolbarLeading ? ' has-leading' : ''}${selecting ? ' is-selecting' : ''}`}>
+        <div className="ps-toolbar-left">
+          {selecting ? (
+            <div className="ps-sel-links" role="group" aria-label="快捷选择">
+              <button
+                type="button"
+                className="ps-sel-link"
+                onClick={allSelected ? () => setSelectedIds([]) : selectAll}
+              >
+                {allSelected ? '取消全选' : '全选'}
+              </button>
+              <span className="ps-sel-sep" aria-hidden="true">·</span>
+              <button type="button" className="ps-sel-link" onClick={invertSelection}>
+                反选
+              </button>
+              <span className="ps-sel-hint">点击歌曲勾选，或按住 Shift 连选</span>
+            </div>
+          ) : (
+            <>
+              {toolbarLeading}
+              <button
+                type="button"
+                className={`ps-sort ${sortMode !== 'default' ? 'active' : ''}`}
+                aria-label="排序方式"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  ui.openSelectMenu(event.currentTarget, sortItems, sortMode, (next) => setSortMode(next as SortMode));
+                }}
+              >
+                <span>{sortLabel}</span>
+                <ChevDownIcon size={11} />
+              </button>
+            </>
+          )}
+        </div>
 
         <div className="ps-toolbar-right">
           {searchVisible ? (
@@ -336,45 +374,101 @@ export const TrackStream: React.FC<TrackStreamProps> = ({
             </button>
           )}
 
+          {allowViewSwitch && !selecting && (
+            <div className="fav-view-seg" role="group" aria-label="切换视图">
+              <button
+                type="button"
+                className={viewMode === 'list' ? 'active' : ''}
+                onClick={() => setViewMode('list')}
+                title="列表视图"
+                aria-label="列表视图"
+                aria-pressed={viewMode === 'list'}
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                  <line x1="4" y1="7" x2="20" y2="7" />
+                  <line x1="4" y1="12" x2="20" y2="12" />
+                  <line x1="4" y1="17" x2="20" y2="17" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className={viewMode === 'grid' ? 'active' : ''}
+                onClick={() => setViewMode('grid')}
+                title="封面墙视图"
+                aria-label="封面墙视图"
+                aria-pressed={viewMode === 'grid'}
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="3" y="3" width="7" height="7" rx="1.5" />
+                  <rect x="14" y="3" width="7" height="7" rx="1.5" />
+                  <rect x="3" y="14" width="7" height="7" rx="1.5" />
+                  <rect x="14" y="14" width="7" height="7" rx="1.5" />
+                </svg>
+              </button>
+            </div>
+          )}
+
           <button
             type="button"
             className={`ps-multi ${selecting ? 'active' : ''}`}
             aria-pressed={selecting}
             onClick={() => (selecting ? clear() : setSelecting(true))}
           >
-            多选
+            {selecting ? '完成' : '多选'}
           </button>
         </div>
       </div>
 
       {selection.size > 0 && (
-        <div className="track-batch-bar" role="group" aria-label="批量操作">
-          <div className="track-batch-meta">
-            <strong role="status">已选 {selection.size} 首</strong>
-            <button className="btn" type="button" onClick={selectAll} disabled={allSelected}>
-              全选
+        <div className="batch-float-dock" role="group" aria-label="批量操作">
+          <strong className="bf-status" role="status">
+            <span className="bf-dot" aria-hidden="true" />
+            <span>已选 {selection.size} 首</span>
+          </strong>
+
+          <span className="bf-sep" aria-hidden="true" />
+
+          <div className="bf-actions">
+            <button
+              type="button"
+              className="bf-btn"
+              disabled={working}
+              onClick={() => void enqueueSelected()}
+            >
+              <PlayIcon size={11} />
+              <span>下一首播放</span>
             </button>
-            <button className="btn" type="button" onClick={invertSelection}>
-              反选
+            <button
+              type="button"
+              className="bf-btn"
+              onClick={() => ui.openModal({ kind: 'batchPlaylist', keys: selectedKeys })}
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" aria-hidden="true">
+                <line x1="12" y1="5" x2="12" y2="19" />
+                <line x1="5" y1="12" x2="19" y2="12" />
+              </svg>
+              <span>添加到歌单</span>
             </button>
-            <button className="btn" type="button" onClick={clear}>
-              取消
+            <button
+              type="button"
+              className="bf-btn"
+              onClick={() => ui.openModal({ kind: 'batchDownload', keys: selectedKeys })}
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+              <span>批量下载</span>
             </button>
           </div>
-          <div className="track-batch-actions">
-            <button className="btn tinted" type="button" disabled={working} onClick={() => void enqueueSelected()}>
-              下一首播放
-            </button>
-            <button className="btn" type="button" onClick={() => ui.openModal({ kind: 'batchPlaylist', keys: selectedKeys })}>
-              添加到歌单
-            </button>
-            <button className="btn" type="button" onClick={() => ui.openModal({ kind: 'batchDownload', keys: selectedKeys })}>
-              批量下载
-            </button>
-            {onBatchRemove && batchRemoveLabel && (
+
+          {onBatchRemove && batchRemoveLabel && (
+            <>
+              <span className="bf-sep" aria-hidden="true" />
               <button
-                className="danger-btn"
                 type="button"
+                className="bf-btn danger"
                 onClick={() => {
                   onBatchRemove(selectedKeys);
                   clear();
@@ -382,8 +476,18 @@ export const TrackStream: React.FC<TrackStreamProps> = ({
               >
                 {batchRemoveLabel}
               </button>
-            )}
-          </div>
+            </>
+          )}
+
+          <button
+            type="button"
+            className="bf-close"
+            onClick={clear}
+            title="取消选择 (Esc)"
+            aria-label="取消选择"
+          >
+            <CloseIcon size={12} />
+          </button>
         </div>
       )}
 
@@ -402,16 +506,58 @@ export const TrackStream: React.FC<TrackStreamProps> = ({
             清除筛选
           </button>
         </div>
+      ) : effectiveView === 'grid' ? (
+        <div className="fav-cover-grid" role="list" aria-label="曲目封面墙">
+          {visible.map((track, index) => {
+            const isCurrent = player.track?.id === track.id;
+            const artist = track.artistText || '未知歌手';
+            return (
+              <div
+                key={track.id}
+                role="listitem"
+                tabIndex={0}
+                className={`fav-grid-card${isCurrent ? ' is-current' : ''}`}
+                onClick={() => void playFrom(index)}
+                onContextMenu={(event) => openMenu(event, track, index)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    void playFrom(index);
+                  }
+                }}
+              >
+                <div className="fav-grid-art">
+                  <img
+                    className="img-fill"
+                    src={track.artwork.url || FALLBACK_COVER}
+                    alt=""
+                    loading="lazy"
+                    decoding="async"
+                  />
+                  <span className="fav-grid-play" aria-hidden="true">
+                    <PlayIcon size={14} />
+                  </span>
+                </div>
+                <div className="fav-grid-title ellipsis" title={track.title}>
+                  {track.title}
+                </div>
+                <div className="fav-grid-artist ellipsis" title={artist}>
+                  {artist}
+                </div>
+              </div>
+            );
+          })}
+        </div>
       ) : (
         <>
-          <div className="ts-head" aria-hidden="true">
+          <div className={`ts-head${favoritesClean ? ' is-fav-clean' : ''}`} aria-hidden="true">
             <span className="ts-col-idx">#</span>
             <span>歌曲</span>
             <span className="ts-col-album">专辑</span>
-            <span className="ts-col-q">音质</span>
+            {!favoritesClean && <span className="ts-col-q">音质</span>}
             <span className="ts-col-dur">时长</span>
           </div>
-          <ul className="ts-list" role="list" aria-label="曲目列表">
+          <ul className={`ts-list${favoritesClean ? ' is-fav-clean' : ''}`} role="list" aria-label="曲目列表">
             {visible.map((track, index) => {
               const isCurrent = player.track?.id === track.id;
               const isPlaying = isCurrent && player.status === 'playing';
@@ -420,14 +566,14 @@ export const TrackStream: React.FC<TrackStreamProps> = ({
               const quality = describeQuality(track);
               const specTitle = [track.qualityBadge, track.srLabel].filter(Boolean).join(' · ');
               const album = track.album || '单曲';
-              const duration = track.durationMs ? formatDurationMs(track.durationMs) : '—';
+              const duration = track.durationMs ? formatDurationMs(track.durationMs) : (favoritesClean ? '' : '—');
               const move = moveFor(index);
               return (
                 <li
                   key={track.id}
                   role="listitem"
                   tabIndex={0}
-                  className={`ts-row${isCurrent ? ' is-current' : ''}${checked ? ' is-selected' : ''}${selecting ? ' is-selecting' : ''}`}
+                  className={`ts-row${favoritesClean ? ' is-fav-clean' : ''}${isCurrent ? ' is-current' : ''}${checked ? ' is-selected' : ''}${selecting ? ' is-selecting' : ''}`}
                   onClick={(event) => handleRowClick(event, index)}
                   onContextMenu={(event) => openMenu(event, track, index)}
                   onKeyDown={(event) => {
@@ -505,8 +651,15 @@ export const TrackStream: React.FC<TrackStreamProps> = ({
                       <span className="ts-row-title ellipsis" title={track.title}>
                         {track.title}
                       </span>
-                      <span className="ts-row-artist ellipsis" title={artist}>
-                        {artist}
+                      <span className="ts-row-sub-inline">
+                        <span className="ts-row-artist ellipsis" title={artist}>
+                          {artist}
+                        </span>
+                        {favoritesClean && quality && (
+                          <span className={`ts-q-tag is-${quality.tone} is-inline`} title={specTitle || quality.label}>
+                            {quality.label}
+                          </span>
+                        )}
                       </span>
                     </button>
 
@@ -517,22 +670,36 @@ export const TrackStream: React.FC<TrackStreamProps> = ({
                     {album}
                   </span>
 
-                  <span className="ts-row-q">
-                    {quality ? (
-                      <span className={`ts-q-tag is-${quality.tone}`} title={specTitle || quality.label}>
-                        {quality.label}
-                      </span>
-                    ) : (
-                      <span className="ts-q-none">—</span>
-                    )}
-                    {showSpecs && track.srLabel && (
-                      <span className="ts-row-spec ellipsis" title={track.srLabel}>
-                        {track.srLabel}
-                      </span>
-                    )}
-                  </span>
+                  {!favoritesClean && (
+                    <span className="ts-row-q">
+                      {quality ? (
+                        <span className={`ts-q-tag is-${quality.tone}`} title={specTitle || quality.label}>
+                          {quality.label}
+                        </span>
+                      ) : (
+                        <span className="ts-q-none">—</span>
+                      )}
+                      {showSpecs && track.srLabel && (
+                        <span className="ts-row-spec ellipsis" title={track.srLabel}>
+                          {track.srLabel}
+                        </span>
+                      )}
+                    </span>
+                  )}
 
                   <div className="ts-row-right">
+                    {favoritesClean && (
+                      <button
+                        type="button"
+                        className="ts-row-heart"
+                        onClick={(event) => void toggleFavoriteRow(event, track)}
+                        title="取消喜爱"
+                        aria-label={`取消喜爱：${track.title}`}
+                      >
+                        <HeartIcon size={14} filled />
+                      </button>
+                    )}
+
                     <span className="ts-row-dur mono">{duration}</span>
 
                     <button

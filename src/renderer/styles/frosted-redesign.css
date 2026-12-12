@@ -949,6 +949,563 @@
 }
 
 /* =========================================================================
+   Favorites Page — Direction A (Private Record Wall + Shuffle Flip + Artist Chips)
+   ========================================================================= */
+.fav-hero {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 420px;
+  align-items: center;
+  gap: 28px;
+  padding: 26px 28px;
+  border-radius: 20px;
+  background: var(--surface-1);
+  border: 1px solid var(--hairline);
+  overflow: hidden;
+}
+.window.has-global-bg .fav-hero {
+  background: var(--glass-elevated);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+}
+.fav-hero-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.fav-hero-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent-text);
+  letter-spacing: 0.02em;
+}
+.fav-hero .ps-hero-title {
+  margin: 0;
+  font-size: 32px;
+  font-weight: 760;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+}
+.fav-hero .ps-hero-meta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+.fav-hero .ps-hero-actions {
+  margin-top: 14px;
+}
+
+.fav-record-wall {
+  position: relative;
+  height: 196px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+.fav-rw-shuffle {
+  position: absolute;
+  top: -4px;
+  right: 0;
+  z-index: 30;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: var(--glass-elevated);
+  border: 1px solid var(--hairline);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06);
+  transition: color 150ms ease, border-color 150ms ease, transform 150ms ease, background 150ms ease;
+}
+.fav-rw-shuffle:hover {
+  color: var(--accent-text);
+  border-color: var(--hairline-strong);
+  transform: translateY(-1px);
+}
+.fav-rw-shuffle:active {
+  transform: scale(0.96);
+}
+.fav-rw-spin {
+  animation: favRwSpin 460ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes favRwSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.fav-rw-fan {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+.fav-rw-tile {
+  position: absolute;
+  padding: 0;
+  border: 0;
+  border-radius: 13px;
+  overflow: hidden;
+  background: var(--surface-2);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.22), 0 0 0 1px rgba(255, 255, 255, 0.16);
+  cursor: pointer;
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.fav-rw-tile.flipping {
+  animation: favRwFlipIn 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes favRwFlipIn {
+  0% { opacity: 0; filter: blur(4px); scale: 0.84; }
+  100% { opacity: 1; filter: blur(0); scale: 1; }
+}
+.fav-rw-tile:hover {
+  transform: translateY(-10px) scale(1.08) rotate(0deg) !important;
+  z-index: 25 !important;
+}
+.fav-rw-tile.t1 { right: 294px; top: 56px; width: 106px; height: 106px; transform: rotate(-7deg); z-index: 2; }
+.fav-rw-tile.t2 { right: 212px; top: 34px; width: 118px; height: 118px; transform: rotate(4deg); z-index: 4; }
+.fav-rw-tile.t3 { right: 124px; top: 62px; width: 122px; height: 122px; transform: rotate(-3deg); z-index: 6; }
+.fav-rw-tile.t4 { right: 42px; top: 38px; width: 116px; height: 116px; transform: rotate(5deg); z-index: 5; }
+.fav-rw-tile.t5 { right: -4px; top: 74px; width: 100px; height: 100px; transform: rotate(-4deg); z-index: 3; opacity: 0.94; }
+
+.fav-rw-tip {
+  position: absolute;
+  inset: auto 0 0 0;
+  padding: 20px 8px 6px;
+  background: linear-gradient(180deg, transparent, rgba(0, 0, 0, 0.82));
+  color: #ffffff;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+.fav-rw-tip-t {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.fav-rw-tip-s {
+  font-size: 9.5px;
+  opacity: 0.8;
+  line-height: 1.25;
+}
+.fav-rw-tile:hover .fav-rw-tip {
+  opacity: 1;
+}
+
+/* Favorite Artists Quick Filter Bar */
+.fav-artist-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.fav-chip {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: var(--surface-1);
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+.fav-chip:hover {
+  background: var(--surface-2);
+  color: var(--text-1);
+}
+.fav-chip.active {
+  background: var(--text-1);
+  color: var(--canvas-bg);
+  font-weight: 600;
+}
+.fav-chip small {
+  font-size: 11px;
+  opacity: 0.68;
+}
+
+.ps-toolbar-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.fav-view-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--surface-1);
+  border: 1px solid var(--hairline);
+}
+.fav-view-seg button {
+  width: 28px;
+  height: 26px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+.fav-view-seg button:hover {
+  color: var(--text-1);
+}
+.fav-view-seg button.active {
+  background: var(--canvas-bg);
+  color: var(--text-1);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+}
+[data-theme="dark"] .fav-view-seg button.active {
+  background: var(--surface-3);
+}
+
+/* Clean Favorites Track Stream (Zero empty '—' dashes!) */
+.ts-head.is-fav-clean,
+.ts-row.is-fav-clean {
+  grid-template-columns: 34px minmax(240px, 2.5fr) minmax(140px, 1.35fr) 128px;
+}
+.ts-row-sub-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.ts-q-tag.is-inline {
+  font-size: 9.5px;
+  padding: 1px 5px;
+  line-height: 1.35;
+  flex-shrink: 0;
+}
+.ts-row-heart {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--accent-vivid);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.85;
+  flex-shrink: 0;
+  transition: transform 140ms ease, background 140ms ease, opacity 140ms ease;
+}
+.ts-row-heart:hover {
+  opacity: 1;
+  background: var(--accent-soft);
+  transform: scale(1.08);
+}
+
+/* Favorites Cover Wall Grid View */
+.fav-cover-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 20px 18px;
+  margin-top: 4px;
+}
+.fav-grid-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  cursor: pointer;
+  outline: none;
+}
+.fav-grid-art {
+  position: relative;
+  aspect-ratio: 1 / 1;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface-2);
+  box-shadow: var(--art-shadow);
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 220ms ease;
+}
+.fav-grid-card:hover .fav-grid-art {
+  transform: translateY(-4px);
+}
+.fav-grid-card.is-current .fav-grid-art {
+  box-shadow: 0 0 0 2px var(--accent-vivid), var(--art-shadow);
+}
+.fav-grid-play {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--accent-vivid);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.3);
+  opacity: 0;
+  transform: translateY(5px);
+  transition: opacity 160ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.fav-grid-card:hover .fav-grid-play,
+.fav-grid-card.is-current .fav-grid-play {
+  opacity: 1;
+  transform: translateY(0);
+}
+.fav-grid-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.fav-grid-card.is-current .fav-grid-title {
+  color: var(--accent-text);
+}
+.fav-grid-artist {
+  font-size: 12px;
+  color: var(--text-2);
+  margin-top: -4px;
+}
+
+@media (max-width: 1020px) {
+  .fav-hero {
+    grid-template-columns: 1fr;
+  }
+  .fav-record-wall {
+    display: none;
+  }
+}
+
+/* =========================================================================
+   Multi-Select Floating Frosted Action Dock (macOS Photos / Figma Craft)
+   ========================================================================= */
+.ps-sel-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+}
+.ps-sel-link {
+  border: 0;
+  background: transparent;
+  padding: 4px 8px;
+  border-radius: 8px;
+  color: var(--text-1);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+.ps-sel-link:hover {
+  background: var(--surface-2);
+}
+.ps-sel-sep {
+  color: var(--text-3);
+  font-size: 12px;
+}
+.ps-sel-hint {
+  margin-left: 6px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.ps-multi.active {
+  background: var(--text-1);
+  color: var(--canvas-bg);
+  font-weight: 600;
+}
+.ps-multi.active:hover {
+  background: var(--text-1);
+  color: var(--canvas-bg);
+  opacity: 0.9;
+}
+
+/* Selected Row Cleanup during Multi-Select */
+.ts-row.is-selecting .ts-row-heart,
+.ts-row.is-selecting .ts-row-more {
+  opacity: 0 !important;
+  pointer-events: none;
+}
+.ts-row .ts-row-box {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1.5px solid var(--hairline-strong);
+  background: transparent;
+  transition: background 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+.ts-row:hover .ts-row-box:not(.is-on) {
+  border-color: var(--text-2);
+}
+.ts-row .ts-row-box.is-on {
+  border-color: var(--accent-vivid);
+  background: var(--accent-vivid);
+  color: #ffffff;
+}
+.ts-row.is-selected {
+  background: var(--accent-soft);
+}
+.ts-row.is-selected:hover {
+  background: var(--accent-soft);
+}
+
+/* Floating Bottom Action Island */
+.batch-float-dock {
+  position: fixed;
+  left: calc(50% + var(--sb-w) / 2);
+  bottom: calc(var(--dock-h) + 20px);
+  transform: translateX(-50%);
+  z-index: 32;
+  height: 48px;
+  padding: 0 8px 0 16px;
+  border-radius: 999px;
+  background: rgba(20, 22, 28, 0.90);
+  color: #f5f6f8;
+  backdrop-filter: blur(28px) saturate(180%);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 20px 48px rgba(15, 23, 42, 0.24), 0 4px 14px rgba(15, 23, 42, 0.12);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100vw - var(--sb-w) - 32px);
+  white-space: nowrap;
+  animation: batchDockIn 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+[data-theme="dark"] .batch-float-dock {
+  background: rgba(34, 37, 46, 0.92);
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.58), 0 4px 16px rgba(0, 0, 0, 0.32);
+}
+.window.sidebar-collapsed .batch-float-dock {
+  left: calc(50% + 34px);
+}
+@keyframes batchDockIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 14px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+.bf-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #ffffff;
+  padding-right: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.bf-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-vivid);
+  box-shadow: 0 0 0 3px rgba(250, 45, 72, 0.28);
+}
+.bf-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: rgba(255, 255, 255, 0.16);
+  flex-shrink: 0;
+}
+.bf-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.bf-btn {
+  height: 34px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.90);
+  font-size: 12.5px;
+  font-weight: 550;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, transform 120ms ease;
+}
+.bf-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+.bf-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+.bf-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.bf-btn.danger {
+  color: #ff6b7c;
+}
+.bf-btn.danger:hover:not(:disabled) {
+  background: rgba(255, 77, 94, 0.20);
+  color: #ff8593;
+}
+.bf-close {
+  width: 30px;
+  height: 30px;
+  margin-left: 2px;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.72);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+.bf-close:hover {
+  background: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+
+@media (max-width: 920px) {
+  .ps-sel-hint {
+    display: none;
+  }
+  .batch-float-dock {
+    left: 50%;
+    max-width: calc(100vw - 24px);
+    padding: 0 6px 0 12px;
+  }
+  .bf-btn {
+    padding: 0 9px;
+    font-size: 12px;
+  }
+}
+
+/* =========================================================================
    Unified Inline Filter Search Inputs (Recent / Playlist / Local Library)
    Fixes legacy double-pill, red focus outline & detached clear button
    ========================================================================= */
