@@ -949,6 +949,88 @@
 }
 
 /* =========================================================================
+   Unified Inline Filter Search Inputs (Recent / Playlist / Local Library)
+   Fixes legacy double-pill, red focus outline & detached clear button
+   ========================================================================= */
+.recent-page .recent-search.open,
+.ps-toolbar .ps-search {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 7px 0 11px;
+  border-radius: 10px;
+  background: var(--surface-1);
+  border: 1px solid var(--hairline);
+  transition: background 150ms ease, border-color 150ms ease, box-shadow 160ms ease;
+}
+.recent-page .recent-search.open:hover,
+.ps-toolbar .ps-search:hover {
+  background: var(--surface-2);
+  border-color: var(--hairline-strong);
+}
+.recent-page .recent-search.open:focus-within,
+.ps-toolbar .ps-search:focus-within {
+  background: var(--glass-elevated);
+  border-color: var(--hairline-strong);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.06);
+}
+[data-theme="dark"] .recent-page .recent-search.open:focus-within,
+[data-theme="dark"] .ps-toolbar .ps-search:focus-within {
+  background: rgba(28, 30, 38, 0.92);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.36);
+}
+.recent-page .recent-search-ic,
+.ps-toolbar .ps-search-ic {
+  position: static;
+  left: auto;
+  color: var(--text-3);
+  flex-shrink: 0;
+  pointer-events: none;
+}
+.recent-page .recent-search-input,
+.recent-page .recent-search-input:focus,
+.recent-page .recent-search-input:focus-visible,
+.ps-toolbar .ps-search-input,
+.ps-toolbar .ps-search-input:focus,
+.ps-toolbar .ps-search-input:focus-visible {
+  width: 176px;
+  height: 100%;
+  padding: 0;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: var(--text-1);
+  font-size: 12.5px;
+  outline: none !important;
+  box-shadow: none !important;
+}
+.recent-page .recent-search-clear,
+.ps-toolbar .ps-search-clear {
+  position: static;
+  right: auto;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+.recent-page .recent-search-clear:hover,
+.ps-toolbar .ps-search-clear:hover {
+  background: var(--surface-2);
+  color: var(--text-1);
+}
+
+/* =========================================================================
    Together & Settings Frosted Polish
    ========================================================================= */
 .set-card,
