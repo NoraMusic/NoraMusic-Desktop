@@ -73,22 +73,39 @@ jobs:
 
       - name: Package macOS DMG
         if: runner.os == 'macOS'
+        shell: bash
         env:
-          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.MAC_CSC_LINK != '' && 'true' || 'false' }}
-          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: pnpm exec electron-builder ${{ matrix.target }} --publish never
+        run: |
+          if [[ -n "$MAC_CSC_LINK" ]]; then
+            export CSC_LINK="$MAC_CSC_LINK"
+            [[ -n "$MAC_CSC_KEY_PASSWORD" ]] && export CSC_KEY_PASSWORD="$MAC_CSC_KEY_PASSWORD"
+          else
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+          fi
+          [[ -z "$APPLE_ID" ]] && unset APPLE_ID
+          [[ -z "$APPLE_APP_SPECIFIC_PASSWORD" ]] && unset APPLE_APP_SPECIFIC_PASSWORD
+          [[ -z "$APPLE_TEAM_ID" ]] && unset APPLE_TEAM_ID
+          pnpm exec electron-builder ${{ matrix.target }} --publish never
 
       - name: Package Windows EXE and ZIP
         if: runner.os == 'Windows'
+        shell: bash
         env:
-          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.WIN_CSC_LINK != '' && 'true' || 'false' }}
-          CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
-        run: pnpm exec electron-builder ${{ matrix.target }} --publish never
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          if [[ -n "$WIN_CSC_LINK" ]]; then
+            export CSC_LINK="$WIN_CSC_LINK"
+            [[ -n "$WIN_CSC_KEY_PASSWORD" ]] && export CSC_KEY_PASSWORD="$WIN_CSC_KEY_PASSWORD"
+          else
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+          fi
+          pnpm exec electron-builder ${{ matrix.target }} --publish never
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v6
