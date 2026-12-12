@@ -682,6 +682,8 @@ export class MemoryDesktopClient implements DesktopClient {
       this.emit('window.changed', { ...this.windowState });
       return ok({ ...this.windowState });
     },
+    setDesktopLyricInteractive: async () => ok(undefined),
+    dragDesktopLyric: async () => ok(undefined),
   };
 
   player: DesktopClient['player'] = {

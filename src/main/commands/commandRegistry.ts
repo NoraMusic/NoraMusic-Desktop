@@ -215,6 +215,25 @@ export class CommandRegistry {
       ok: true,
       data: this.windows.setDesktopLyricLocked(requiredBoolean(payload, 'locked')),
     }));
+    this.register('window:setDesktopLyricInteractive', async (payload) => {
+      const input = record(payload);
+      this.windows.setDesktopLyricInteractive(
+        requiredBoolean(payload, 'interactive'),
+        input.allowWhenLocked === true
+      );
+      return { ok: true, data: undefined };
+    });
+    this.register('window:dragDesktopLyric', async (payload) => {
+      const input = record(payload);
+      const phase = input.phase;
+      if (phase !== 'start' && phase !== 'move' && phase !== 'end') {
+        throw new HostError('UNKNOWN', 'Invalid lyric drag phase');
+      }
+      const dx = typeof input.dx === 'number' && Number.isFinite(input.dx) ? input.dx : 0;
+      const dy = typeof input.dy === 'number' && Number.isFinite(input.dy) ? input.dy : 0;
+      this.windows.dragDesktopLyric(phase, dx, dy);
+      return { ok: true, data: undefined };
+    });
   }
 
   private registerPlayerCommands(): void {

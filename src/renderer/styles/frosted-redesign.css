@@ -202,7 +202,8 @@
 }
 /* Edge-to-edge frosted Topbar and PlayerDock naturally blur scrolled content behind them */
 .scroll-edge-top,
-.scroll-edge-bottom {
+.scroll-edge-bottom,
+.recent-fade {
   display: none;
 }
 
@@ -650,57 +651,182 @@
 }
 
 /* =========================================================================
-   Desktop Lyric — Dark Frosted Floating Bar (Zero Muddy White Pill!)
+   Desktop Lyric — Pure Borderless Floating Text + Frameless Hover Action Bar
    ========================================================================= */
 .desktop-lyric-wrap {
   bottom: calc(var(--dock-h) + 18px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0;
+  gap: 6px;
+  pointer-events: none;
 }
-.desktop-lyric-wrap .dl-surface {
-  background: rgba(16, 18, 24, 0.80);
-  backdrop-filter: blur(28px) saturate(165%);
-  -webkit-backdrop-filter: blur(28px) saturate(165%);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.36);
-  border-radius: 16px;
-  padding: 10px 26px 14px;
-  transition: background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+.desktop-lyric-wrap.dragged {
+  transform: none;
 }
-.desktop-lyric-wrap.locked .dl-surface {
-  background: transparent;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  border-color: transparent;
-  box-shadow: none;
+.standalone-role-root .desktop-lyric-wrap {
+  position: relative;
+  left: auto;
+  bottom: auto;
+  transform: none;
+  margin: auto auto 4px;
+  padding: 0;
+  gap: 6px;
 }
-.desktop-lyric-wrap .dl-toolbar {
-  background: rgba(20, 22, 28, 0.88);
-  backdrop-filter: blur(22px) saturate(160%);
-  -webkit-backdrop-filter: blur(22px) saturate(160%);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
+.desktop-lyric-wrap .dl-surface,
+.desktop-lyric-wrap.style-glass .dl-surface,
+.desktop-lyric-wrap.style-compact .dl-surface,
+[data-theme="dark"] .desktop-lyric-wrap.style-glass .dl-surface {
+  min-width: 0;
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  border-radius: 0 !important;
+  padding: 0 !important;
+  pointer-events: none;
+  cursor: default;
+  -webkit-app-region: no-drag !important;
+  app-region: no-drag !important;
+}
+.desktop-lyric-wrap .dl-text-col {
+  flex: 0 1 auto;
+  pointer-events: auto;
+  cursor: grab;
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  padding: 2px 10px !important;
+  border-radius: 0 !important;
+  -webkit-app-region: no-drag !important;
+  app-region: no-drag !important;
+}
+.desktop-lyric-wrap .dl-text-col:active {
+  cursor: grabbing;
+}
+.desktop-lyric-wrap.locked .dl-text-col {
+  pointer-events: none;
+  cursor: default;
+}
+/* Frameless top action bar (NO pill/capsule background or border!) */
+.desktop-lyric-wrap .dl-toolbar,
+[data-theme="dark"] .desktop-lyric-wrap .dl-toolbar {
+  height: 28px;
+  padding: 0 2px;
+  gap: 4px;
+  border-radius: 0;
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  opacity: 0;
+  transform: translateY(4px);
+  pointer-events: none;
+  transition: opacity 160ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.desktop-lyric-wrap.dl-hovered:not(.locked) .dl-toolbar,
+.desktop-lyric-wrap:hover:not(.locked) .dl-toolbar,
+.desktop-lyric-wrap:not(.locked):focus-within .dl-toolbar {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+.desktop-lyric-wrap.locked .dl-toolbar {
+  opacity: 0 !important;
+  pointer-events: none !important;
 }
 .desktop-lyric-wrap .dl-tbtn {
-  color: rgba(255, 255, 255, 0.82);
+  height: 26px;
+  min-width: 26px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.94);
+  filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.88)) drop-shadow(0 1px 2px rgba(0, 0, 0, 0.56));
+  transition: background 140ms ease, color 140ms ease, transform 120ms ease;
 }
 .desktop-lyric-wrap .dl-tbtn:hover {
-  background: rgba(255, 255, 255, 0.14);
+  background: rgba(0, 0, 0, 0.36);
   color: #ffffff;
 }
 .desktop-lyric-wrap .dl-tbtn-play {
-  background: #ffffff;
-  color: #111216;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  background: transparent;
+  color: #ffffff;
+}
+.desktop-lyric-wrap .dl-tbtn-play:hover {
+  background: rgba(0, 0, 0, 0.42);
+  color: #ffffff;
+  opacity: 1;
+}
+.desktop-lyric-wrap .dl-tbtn-close:hover {
+  background: rgba(229, 56, 72, 0.78);
+  color: #ffffff;
 }
 .desktop-lyric-wrap .dl-tsep {
-  background: rgba(255, 255, 255, 0.16);
+  width: 1px;
+  height: 11px;
+  margin: 0 3px;
+  background: rgba(255, 255, 255, 0.45);
+  box-shadow: 0 0 2px rgba(0, 0, 0, 0.65);
 }
+.desktop-lyric-wrap .dl-unlock-pill,
+[data-theme="dark"] .desktop-lyric-wrap .dl-unlock-pill {
+  position: relative;
+  top: auto;
+  right: auto;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: rgba(255, 255, 255, 0.94);
+  font-size: 12px;
+  font-weight: 600;
+  filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.88)) drop-shadow(0 1px 2px rgba(0, 0, 0, 0.56));
+  transition: opacity 160ms ease, background 140ms ease, color 140ms ease;
+}
+.desktop-lyric-wrap .dl-unlock-pill::after {
+  display: none;
+}
+.desktop-lyric-wrap.locked .dl-toolbar {
+  display: none;
+}
+.desktop-lyric-wrap.locked .dl-unlock-pill {
+  display: inline-flex;
+  pointer-events: none;
+  opacity: 0;
+}
+.desktop-lyric-wrap.locked.dl-hovered .dl-unlock-pill,
+.desktop-lyric-wrap.locked:hover .dl-unlock-pill,
+.desktop-lyric-wrap.locked:focus-within .dl-unlock-pill {
+  opacity: 1;
+  pointer-events: auto;
+}
+.desktop-lyric-wrap .dl-unlock-pill:hover {
+  background: rgba(0, 0, 0, 0.42) !important;
+  color: #ffffff;
+}
+.desktop-lyric-wrap .dl-song {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.94);
+  text-shadow: 0 0 1px rgba(0, 0, 0, 0.85), 0 1px 2px rgba(0, 0, 0, 0.65);
+}
+/* IMPORTANT: TimedLyric uses background-clip: text + transparent fill; NEVER use text-shadow on .dl-main! */
 .desktop-lyric-wrap .dl-main {
   color: #ffffff;
-  filter: none;
-  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.52);
+  text-shadow: none !important;
+  filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.88)) drop-shadow(0 1px 2px rgba(0, 0, 0, 0.56));
 }
 .desktop-lyric-wrap .dl-sub {
-  color: rgba(255, 255, 255, 0.78);
-  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.45);
+  color: rgba(255, 255, 255, 0.92);
+  text-shadow: 0 0 1px rgba(0, 0, 0, 0.85), 0 1px 2px rgba(0, 0, 0, 0.62);
 }
 
 /* =========================================================================

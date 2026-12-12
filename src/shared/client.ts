@@ -69,6 +69,8 @@ export interface DesktopClient {
     showMainWindow(): Promise<Result<WindowStateSnapshot>>;
     toggleDesktopLyric(open?: boolean): Promise<Result<WindowStateSnapshot>>;
     setDesktopLyricLocked(locked: boolean): Promise<Result<WindowStateSnapshot>>;
+    setDesktopLyricInteractive?(interactive: boolean, allowWhenLocked?: boolean): Promise<Result<void>>;
+    dragDesktopLyric?(input: { phase: 'start' | 'move' | 'end'; dx?: number; dy?: number }): Promise<Result<void>>;
   };
 
   player: {

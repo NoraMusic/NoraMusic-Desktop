@@ -41,13 +41,99 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
   const winState = useWindowState();
 
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
+  const [hovered, setHovered] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const unlockRef = useRef<HTMLButtonElement | null>(null);
+  const textColRef = useRef<HTMLDivElement | null>(null);
+  const interactiveRef = useRef(false);
+  const hoveredRef = useRef(false);
+  const draggingWinRef = useRef(false);
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
 
   const visible = standalone || winState.desktopLyricVisible;
   const locked = winState.desktopLyricLocked;
   const isPlaying = player.status === 'playing';
   const track = player.track;
+
+  // Dynamic click-through on transparent areas around standalone Electron desktop lyrics
+  useEffect(() => {
+    if (!standalone || !visible) return;
+
+    const applyInteractive = (next: boolean, allowWhenLocked = false) => {
+      if (interactiveRef.current === next) return;
+      interactiveRef.current = next;
+      void client.app.setDesktopLyricInteractive?.(next, allowWhenLocked);
+    };
+
+    const applyHovered = (next: boolean) => {
+      if (hoveredRef.current === next) return;
+      hoveredRef.current = next;
+      setHovered(next);
+    };
+
+    // Start click-through on transparent background until cursor enters actual lyric/control area
+    interactiveRef.current = false;
+    hoveredRef.current = false;
+    setHovered(false);
+    void client.app.setDesktopLyricInteractive?.(false, false);
+
+    const inRect = (rect: DOMRect | undefined, x: number, y: number, pad = 6) =>
+      Boolean(rect && rect.width > 0 && rect.height > 0
+        && x >= rect.left - pad && x <= rect.right + pad
+        && y >= rect.top - pad && y <= rect.bottom + pad);
+
+    const inBridge = (topRect: DOMRect | undefined, bottomRect: DOMRect | undefined, x: number, y: number) => {
+      if (!topRect || !bottomRect || topRect.width <= 0 || bottomRect.width <= 0) return false;
+      const left = Math.min(topRect.left, bottomRect.left) - 6;
+      const right = Math.max(topRect.right, bottomRect.right) + 6;
+      const top = topRect.bottom - 2;
+      const bottom = bottomRect.top + 6;
+      return x >= left && x <= right && y >= top && y <= bottom;
+    };
+
+    const onPointerMove = (ev: MouseEvent) => {
+      if (draggingWinRef.current) return;
+      const x = ev.clientX;
+      const y = ev.clientY;
+      const textRect = textColRef.current?.getBoundingClientRect();
+
+      if (locked) {
+        // When locked: lyric text stays 100% click-through; hovering lyrics reveals frameless Unlock button,
+        // and ONLY hovering directly over the Unlock button temporarily accepts clicks to unlock!
+        const unlockRect = unlockRef.current?.getBoundingClientRect();
+        const overText = inRect(textRect, x, y, 8);
+        const overUnlock = hoveredRef.current && inRect(unlockRect, x, y, 6);
+        const overBridge = hoveredRef.current && inBridge(unlockRect, textRect, x, y);
+        applyHovered(overText || overUnlock || overBridge);
+        applyInteractive(overUnlock, true);
+        return;
+      }
+
+      const barRect = toolbarRef.current?.getBoundingClientRect();
+      const overText = inRect(textRect, x, y, 8);
+      const overBar = inRect(barRect, x, y, 8);
+      const overBridge = hoveredRef.current && inBridge(barRect, textRect, x, y);
+      const active = overText || overBar || overBridge;
+      applyHovered(active);
+      applyInteractive(active, false);
+    };
+
+    const onLeave = () => {
+      if (draggingWinRef.current) return;
+      applyHovered(false);
+      applyInteractive(false, false);
+    };
+
+    window.addEventListener('mousemove', onPointerMove, { passive: true });
+    document.documentElement.addEventListener('mouseleave', onLeave);
+    window.addEventListener('blur', onLeave);
+    return () => {
+      window.removeEventListener('mousemove', onPointerMove);
+      document.documentElement.removeEventListener('mouseleave', onLeave);
+      window.removeEventListener('blur', onLeave);
+    };
+  }, [standalone, visible, locked, client]);
 
   // Clamp dragged position on window resize
   useEffect(() => {
@@ -109,7 +195,50 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
       .join(', ') || 'inherit';
 
   const startDrag = (e: React.MouseEvent) => {
-    if (standalone || locked) return;
+    if (locked || e.button !== 0) return;
+
+    if (standalone) {
+      e.preventDefault();
+      draggingWinRef.current = true;
+      interactiveRef.current = true;
+      void client.app.setDesktopLyricInteractive?.(true);
+      void client.app.dragDesktopLyric?.({ phase: 'start' });
+
+      const startScreenX = e.screenX;
+      const startScreenY = e.screenY;
+      let rafId = 0;
+      let latestDx = 0;
+      let latestDy = 0;
+
+      const onMove = (ev: MouseEvent) => {
+        latestDx = ev.screenX - startScreenX;
+        latestDy = ev.screenY - startScreenY;
+        if (!rafId) {
+          rafId = window.requestAnimationFrame(() => {
+            rafId = 0;
+            void client.app.dragDesktopLyric?.({ phase: 'move', dx: latestDx, dy: latestDy });
+          });
+        }
+      };
+
+      const finish = () => {
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        draggingWinRef.current = false;
+        void client.app.dragDesktopLyric?.({ phase: 'end' });
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', finish);
+        window.removeEventListener('blur', finish);
+      };
+
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', finish);
+      window.addEventListener('blur', finish);
+      return;
+    }
+
     const box = wrapRef.current;
     if (!box) return;
     const rect = box.getBoundingClientRect();
@@ -153,6 +282,7 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
     'desktop-lyric-wrap',
     `style-${settings.dlStyle}`,
     locked ? 'locked' : '',
+    hovered ? 'dl-hovered' : '',
     isPlaying ? 'playing' : 'paused',
     settings.dlUseCustomStyle ? 'custom-style' : '',
     alignCls,
@@ -182,13 +312,7 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
     fontFamily: fontStack,
   };
 
-  const textColStyle: React.CSSProperties | undefined = settings.lrcMaskOn
-    ? {
-        background: settings.lrcMaskColor || 'rgba(0, 0, 0, 0.32)',
-        padding: '10px 18px',
-        borderRadius: 12,
-      }
-    : undefined;
+  const textColStyle: React.CSSProperties | undefined = undefined;
 
   const songInfo = settings.lrcAlwaysSongInfo && track
     ? `${track.title}${track.artistText ? ` — ${track.artistText}` : ''}`
@@ -218,19 +342,19 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
       role="region"
       aria-label="桌面歌词"
     >
-      {!standalone && (
-        <button
-          type="button"
-          className="dl-unlock-pill"
-          onClick={() => void client.app.setDesktopLyricLocked(false)}
-          aria-label="解锁桌面歌词"
-        >
-          <UnlockIcon size={12} />
-          <span>解锁</span>
-        </button>
-      )}
+      <button
+        ref={unlockRef}
+        type="button"
+        className="dl-unlock-pill"
+        onClick={() => void client.app.setDesktopLyricLocked(false)}
+        title="解锁桌面歌词 (Ctrl+Alt+U)"
+        aria-label="解锁桌面歌词"
+      >
+        <UnlockIcon size={13} />
+        <span>解锁</span>
+      </button>
 
-      <div className="dl-toolbar" inert={locked}>
+      <div ref={toolbarRef} className="dl-toolbar" inert={locked}>
         <button
           type="button"
           className="dl-tbtn"
@@ -308,7 +432,6 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
 
       <div
         className="dl-surface"
-        onMouseDown={startDrag}
         onDoubleClick={() => {
           if (nextLine && player.playId && position.seekable) {
             void client.player.seek({
@@ -318,7 +441,7 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
           }
         }}
       >
-        <div className="dl-text-col" style={textColStyle}>
+        <div ref={textColRef} className="dl-text-col" style={textColStyle} onMouseDown={startDrag}>
           {songInfo && (
             <div className="dl-song" style={{ fontFamily: fontStack }}>
               {songInfo}

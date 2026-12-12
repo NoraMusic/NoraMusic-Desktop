@@ -35,6 +35,8 @@ export const IPC_CHANNELS = [
   'window:showMain',
   'window:toggleDesktopLyric',
   'window:setDesktopLyricLocked',
+  'window:setDesktopLyricInteractive',
+  'window:dragDesktopLyric',
   'player:playTrack',
   'player:playPlaylist',
   'player:playTrackList',
@@ -140,6 +142,8 @@ const lyricAllowedChannels = new Set<IpcChannel>([
   'settings:patch',
   'window:toggleDesktopLyric',
   'window:setDesktopLyricLocked',
+  'window:setDesktopLyricInteractive',
+  'window:dragDesktopLyric',
 ]);
 
 const miniAllowedChannels = new Set<IpcChannel>([
@@ -203,9 +207,10 @@ export function validateIpcRequest(
   if (!allowed.has(channel)) {
     return error('UNKNOWN', 'This window is not allowed to call the channel');
   }
+  const lyricAllowedSettings = new Set(['dlStyle', 'dlFontSize', 'dlSubMode', 'lrcSize', 'lrcShowTrans', 'lrcDoubleLine']);
   if (context.role === 'lyric' && channel === 'settings:patch'
     && (!payload || typeof payload !== 'object'
-      || Object.keys(payload).some((key) => key !== 'dlStyle' && key !== 'dlFontSize' && key !== 'dlSubMode'))) {
+      || Object.keys(payload).some((key) => !lyricAllowedSettings.has(key)))) {
     return error('UNKNOWN', 'The lyric window may edit only its appearance');
   }
 

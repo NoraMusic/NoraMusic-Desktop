@@ -43,8 +43,8 @@ import { SettingsService } from './settings/settingsService';
 import { APP_ORIGIN, AUDIO_ORIGIN, AUDIO_PAGE, audioCoverUrl, createAudioProtocol, createRendererProtocol } from './windows/appResources';
 import { WindowManager, type WindowAdapter } from './windows/windowManager';
 
-const PRESERVE_BOUNDS = { main: { width: 1240, height: 820 }, mini: { width: 410, height: 156 }, lyric: { width: 720, height: 156 } };
-const LYRIC_BOTTOM_GAP = 6;
+const PRESERVE_BOUNDS = { main: { width: 1240, height: 820 }, mini: { width: 410, height: 156 }, lyric: { width: 720, height: 136 } };
+const LYRIC_BOTTOM_GAP = 24;
 const AUDIO_PARTITION = 'persist:nora-audio';
 const FILE_SELECTION_TTL = 10 * 60_000;
 
@@ -341,6 +341,7 @@ export class DesktopHost {
       minHeight: role === 'main' ? 480 : role === 'mini' ? 126 : 90,
       resizable: role !== 'mini', maximizable: role === 'main', fullscreenable: role === 'main',
       skipTaskbar: role !== 'main', alwaysOnTop: role !== 'main', transparent: role !== 'main',
+      acceptFirstMouse: role !== 'main',
       hasShadow: role === 'main',
       backgroundColor: role === 'main' ? '#18212e' : '#00000000',
       webPreferences: {
@@ -394,14 +395,31 @@ export class DesktopHost {
     void win.loadURL(page).catch((error) => {
       if (!this.stopping) console.error('NoraMusic renderer load failed', role, (error as Error).message);
     });
+    let lyricDragOrigin: Rectangle | null = null;
     return {
       show,
-      hide: () => { requested = false; focus = false; win.hide(); },
+      hide: () => { requested = false; focus = false; lyricDragOrigin = null; win.hide(); },
       focus: () => { focus = true; if (loaded && this.showWindows) win.focus(); },
       minimize: () => win.minimize(),
       toggleMaximize: () => win.isMaximized() ? win.unmaximize() : win.maximize(),
       setAlwaysOnTop: (value) => win.setAlwaysOnTop(value),
       setIgnoreMouseEvents: (value, options) => win.setIgnoreMouseEvents(value, options),
+      dragDesktopLyric: (phase, dx = 0, dy = 0) => {
+        if (role !== 'lyric' || win.isDestroyed()) return;
+        if (phase === 'start') {
+          lyricDragOrigin = win.getBounds();
+        } else if (phase === 'move' && lyricDragOrigin) {
+          win.setBounds({
+            x: Math.round(lyricDragOrigin.x + dx),
+            y: Math.round(lyricDragOrigin.y + dy),
+            width: lyricDragOrigin.width,
+            height: lyricDragOrigin.height,
+          });
+        } else if (phase === 'end') {
+          lyricDragOrigin = null;
+          this.saveBounds('lyric', win);
+        }
+      },
     };
   }
 

@@ -49,6 +49,10 @@ export class PreloadDesktopClient implements DesktopClient {
       this.bridge.invoke<WindowStateSnapshot>('window:toggleDesktopLyric', { open }),
     setDesktopLyricLocked: (locked) =>
       this.bridge.invoke<WindowStateSnapshot>('window:setDesktopLyricLocked', { locked }),
+    setDesktopLyricInteractive: (interactive, allowWhenLocked = false) =>
+      this.bridge.invoke<void>('window:setDesktopLyricInteractive', { interactive, allowWhenLocked }),
+    dragDesktopLyric: (input) =>
+      this.bridge.invoke<void>('window:dragDesktopLyric', input),
   };
 
   player: DesktopClient['player'] = {

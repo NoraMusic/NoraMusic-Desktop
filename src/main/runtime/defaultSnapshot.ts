@@ -60,7 +60,7 @@ export const DEFAULT_SETTINGS: DesktopSettings = {
   lrcColor: '#ffffff',
   lrcShadow: '#000000',
   lrcAlign: 'center',
-  lrcMaskOn: true,
+  lrcMaskOn: false,
   lrcMaskColor: 'rgba(0, 0, 0, 0.4)',
   lrcShowTrans: true,
   lrcDoubleLine: false,
