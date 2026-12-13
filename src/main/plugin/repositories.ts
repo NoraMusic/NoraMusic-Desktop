@@ -3,9 +3,10 @@ import type { PluginRepoDTO } from '../../shared';
 import type { HostPluginKind } from '../contracts/plugin';
 import type { DesktopStorage } from '../library/storage';
 import { HostError, record, text } from '../runtime/hostError';
-import { isDigest, MAX_ARTIFACT, sha256, type PublisherKey } from './artifact';
+import { isDigest, MAX_ARTIFACT, sha256 } from './artifact';
 import { compareVersions, isSafePluginIconUrl, isStableVersion, isVersion } from './manifest';
 import { boundedBody, httpsUrl, type NetworkBroker } from './network';
+import type { ShipHubPluginStore } from './shipHubStore';
 
 export interface RegistryEntry {
   id: string;
@@ -13,13 +14,16 @@ export interface RegistryEntry {
   keyId?: string;
   version: string;
   minAppVersion: string;
-  url: string;
+  url?: string;
+  assetId?: string;
   sha256?: string;
   sizeBytes?: number;
   apiVersion: number;
   name: string;
   icon?: string;
+  previewIconUrl?: string;
   description: string;
+  tags?: string[];
   kind: HostPluginKind;
   repoId: string;
 }
@@ -33,10 +37,6 @@ interface Repository {
 }
 
 export const OFFICIAL_REPO_ID = 'noramusic-official';
-const OFFICIAL_RAW_BASE = 'https://raw.githubusercontent.com/NoraMusic/NoraMusic-Plugins/';
-const OFFICIAL_CONTENTS_BASE = 'https://api.github.com/repos/NoraMusic/NoraMusic-Plugins/contents/';
-export const OFFICIAL_REPO_URL = `${OFFICIAL_RAW_BASE}main/registry.json`;
-const PREVIOUS_OFFICIAL_REPO_URL = 'https://raw.githubusercontent.com/mynora-dot/NoraMusic-Plugins/main/registry.json';
 
 export class Repositories {
   private readonly repos = new Map<string, Repository>();
@@ -44,17 +44,26 @@ export class Repositories {
   constructor(
     private readonly storage: DesktopStorage,
     private readonly network: NetworkBroker,
-    private readonly keys: ReadonlyMap<string, PublisherKey>,
     private readonly appVersion: string,
-    private readonly officialKeys: ReadonlyMap<string, PublisherKey> = new Map(),
-    private readonly shutdown?: AbortSignal,
+    private readonly shutdown: AbortSignal,
+    private readonly store?: ShipHubPluginStore,
   ) {}
 
   async restore(): Promise<void> {
+    if (this.store) {
+      this.repos.set(OFFICIAL_REPO_ID, {
+        dto: {
+          id: OFFICIAL_REPO_ID, name: 'NoraMusic 官方插件', url: this.store.url,
+          official: true, enabled: true, lastSync: '尚未同步', lastError: null, pluginCount: 0,
+        },
+        entries: [],
+      });
+    }
     for (const repo of await this.storage.read<Repository>('pluginRepo')) {
       if (repo.dto.id === OFFICIAL_REPO_ID || repo.dto.official) {
-        // 不再内置官方插件商店：清理历史残留的官方仓库记录
-        await this.storage.write([{ namespace: 'pluginRepo', id: repo.dto.id }]).catch(() => {});
+        if (this.store && repo.dto.id === OFFICIAL_REPO_ID && repo.indexUrl === this.store.cacheKey) {
+          this.repos.set(OFFICIAL_REPO_ID, { ...repo, dto: { ...repo.dto, url: this.store.url, enabled: true, official: true } });
+        }
         continue;
       }
       const normalizedUrl = normalizeRepoUrl(repo.dto.url);
@@ -70,18 +79,13 @@ export class Repositories {
       .filter((item) => item.apiVersion === 1 && compareVersions(item.minAppVersion, this.appVersion) <= 0);
   }
 
-  isOfficial(_repoId: string, _keyId: string | undefined, _publisherId: string): boolean {
-    return false;
-  }
-
-  shouldRefreshOfficial(): boolean {
-    return false;
-  }
-
-  find(id: string, current?: { keyId?: string; repoId: string }): RegistryEntry | undefined {
-    let matches = this.entries().filter((item) => item.id === id && isStableVersion(item.version));
-    if (current?.repoId) {
-      const fromSameRepo = matches.filter((item) => item.repoId === current.repoId);
+  find(id: string, currentRepoId?: string): RegistryEntry | undefined {
+    let matches = this.entries().filter((item) => item.id === id && (item.repoId === OFFICIAL_REPO_ID || isStableVersion(item.version)));
+    const official = matches.filter((item) => item.repoId === OFFICIAL_REPO_ID);
+    if (official.length || currentRepoId === OFFICIAL_REPO_ID) {
+      matches = official;
+    } else if (currentRepoId) {
+      const fromSameRepo = matches.filter((item) => item.repoId === currentRepoId);
       if (fromSameRepo.length) matches = fromSameRepo;
     }
     matches.sort((a, b) => compareVersions(b.version, a.version));
@@ -91,7 +95,7 @@ export class Repositories {
   async add(name: string, value: string): Promise<void> {
     const url = normalizeRepoUrl(value);
     if ([...this.repos.values()].some((row) => row.dto.url === url)) throw new HostError('UNKNOWN', '这个商店源已存在。');
-    if (this.repos.size >= 32) throw new HostError('UNKNOWN', '商店源数量达到上限。');
+    if (this.repos.size - Number(this.repos.has(OFFICIAL_REPO_ID)) >= 32) throw new HostError('UNKNOWN', '商店源数量达到上限。');
     const dto: PluginRepoDTO = {
       id: randomUUID(), name, url, official: false, enabled: true, lastSync: '尚未同步', lastError: null, pluginCount: 0,
     };
@@ -102,6 +106,7 @@ export class Repositories {
   async remove(id: string): Promise<void> {
     const repo = this.repos.get(id);
     if (!repo) throw new HostError('UNKNOWN', '商店源不存在。');
+    if (repo.dto.official) throw new HostError('UNKNOWN', '无法移除官方插件商店。');
     await this.storage.write([{ namespace: 'pluginRepo', id }]);
     this.repos.delete(id);
   }
@@ -109,73 +114,69 @@ export class Repositories {
   async sync(id?: string): Promise<void> {
     const selected = id ? [this.repos.get(id)] : [...this.repos.values()];
     for (const repo of selected) {
-      this.shutdown?.throwIfAborted();
+      this.shutdown.throwIfAborted();
       if (!repo) throw new HostError('UNKNOWN', '商店源不存在。');
       let next: Repository;
-      const targetUrl = normalizeRepoUrl(repo.dto.url);
       try {
-        const cached = repo.etag && hasCachedIndex(repo) ? { url: repo.indexUrl ?? targetUrl, etag: repo.etag } : undefined;
-        const file = await this.readStoreFile(targetUrl, false, 'index', cached);
-        const dto = { ...repo.dto, url: targetUrl, lastSync: new Date().toISOString(), lastError: null };
-        if (file.body === null) {
-          next = { ...repo, dto };
-        } else {
-          const entries = readIndex(file.body, dto.id);
+        const dto = { ...repo.dto, lastSync: new Date().toISOString(), lastError: null };
+        if (repo.dto.official && this.store) {
+          const entries = await this.store.list(this.deadline(30_000));
           dto.pluginCount = new Set(entries.map(({ id }) => id)).size;
-          next = { dto, entries, etag: file.etag, indexUrl: file.url };
+          next = { dto, entries, indexUrl: this.store.cacheKey };
+        } else {
+          const etag = !repo.indexUrl || repo.indexUrl === dto.url ? repo.etag : undefined;
+          const file = await this.readStoreFile(dto.url, 'index', etag);
+          if (file.body === null) {
+            next = { ...repo, dto };
+          } else {
+            const entries = readIndex(file.body, dto.id);
+            dto.pluginCount = new Set(entries.map(({ id }) => id)).size;
+            next = { dto, entries, etag: file.etag, indexUrl: dto.url };
+          }
         }
       } catch (error) {
-        this.shutdown?.throwIfAborted();
+        this.shutdown.throwIfAborted();
         const cache = hasCachedIndex(repo) ? '已保留上次有效结果。' : '暂无可用缓存。';
-        next = { ...repo, dto: { ...repo.dto, lastError: `${indexFailure(error)}${cache}` } };
+        const reason = repo.dto.official ? `官方插件商店同步失败。${error instanceof HostError ? error.message : ''}` : indexFailure(error);
+        next = { ...repo, dto: { ...repo.dto, lastError: `${reason}${cache}` } };
       }
       await this.save(next);
     }
   }
 
   async download(entry: RegistryEntry): Promise<Buffer> {
-    const { body } = await this.readStoreFile(entry.url, false, 'package');
+    if (entry.repoId === OFFICIAL_REPO_ID && this.store) return this.store.download(entry, this.shutdown);
+    if (!entry.url) throw new HostError('PLUGIN_UPDATE_FAILED', '商店源缺少插件下载地址。');
+    const { body } = await this.readStoreFile(entry.url, 'package');
     if (!body || body.length === 0) {
       throw new HostError('PLUGIN_UPDATE_FAILED', '下载的插件包为空。');
+    }
+    if ((entry.sha256 && sha256(body) !== entry.sha256) || (entry.sizeBytes && body.length !== entry.sizeBytes)) {
+      throw new HostError('PLUGIN_SIGNATURE_INVALID', '下载文件大小或 SHA256 与商店索引不符。', true);
     }
     return body;
   }
 
+  readStoreIcon(id: string) {
+    const entry = this.repos.get(OFFICIAL_REPO_ID)?.entries.find(({ icon }) => icon === `/plugin-icon/${id}`);
+    if (entry?.previewIconUrl) return this.store?.readIcon(entry.previewIconUrl, this.shutdown);
+  }
+
   private async readStoreFile(
-    url: string, official: boolean, kind: 'index' | 'package', cached?: { url: string; etag: string },
-  ): Promise<{ url: string; body: Buffer | null; etag?: string }> {
+    url: string, kind: 'index' | 'package', etag?: string,
+  ): Promise<{ body: Buffer | null; etag?: string }> {
     const index = kind === 'index';
-    const contents = official ? officialContentsUrl(url) : undefined;
-    const lastIndexUrl = this.repos.get(OFFICIAL_REPO_ID)?.indexUrl;
-    const preferContents = contents && lastIndexUrl?.startsWith(OFFICIAL_CONTENTS_BASE);
-    const primary = preferContents ? contents : url;
-    const fallback = preferContents ? url : contents;
-
-    const read = async (target: string) => {
-      const fromContents = target === contents;
-      const headers: Record<string, string> = fromContents
-        ? { accept: 'application/vnd.github.raw+json', 'user-agent': 'NoraMusic-Desktop' } : {};
-      const etag = cached?.url === target ? cached.etag : undefined;
-      if (etag) headers['if-none-match'] = etag;
-      const origin = new URL(target).origin;
-      const response = await this.network.request({
-        url: target, headers, endpoint: 'configured', signal: this.deadline(index ? 8_000 : 20_000),
-        authorize: () => {},
-      });
-      if (response.status === 304 && etag) return { url: target, body: null, etag };
-      if (!response.ok) {
-        await response.body?.cancel().catch(() => {});
-        throw new HostError('PLUGIN_UPDATE_FAILED', `${index ? '无法读取商店索引' : '无法下载插件包'}（HTTP ${response.status}）。`, true);
-      }
-      const body = await boundedBody(response, index ? 512 * 1024 : MAX_ARTIFACT);
-      return { url: target, body, etag: response.headers.get('etag')?.slice(0, 256) };
-    };
-
-    try { return await read(primary); } catch (error) {
-      this.shutdown?.throwIfAborted();
-      if (!fallback) throw error;
-      return read(fallback);
+    const response = await this.network.request({
+      url, headers: etag ? { 'if-none-match': etag } : {}, endpoint: 'configured',
+      signal: this.deadline(index ? 8_000 : 20_000), authorize: () => {},
+    });
+    if (response.status === 304 && etag) return { body: null, etag };
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw new HostError('PLUGIN_UPDATE_FAILED', `${index ? '无法读取商店索引' : '无法下载插件包'}（HTTP ${response.status}）。`, true);
     }
+    const body = await boundedBody(response, index ? 512 * 1024 : MAX_ARTIFACT);
+    return { body, etag: response.headers.get('etag')?.slice(0, 256) };
   }
 
   private async save(value: Repository): Promise<void> {
@@ -184,15 +185,8 @@ export class Repositories {
   }
 
   private deadline(ms: number): AbortSignal {
-    const timeout = AbortSignal.timeout(ms);
-    return this.shutdown ? AbortSignal.any([timeout, this.shutdown]) : timeout;
+    return AbortSignal.any([AbortSignal.timeout(ms), this.shutdown]);
   }
-}
-
-function officialContentsUrl(url: string): string | undefined {
-  if (!url.startsWith(OFFICIAL_RAW_BASE)) return undefined;
-  const match = /^([\w.-]+)\/((?:[\w.-]+\/)*[\w.-]+)$/.exec(url.slice(OFFICIAL_RAW_BASE.length));
-  if (match) return `${OFFICIAL_CONTENTS_BASE}${match[2]}?ref=${encodeURIComponent(match[1])}`;
 }
 
 function normalizeRepoUrl(value: string): string {

@@ -4,6 +4,7 @@ import type { CloudSyncService } from '../cloud/cloudSyncService';
 import type { TogetherService } from '../together/togetherService';
 import type { AiService } from '../ai/aiService';
 import type { NetworkSettingsService } from '../settings/networkSettingsService';
+import type { AppUpdateService } from '../distribution/appUpdates';
 import type {
   CatalogScope,
   DesktopSettings,
@@ -76,6 +77,7 @@ export interface CommandRegistryOptions {
   library: LibraryService;
   catalog: CatalogService;
   settings: SettingsService;
+  updates?: Pick<AppUpdateService, 'read' | 'check' | 'install'>;
   plugins?: PluginCommandService;
   sources?: SourceCommandService;
   dialog?: CommandDialog;
@@ -150,6 +152,7 @@ export class CommandRegistry {
     this.settingsChanged = options.settingsChanged;
     this.exportDiagnostics = options.exportDiagnostics;
     this.registerWindowCommands();
+    this.registerUpdateCommands();
     this.registerPlayerCommands();
     this.registerQueueCommands();
     this.registerLibraryCommands();
@@ -182,6 +185,14 @@ export class CommandRegistry {
 
   dispose(): void {
     for (const cleanup of this.cleanups.splice(0)) cleanup();
+  }
+
+  private registerUpdateCommands(): void {
+    const { updates } = this.options;
+    if (!updates) return;
+    this.register('updates:read', async () => ({ ok: true, data: updates.read() }));
+    this.register('updates:check', async () => ({ ok: true, data: await updates.check() }));
+    this.register('updates:install', async (payload) => ({ ok: true, data: await updates.install(text(record(payload).id)) }));
   }
 
   private registerWindowCommands(): void {

@@ -107,6 +107,20 @@ export async function inspectArtifact(bytes: Buffer, version: string, keys: Read
       }
     }
   }
+  const signature = files.get('signature.json');
+  let publisher: PublisherKey | undefined;
+  if (signature) {
+    try {
+      if (signature.length > 4096) throw new Error();
+      const { alg, keyId, signature: value } = JSON.parse(decoder.decode(signature));
+      publisher = isDigest(keyId) ? keys.get(keyId) : undefined;
+      if (alg !== 'Ed25519' || typeof value !== 'string' || !/^[A-Za-z0-9+/]{86}==$/.test(value)
+        || !publisher || publisher.publisherId !== manifest.publisherId
+        || !verify(null, canonicalArtifact(files), publisher.publicKey, Buffer.from(value, 'base64'))) throw new Error();
+    } catch {
+      throw new HostError('PLUGIN_SIGNATURE_INVALID', '插件的发布者未受信任，或签名校验失败。');
+    }
+  }
   return {
     manifest,
     source,
@@ -114,6 +128,7 @@ export async function inspectArtifact(bytes: Buffer, version: string, keys: Read
     ...(customUi ? { customUi } : {}),
     digest,
     principal: `plugin:${manifest.id}`,
+    publisher,
   };
 }
 

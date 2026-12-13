@@ -56,6 +56,12 @@ export class PreloadDesktopClient implements DesktopClient {
       this.bridge.invoke<void>('window:dragDesktopLyric', input),
   };
 
+  updates: NonNullable<DesktopClient['updates']> = {
+    read: () => this.bridge.invoke('updates:read'),
+    check: () => this.bridge.invoke('updates:check'),
+    install: (input) => this.bridge.invoke('updates:install', input),
+  };
+
   player: DesktopClient['player'] = {
     playTrack: (input) => this.bridge.invoke<PlayerSnapshot>('player:playTrack', input),
     playPlaylist: (input) => this.bridge.invoke<PlayerSnapshot>('player:playPlaylist', input),

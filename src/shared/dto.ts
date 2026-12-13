@@ -48,6 +48,7 @@ export type DesktopErrorCode =
   | 'PLUGIN_PERMISSION_REQUIRED'
   | 'PLUGIN_UPDATE_FAILED'
   | 'PLUGIN_SIGNATURE_INVALID'
+  | 'APP_UPDATE_FAILED'
   | 'STALE_REVISION'
   | 'CANCELLED'
   | 'UNKNOWN';
@@ -395,6 +396,7 @@ export interface PluginDTO {
   version: string;
   previousVersion?: string;
   candidateVersion?: string;
+  storeVersion?: string;
   hasUpdate: boolean;
   installed: boolean;
   desiredEnabled: boolean;
@@ -448,6 +450,7 @@ export interface PluginImportPreflight {
 export interface PluginsSnapshot {
   plugins: PluginDTO[];
   repos: PluginRepoDTO[];
+  store?: PluginDTO[];
 }
 
 export interface MusicSourceTestResult {

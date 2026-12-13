@@ -25,6 +25,7 @@ import { DesktopLyric } from './components/DesktopLyric';
 import { ContextMenu } from './components/ContextMenu';
 import { GlassSelectMenu } from './components/GlassSelectMenu';
 import { ModalShell } from './components/ModalShell';
+import { AppUpdatesProvider } from './components/AppUpdates';
 import { DropOverlay } from './components/DropOverlay';
 import { LaunchSplash } from './components/LaunchSplash';
 import { Toast } from './components/Toast';
@@ -454,7 +455,7 @@ export const App: React.FC<AppProps> = ({ client, role = 'main' }) => {
               <DesktopLyric standalone />
             </div>
           ) : (
-            <StorageProvider><TogetherProvider><MainShell /></TogetherProvider></StorageProvider>
+            <StorageProvider><TogetherProvider><AppUpdatesProvider><MainShell /></AppUpdatesProvider></TogetherProvider></StorageProvider>
           )}
         </UIProvider>
       </NavigationProvider>

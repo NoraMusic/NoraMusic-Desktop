@@ -1,6 +1,7 @@
 import type { CloudConnection, CloudCredentials, CloudRegistration, CloudState } from './cloud';
 import type { CreateRoomInput, JoinRoomInput, RoomAction, TogetherState } from './together';
 import type { AiDraft, AiMessage, AiState, ConnectionMeasurement, ProxyDraft, ProxyState } from './remoteSettings';
+import type { AppUpdateState } from './updates';
 import type {
   AudioOutputSnapshot,
   DlnaSnapshot,
@@ -52,6 +53,7 @@ export interface TopicPayloadMap {
   'audio.dlna': DlnaSnapshot;
   'storage.changed': StorageSnapshot;
   'cloud.changed': CloudState;
+  'updates.changed': AppUpdateState;
 }
 
 export type TopicName = keyof TopicPayloadMap;
@@ -72,6 +74,12 @@ export interface DesktopClient {
     setDesktopLyricLocked(locked: boolean): Promise<Result<WindowStateSnapshot>>;
     setDesktopLyricInteractive?(interactive: boolean, allowWhenLocked?: boolean): Promise<Result<void>>;
     dragDesktopLyric?(input: { phase: 'start' | 'move' | 'end'; dx?: number; dy?: number }): Promise<Result<void>>;
+  };
+
+  updates?: {
+    read(): Promise<Result<AppUpdateState>>;
+    check(): Promise<Result<AppUpdateState>>;
+    install(input: { id: string }): Promise<Result<AppUpdateState>>;
   };
 
   player: {

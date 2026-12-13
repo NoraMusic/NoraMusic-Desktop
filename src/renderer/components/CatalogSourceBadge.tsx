@@ -92,6 +92,7 @@ export const PluginIcon: React.FC<{
         <img
           className="p-icon-img"
           src={plugin.icon}
+          loading="lazy"
           alt=""
           aria-hidden="true"
           onError={() => setBroken(true)}

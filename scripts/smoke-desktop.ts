@@ -59,6 +59,7 @@ void app.whenReady().then(async () => {
     }
   }
   const preview = officialPreview || officialRestore ? new OfficialStoreFixtureNetwork(pluginFixtures) : undefined;
+  if (preview && officialRestore) preview.listOffline = true;
   const fixtureNetwork = preview ?? new SmokePluginNetwork(pluginFixtures);
   const live = officialLive ? new OfficialStoreLiveNetwork() : undefined;
   const publishers = preview || live ? NORA_SMOKE_OFFICIAL_PUBLISHERS.map(readPublisher) : undefined;
@@ -102,7 +103,6 @@ void app.whenReady().then(async () => {
       await smokeOfficialStore({
         ...verify, audible: async () => audio.webContents.isCurrentlyAudible(),
       }, { preview, restarting: officialRestore });
-      if (preview && officialRestore) assert.equal(preview.indexReads, 0, 'The restored store should reuse its cached index');
     } else if (soakMinutes > 0) {
       // Counts are read only by the test app, keeping the production IPC surface unchanged.
       type Probe = {

@@ -5,7 +5,7 @@ import type {
 
 export type HostPluginKind = PluginKind | 'source';
 export type HostPluginDTO = Omit<PluginDTO, 'kind'> & { kind: HostPluginKind };
-export type HostPluginsSnapshot = Omit<PluginsSnapshot, 'plugins'> & { plugins: HostPluginDTO[] };
+export type HostPluginsSnapshot = Omit<PluginsSnapshot, 'plugins' | 'store'> & { plugins: HostPluginDTO[]; store?: HostPluginDTO[] };
 export type HostPluginImportPreflight = Omit<PluginImportPreflight, 'plugin'> & { plugin?: HostPluginDTO };
 
 export type HostMusicSourceDTO = Omit<MusicSourceDTO, 'originType'> & {

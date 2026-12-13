@@ -8,12 +8,14 @@ import type {
   HostPluginsSnapshot as PluginsSnapshot,
 } from '../contracts/plugin';
 import type { DesktopStorage, StorageEntry } from '../library/storage';
+import type { ShipHubClient } from '../distribution/shipHub';
 import { HostError, errorResult, record, text } from '../runtime/hostError';
 import { inspectArtifact, MAX_ARTIFACT, readBoundedFile, readPublisher, type NmpArtifact, type PublisherKey } from './artifact';
 import { compareVersions, LUOXUE_SOURCE_ID, type CatalogMethod, type NmpManifest, type NmpProviderDeclaration } from './manifest';
 import { boundedBody, httpsUrl, requestHeaders, type NetworkBroker, type RequestHeaderPolicy } from './network';
 import { PermissionLedger, type PermissionRecord } from './permissions';
 import { OFFICIAL_REPO_ID, Repositories, type RegistryEntry } from './repositories';
+import { ShipHubPluginStore } from './shipHubStore';
 import { GuestRunner, type GuestRpc, type GuestTransportFactory } from './runnerClient';
 import type { CatalogProvider, CatalogService } from '../catalog/catalogService';
 import { inspectLx } from './lxMetadata';
@@ -34,6 +36,7 @@ interface Version {
 interface Installation {
   active: Version;
   previous?: Version;
+  previousRepoId?: string;
   repoId: string;
   enabled: boolean;
   grants: PermissionRecord[];
@@ -72,6 +75,8 @@ interface Options {
   sourceInvalidated: (pluginId: string, replacementReady: boolean) => void;
   keys?: Map<string, PublisherKey>;
   officialPublishers?: readonly PublisherKey[];
+  shipHub?: ShipHubClient;
+  platform?: NodeJS.Platform;
 }
 
 const KV_LIMIT = 2 * 1024 * 1024;
@@ -92,9 +97,9 @@ export class PluginService {
 
   constructor(private readonly options: Options) {
     this.keys = options.keys ?? new Map();
-    const official = new Map(options.officialPublishers?.map((key) => [key.keyId, key]));
-    for (const [id, key] of official) this.keys.set(id, key);
-    this.repos = new Repositories(options.storage, options.network, this.keys, options.version, official, this.shutdown.signal);
+    for (const key of options.officialPublishers ?? []) this.keys.set(key.keyId, key);
+    const official = options.shipHub && new ShipHubPluginStore(options.shipHub, options.version, options.platform ?? process.platform);
+    this.repos = new Repositories(options.storage, options.network, options.version, this.shutdown.signal, official);
   }
 
   async restore(): Promise<void> {
@@ -144,34 +149,32 @@ export class PluginService {
   list(): PluginsSnapshot {
     const repos = this.repos.list();
     const plugins = [...this.live.values()].map((live) => this.describe(live));
-    const installed = this.live;
+    const installed = new Map(plugins.map((plugin) => [plugin.id, plugin]));
+    const store: PluginDTO[] = [];
     for (const id of new Set(this.repos.entries().map((entry) => entry.id))) {
-      if (installed.has(id)) continue;
-      try {
-        const item = this.repos.find(id);
-        if (!item) continue;
-        plugins.push({
-          id, name: item.name, short: shortPluginName(item.name, item.kind), ...(item.icon ? { icon: item.icon } : {}), publisherId: item.publisherId,
-          publisherName: (item.keyId ? this.keys.get(item.keyId)?.name : undefined) ?? item.publisherId, repoId: item.repoId,
-          official: false,
-          kind: item.kind, version: item.version, hasUpdate: false, installed: false,
-          desiredEnabled: false, state: 'notInstalled', installSource: 'store', artifactSha256: item.sha256 ?? '',
-          apiVersion: item.apiVersion, minAppVersion: item.minAppVersion, tags: [], description: item.description,
-          permissions: [], supportedInV1: supported(item.kind),
-        });
-      } catch (error) {
-        const item = this.repos.entries().find((candidate) => candidate.id === id)!;
-        plugins.push({
-          id, name: item.name, short: shortPluginName(item.name, item.kind), ...(item.icon ? { icon: item.icon } : {}), publisherId: item.publisherId, publisherName: item.publisherId,
-          repoId: item.repoId, official: false, kind: item.kind, version: item.version, installed: false,
-          hasUpdate: false, desiredEnabled: false, state: 'invalid', installSource: 'store',
-          artifactSha256: item.sha256 ?? '', apiVersion: item.apiVersion, minAppVersion: item.minAppVersion,
-          description: item.description, tags: [], permissions: [], supportedInV1: supported(item.kind), lastError: errorResult(error),
-        });
-      }
+      const current = installed.get(id);
+      const item = this.repos.find(id, current?.repoId) ?? this.repos.find(id);
+      if (!item) continue;
+      const metadata = {
+        id, name: item.name, short: shortPluginName(item.name, item.kind), icon: item.icon ?? current?.icon, publisherId: item.publisherId,
+        publisherName: (item.keyId ? this.keys.get(item.keyId)?.name : undefined) ?? item.publisherId, repoId: item.repoId,
+        official: item.repoId === OFFICIAL_REPO_ID, kind: item.kind, minAppVersion: item.minAppVersion,
+        tags: item.tags ?? [], description: item.description,
+      };
+      const listing: PluginDTO = {
+        ...metadata, version: current?.version ?? item.version, installed: !!current,
+        storeVersion: item.version, hasUpdate: current?.hasUpdate ?? false, candidateVersion: current?.candidateVersion,
+        desiredEnabled: current?.desiredEnabled ?? false, state: current?.state ?? 'notInstalled',
+        installSource: 'store', artifactSha256: item.sha256 ?? '',
+        apiVersion: item.apiVersion, permissions: [], supportedInV1: supported(item.kind),
+      };
+      if (!current) plugins.push(listing);
+      store.push(listing);
     }
-    return { plugins, repos };
+    return { plugins, repos, store };
   }
+
+  readStoreIcon(id: string) { return this.repos.readStoreIcon(id); }
 
   lxImporter(): SourcesSnapshot['lxImporter'] {
     const live = this.live.get(LUOXUE_SOURCE_ID);
@@ -442,7 +445,8 @@ export class PluginService {
       const declarations = artifact.manifest.permissions ?? [];
       const enabled = live.installation.enabled && ledger.requiredGranted(pluginId, artifact.principal, declarations);
       await this.replace(live, {
-        ...live.installation, active: previous, previous: undefined, enabled,
+        ...live.installation, active: previous, previous: undefined, previousRepoId: undefined,
+        repoId: live.installation.previousRepoId ?? live.installation.repoId, enabled,
       }, { artifact, kv: snapshot });
       this.candidates.delete(pluginId);
       return this.changed();
@@ -509,7 +513,7 @@ export class PluginService {
     if (!entry) throw new HostError('PLUGIN_UPDATE_FAILED', '没有可验证的更新版本。');
     try {
       const pinned = this.candidates.get(id);
-      const matches = pinned && pinned.entry.sha256 === entry.sha256 && pinned.entry.repoId === entry.repoId && pinned.expires >= Date.now();
+      const matches = pinned && sameListing(pinned.entry, entry) && pinned.expires >= Date.now();
       const candidate = matches ? pinned : { ...await this.download(entry), entry };
       const grants = new PermissionLedger(old.installation.grants);
       const declarations = candidate.artifact.manifest.permissions ?? [];
@@ -539,11 +543,13 @@ export class PluginService {
       }
       const active = versionOf(candidate.artifact, 'store');
       if (active.manifest.kind !== current.manifest.kind || active.manifest.source?.protocol !== current.manifest.source?.protocol
-        || active.manifest.storageSchemaVersion < current.manifest.storageSchemaVersion) {
+        || active.manifest.storageSchemaVersion < current.manifest.storageSchemaVersion
+        || (entry.repoId === OFFICIAL_REPO_ID && active.manifest.publisherId !== current.manifest.publisherId)) {
         throw new HostError('PLUGIN_UPDATE_FAILED', '更新包的插件类型或数据版本不兼容。');
       }
       await this.replace(old, {
-        ...old.installation, active, previous: current, grants: grants.recordsFor(id, candidate.artifact.principal),
+        ...old.installation, active, previous: current, previousRepoId: old.installation.repoId,
+        repoId: entry.repoId, grants: grants.recordsFor(id, candidate.artifact.principal),
       }, candidate);
       this.candidates.delete(id);
       return this.changed();
@@ -863,7 +869,7 @@ export class PluginService {
       ...item, origins: item.origins ?? [], required: item.required === true,
       granted: ledger.status(manifest.id, active.principal, declarations, item.key) === 'granted',
     }));
-    if (candidate && pending && (!candidate.sha256 || pending.artifact.digest === candidate.sha256) && pending.expires >= Date.now()) {
+    if (candidate && pending && sameListing(candidate, pending.entry) && pending.expires >= Date.now()) {
       for (const item of pending.artifact.manifest.permissions ?? []) {
         const current = declarations.find(({ key }) => key === item.key);
         if (!current || item.name !== current.name || (item.required && !current.required)
@@ -883,7 +889,7 @@ export class PluginService {
     return {
       id: manifest.id, name: manifest.name, short: shortPluginName(manifest.name, manifest.kind), ...(resolvedIcon ? { icon: resolvedIcon } : {}), ...(active.customUi ? { customUi: active.customUi } : {}), kind: manifest.kind,
       publisherId: manifest.publisherId, publisherName: active.publisherName, repoId,
-      official: this.repos.isOfficial(repoId, active.keyId, manifest.publisherId),
+      official: repoId === OFFICIAL_REPO_ID && active.origin === 'store',
       version: manifest.version, previousVersion: previous?.manifest.version,
       candidateVersion: candidate?.version, hasUpdate: !!candidate, installed: true, desiredEnabled: enabled,
       state: live.state, installSource: active.origin, artifactSha256: active.digest,
@@ -900,7 +906,7 @@ export class PluginService {
   private candidate(live: Live): RegistryEntry | undefined {
     const { active, repoId } = live.installation;
     try {
-      const entry = this.repos.find(active.manifest.id, repoId ? { repoId } : undefined);
+      const entry = this.repos.find(active.manifest.id, repoId);
       if (entry && compareVersions(entry.version, active.manifest.version) > 0) return entry;
     } catch {}
   }
@@ -911,6 +917,9 @@ export class PluginService {
     const { manifest } = artifact;
     if (manifest.id !== entry.id) {
       throw new HostError('PLUGIN_UPDATE_FAILED', '下载的插件包 ID 与商店条目不一致。');
+    }
+    if (entry.repoId === OFFICIAL_REPO_ID && (manifest.version !== entry.version || manifest.kind !== entry.kind)) {
+      throw new HostError('PLUGIN_UPDATE_FAILED', '下载的插件包版本或类型与商店条目不一致。');
     }
     return { bytes, artifact };
   }
@@ -1018,6 +1027,11 @@ export class PluginService {
 
 function supported(kind: NmpManifest['kind']): boolean {
   return kind === 'catalog' || kind === 'source';
+}
+
+function sameListing(left: RegistryEntry, right: RegistryEntry): boolean {
+  return left.repoId === right.repoId && left.version === right.version && left.sha256 === right.sha256
+    && left.assetId === right.assetId && left.url === right.url;
 }
 
 export function sectionsFor(provider: NmpProviderDeclaration): DiscoverSection[] {

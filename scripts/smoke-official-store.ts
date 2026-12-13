@@ -4,13 +4,20 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { CatalogSearchState, MusicSourceDTO, PlayerSnapshot } from '../src/shared';
 import type { HostMusicSourceDTO, HostPluginsSnapshot as PluginsSnapshot, HostSourcesSnapshot as SourcesSnapshot } from '../src/main/contracts/plugin';
+import { SHIPHUB_APP_PATH, SHIPHUB_BASE_URL, shipHubPlatform } from '../src/main/distribution/shipHub';
+import { compareVersions } from '../src/main/plugin/manifest';
 import { NetworkBroker } from '../src/main/plugin/network';
-import { OFFICIAL_REPO_ID, OFFICIAL_REPO_URL } from '../src/main/plugin/repositories';
+import { OFFICIAL_REPO_ID } from '../src/main/plugin/repositories';
 import { CERU_SOURCE_ID, LUOXUE_SOURCE_ID } from '../src/main/plugin/sourcePackage';
 import { artifactFiles, EXAMPLES, SmokePluginNetwork, SOURCE_HOST, SOURCE_PERMISSION, STUDIO, SESSIONS, type Smoke } from './smoke-plugins';
 
 const catalogs = [STUDIO, SESSIONS];
 const sources = [LUOXUE_SOURCE_ID, CERU_SOURCE_ID];
+const shipHubBase = process.env.SHIPHUB_BASE_URL?.trim().replace(/\/+$/, '') || SHIPHUB_BASE_URL;
+const shipHubAppUrl = `${shipHubBase}${SHIPHUB_APP_PATH}`;
+const storeUrl = new URL(`${shipHubAppUrl}/assets`);
+const updateUrl = `${shipHubAppUrl}/updates/latest`;
+const detailPrefix = `${storeUrl.pathname}/plugin/`;
 const releaseAsset = /^\/NoraMusic\/NoraMusic-Plugins\/releases\/download\/(official-preview(?:-rejected|-update|-importer)?)\/([\w.-]+\.nmp)$/;
 
 type StoreSmoke = Pick<Smoke, 'invoke' | 'call' | 'read' | 'until'> & { audible(): Promise<boolean> };
@@ -20,17 +27,23 @@ export async function smokeOfficialStore(
 ): Promise<void> {
   const { invoke, call, until, read, audible } = smoke;
   const ids = preview ? [...catalogs, ...sources] : [LUOXUE_SOURCE_ID];
+  if (preview) await invoke('settings:patch', { autoCache: false });
   const initial = await invoke<PluginsSnapshot>('plugins:list');
   officialRepo(initial);
-  if (!restarting) {
-    await until(async () => {
-      const repo = officialRepo(await invoke<PluginsSnapshot>('plugins:list'));
-      return Boolean(repo.lastError) || Number.isFinite(Date.parse(repo.lastSync));
-    });
-  }
+  await until(async () => {
+    const repo = officialRepo(await invoke<PluginsSnapshot>('plugins:list'));
+    return restarting
+      ? Boolean(repo.lastError)
+      : Boolean(repo.lastError) || Number.isFinite(Date.parse(repo.lastSync));
+  });
   const snapshot = await invoke<PluginsSnapshot>('plugins:list');
   const repo = officialRepo(snapshot);
-  assert(!repo.lastError, `Official index refresh failed (${repo.lastError})`);
+  if (restarting) {
+    assert(repo.lastError?.includes('已保留上次有效结果。'), repo.lastError ?? undefined);
+    assert.equal(repo.pluginCount, ids.length);
+  } else {
+    assert(!repo.lastError, `Official index refresh failed (${repo.lastError})`);
+  }
 
   if (!restarting) {
     const profile = await read();
@@ -195,7 +208,8 @@ export async function smokeOfficialStore(
       const before = await read();
       assert.equal(before.sources.activeSourceId, pluginId);
       const failed = await call('plugins:updatePlugin', { pluginId });
-      assert(!failed.ok && failed.error.code === 'PLUGIN_UPDATE_FAILED');
+      assert(!failed.ok && failed.error.code === errorCode,
+        failed.ok ? `${pluginId} accepted an invalid update` : `${pluginId}: ${failed.error.code} ${failed.error.message}`);
 
       const after = await read();
       const retained = officialPlugin(after.plugins, pluginId);
@@ -259,8 +273,14 @@ export async function smokeOfficialStore(
       }
 
       async function resumed(check: Awaited<ReturnType<typeof startSample>>, requestOffset: number, file: string) {
-        await until(async () => network.audioPaths.slice(requestOffset).some((path) => path.endsWith(`/${file}`))
-          && await check(seekTarget), `${pluginId} to resume at the saved position using ${file}`, 2500);
+        try {
+          await until(async () => network.audioPaths.slice(requestOffset).some((path) => path.endsWith(`/${file}`))
+            && await check(seekTarget), `${pluginId} to resume at the saved position using ${file}`, 2500);
+        } catch (error) {
+          const { player } = await read();
+          throw new Error(`${pluginId} after version switch: ${player.status} at ${player.positionMs} ms. `
+            + `Requests: ${network.audioPaths.slice(requestOffset).join(', ')}`, { cause: error });
+        }
       }
     }
     console.log(`PASS ${ids.length} official packages update and roll back, and active sources resume through the matching version`);
@@ -269,8 +289,7 @@ export async function smokeOfficialStore(
 
 function officialRepo(snapshot: PluginsSnapshot) {
   const repo = snapshot.repos.find(({ id }) => id === OFFICIAL_REPO_ID);
-  assert(repo?.official && repo.url === OFFICIAL_REPO_URL,
-    'The official store is missing. Build the desktop app with the expected public publisher records.');
+  assert(repo?.official && repo.url === storeUrl.href, 'The ShipHub official store is missing');
   return repo;
 }
 
@@ -281,18 +300,66 @@ function officialPlugin(snapshot: PluginsSnapshot, pluginId: string) {
 }
 
 type NetworkRequest = Parameters<NetworkBroker['request']>[0];
+type FixtureEntry = {
+  id: string;
+  kind: 'catalog' | 'source';
+  version: string;
+  publisherId: string;
+  name: string;
+  description: string;
+  minAppVersion: string;
+  icon?: string;
+  sizeBytes: number;
+  sha256: string;
+  url: string;
+};
+
+function isStoreList(url: URL): boolean {
+  return url.origin === storeUrl.origin && url.pathname === storeUrl.pathname;
+}
 
 export class OfficialStoreFixtureNetwork extends SmokePluginNetwork {
   release = 'official-preview';
-  indexReads = 0;
+  listOffline = false;
 
   override async request(options: NetworkRequest): Promise<Response> {
     const url = new URL(options.url);
-    if (url.href === OFFICIAL_REPO_URL) {
+    const detail = url.origin === storeUrl.origin && url.pathname.startsWith(detailPrefix);
+    if (isStoreList(url) || detail) {
       options.signal?.throwIfAborted();
       options.authorize(url.origin);
-      this.indexReads++;
-      return Response.json(JSON.parse(await readFile(join(this.fixtures, this.release, 'registry.json'), 'utf8')));
+      if (!detail) {
+        assert.equal(url.searchParams.get('category'), 'plugin');
+        assert.equal(url.searchParams.get('platform'), shipHubPlatform(process.platform));
+        assert(url.searchParams.get('app_version'));
+        assert.equal(url.searchParams.get('include_shared'), 'false');
+        if (this.listOffline) return new Response(null, { status: 503 });
+      }
+      const { entries } = JSON.parse(await readFile(join(this.fixtures, this.release, 'registry.json'), 'utf8')) as {
+        entries: FixtureEntry[];
+      };
+      const latest = new Map<string, FixtureEntry>();
+      for (const entry of entries) {
+        const previous = latest.get(entry.id);
+        if (!previous || compareVersions(entry.version, previous.version) > 0) latest.set(entry.id, entry);
+      }
+      if (detail) {
+        const entry = latest.get(decodeURIComponent(url.pathname.slice(detailPrefix.length)));
+        if (!entry) return new Response(null, { status: 404 });
+        return Response.json({
+          code: 0, data: { version: entry.version, size_bytes: entry.sizeBytes, sha256: entry.sha256, download_url: entry.url },
+        });
+      }
+      const items = [...latest.values()].map((entry) => ({
+        id: entry.id, name: entry.name, version: entry.version, description: entry.description, tags: [entry.kind],
+        compatibility: { min_app_version: entry.minAppVersion },
+        payload: { kind: entry.kind, publisher: entry.publisherId, icon_svg: entry.icon },
+        artifact: { size_bytes: entry.sizeBytes, sha256: entry.sha256 },
+      }));
+      return Response.json({ code: 0, data: { items, total: items.length, page: 1, page_size: items.length } });
+    }
+    if (`${url.origin}${url.pathname}` === updateUrl) {
+      return Response.json({ code: 0, data: { has_update: false } });
     }
     const asset = url.origin === 'https://github.com' ? releaseAsset.exec(url.pathname) : null;
     if (asset && !url.search) {
@@ -306,13 +373,13 @@ export class OfficialStoreFixtureNetwork extends SmokePluginNetwork {
 
 export class OfficialStoreLiveNetwork extends NetworkBroker {
   override async request(options: NetworkRequest): Promise<Response> {
-    if (options.url === OFFICIAL_REPO_URL) {
+    if (isStoreList(new URL(options.url))) {
       try {
         const response = await super.request(options);
-        if (!response.ok && response.status !== 304) console.error(`Official index returned HTTP ${response.status}`);
+        if (!response.ok) console.error(`ShipHub plugin list returned HTTP ${response.status}`);
         return response;
       } catch (error) {
-        console.error('Official index request failed', error instanceof Error ? error.message : error);
+        console.error('ShipHub plugin list request failed', error instanceof Error ? error.message : error);
         throw error;
       }
     }

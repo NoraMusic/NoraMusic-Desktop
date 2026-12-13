@@ -23,6 +23,9 @@ import { CatalogService } from './catalog/catalogService';
 import { RemoteArtwork } from './catalog/remoteArtwork';
 import { PluginService } from './plugin/pluginService';
 import type { PublisherKey } from './plugin/artifact';
+import { OFFICIAL_REPO_ID } from './plugin/repositories';
+import { AppUpdateService } from './distribution/appUpdates';
+import { ShipHubClient } from './distribution/shipHub';
 import { LxService } from './plugin/lxService';
 import { CloudApi } from './cloud/cloudApi';
 import { CloudSyncService } from './cloud/cloudSyncService';
@@ -82,6 +85,7 @@ export class DesktopHost {
   private readonly catalog: CatalogService;
   private readonly artwork: RemoteArtwork;
   private readonly plugins: PluginService;
+  private readonly updates: AppUpdateService;
   private readonly sources: LxService;
   private readonly media = new MediaBroker();
   private readonly playback: PlaybackCoordinator;
@@ -164,10 +168,18 @@ export class DesktopHost {
       },
       position: (position) => { this.runtime.updatePosition(position); this.updateTrayLyrics(); },
     });
+    const shipHub = new ShipHubClient(this.network);
+    const version = app.getVersion();
+    this.updates = new AppUpdateService({
+      shipHub, currentVersion: version, platform: process.platform, arch: process.arch,
+      changed: (state) => this.runtime.publish('updates.changed', state),
+      openInstaller: (path) => shell.openPath(path),
+      quit: () => { setImmediate(() => app.quit()); },
+    });
     const transport = utilityTransport(join(desktop, 'plugin-runner.cjs'));
     this.plugins = new PluginService({
-      root: join(dataDir, 'plugins'), storage: this.storage, version: app.getVersion(), transport,
-      catalog: this.catalog, network: this.network, officialPublishers,
+      root: join(dataDir, 'plugins'), storage: this.storage, version, transport,
+      catalog: this.catalog, network: this.network, officialPublishers, shipHub,
       changed: (plugins) => {
         this.runtime.updateSnapshot({ plugins, sources: this.sources.pluginsChanged() });
         this.lyrics.refresh();
@@ -252,7 +264,7 @@ export class DesktopHost {
     const renderer = createRendererProtocol(join(this.desktop, '..', 'renderer'), join(this.dataDir, 'artwork'), this.artwork, {
       directory: this.background.directory, current: () => this.settings.snapshot().bgSrc,
     }, (id) => this.catalog.readTrackArtwork(id), (id) => this.cloud.readAccountAvatar(id),
-    (id) => this.catalog.readCloudPlaylistArtwork(id));
+    (id) => this.catalog.readCloudPlaylistArtwork(id), (id) => this.plugins.readStoreIcon(id));
     this.rendererResources = renderer;
     await this.storageManager.restore();
     ui.protocol.handle('app', renderer);
@@ -262,7 +274,7 @@ export class DesktopHost {
     this.commands = new CommandRegistry({
       runtime: this.runtime, windows: this.windows, roleForSender: (id) => this.roleForSender(id),
       playback: this.playback, library: this.library, catalog: this.catalog, settings: this.settings,
-      plugins: this.plugins, sources: this.sources,
+      plugins: this.plugins, sources: this.sources, updates: this.updates,
       dialog: this.pick ?? {
         pickFolder: () => this.openDialog({ title: '选择音乐目录', properties: ['openDirectory'] }),
         pickFile: (options) => this.openDialog({ properties: ['openFile'], ...options }),
@@ -291,6 +303,8 @@ export class DesktopHost {
     powerMonitor.on('resume', this.onCloudResume);
     this.createAudio();
     this.windows.showMain();
+    void this.updates.check().catch(() => {});
+    void this.plugins.syncRepo({ repoId: OFFICIAL_REPO_ID }).catch(() => {});
   }
 
   showMain(): void { this.windows.showMain(); }
@@ -310,6 +324,7 @@ export class DesktopHost {
     powerMonitor.removeListener('resume', this.onPowerChange);
     powerMonitor.removeListener('resume', this.onCloudResume);
     this.commands?.dispose();
+    const closingUpdates = this.updates.close();
     this.library.cancelScan();
     this.lyrics.close();
     this.tray?.destroy();
@@ -321,7 +336,7 @@ export class DesktopHost {
     try {
       await this.together.close();
       await Promise.all([this.dlna.close(), this.storageManager.close(), this.cloud.close()]);
-      await Promise.all([this.playback.close(), this.storage.write(windowEntries), this.plugins.close(), this.sources.close()]);
+      await Promise.all([this.playback.close(), this.storage.write(windowEntries), this.plugins.close(), this.sources.close(), closingUpdates]);
     } finally {
       if (!this.audio?.isDestroyed()) this.audio?.destroy();
       this.runtime.close();

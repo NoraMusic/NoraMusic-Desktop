@@ -10,7 +10,7 @@ export const IPC_FILE_SELECTED = 'nora:file-selected';
 export const TOPICS = [
   'player.changed', 'player.position', 'queue.changed', 'lyrics.changed', 'library.changed',
   'catalog.searchChanged', 'plugins.changed', 'sources.changed', 'settings.changed', 'window.changed', 'audio.outputs', 'audio.spectrum', 'audio.dlna', 'storage.changed', 'cloud.changed',
-  'together.changed',
+  'together.changed', 'updates.changed',
 ] as const satisfies readonly TopicName[];
 
 const topics = new Set<string>(TOPICS);
@@ -28,6 +28,9 @@ export function canReadTopic(role: WindowRole, topic: TopicName): boolean {
 
 export const IPC_CHANNELS = [
   'app:bootstrap',
+  'updates:read',
+  'updates:check',
+  'updates:install',
   'window:minimize',
   'window:toggleMaximize',
   'window:close',
@@ -228,6 +231,12 @@ export function validateIpcRequest(
 function validatePayload(channel: IpcChannel, payload: unknown): Result<void> {
   const badLibraryInput = () => error('UNKNOWN', '曲库操作的参数无效。');
   switch (channel) {
+    case 'updates:read': case 'updates:check':
+      if (payload !== undefined) return error('UNKNOWN', '应用更新参数无效。');
+      break;
+    case 'updates:install':
+      if (!hasOnlyFields(payload, ['id'], (v) => isOpaqueId(v.id))) return error('UNKNOWN', '应用更新标识无效。');
+      break;
     case 'together:read': case 'together:align': case 'together:copyRoomId': case 'together:leave':
       if (payload !== undefined) return error('UNKNOWN', '房间操作的参数无效。');
       break;

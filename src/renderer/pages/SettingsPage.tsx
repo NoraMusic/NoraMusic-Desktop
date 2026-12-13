@@ -39,6 +39,7 @@ import {
   TrashIcon,
 } from '../components/Icons';
 import { PluginIcon } from '../components/CatalogSourceBadge';
+import { AppUpdateSettings } from '../components/AppUpdates';
 
 const PLUGIN_CATS: Array<{ id: 'all' | PluginKind; label: string }> = [
   { id: 'all', label: '全部' },
@@ -76,6 +77,8 @@ export const SettingsPage: React.FC = () => {
   const ui = useUI();
 
   const [testingAllSources, setTestingAllSources] = useState(false);
+  const [syncingOfficialStore, setSyncingOfficialStore] = useState(false);
+  const [pluginActionId, setPluginActionId] = useState<string>();
   const { pluginCategory, pluginQuery, setPluginCategory, setPluginQuery } = nav;
   const [moreExpanded, setMoreExpanded] = useState(false);
 
@@ -1399,9 +1402,12 @@ export const SettingsPage: React.FC = () => {
     const activeCatalogCount = installedList.filter(
       (p) => p.kind === 'catalog' && p.desiredEnabled && p.state === 'ready'
     ).length;
+    const officialStore = pluginsSnap.repos.find((repo) => repo.official);
+    const inStore = nav.pluginSubTab === 'store';
+    const storePlugins = pluginsSnap.store ?? pluginsSnap.plugins;
 
     const q = pluginQuery.trim().toLowerCase();
-    const visiblePlugins = pluginsSnap.plugins.filter((p) => {
+    const visiblePlugins = (inStore ? storePlugins : pluginsSnap.plugins).filter((p) => {
       if (nav.pluginSubTab === 'installed' && !p.installed) return false;
       if (nav.pluginSubTab === 'updates' && !(p.installed && p.hasUpdate)) return false;
       if (pluginCategory !== 'all' && p.kind !== pluginCategory) return false;
@@ -1434,15 +1440,27 @@ export const SettingsPage: React.FC = () => {
     };
 
     const handleUpdatePlugin = async (pluginId: string) => {
-      const res = await client.plugins.updatePlugin({ pluginId });
-      if (res.ok) {
-        const p = res.data.plugins.find((x) => x.id === pluginId);
-        ui.showToast(`已更新「${p?.name || '插件'}」至 v${p?.version}`);
-      } else if (res.error.code === 'PLUGIN_PERMISSION_REQUIRED') {
-        ui.openModal({ kind: 'pluginPermission', pluginId, mode: 'update' });
-      } else {
-        ui.showToast(res.error.message);
-      }
+      setPluginActionId(pluginId);
+      try {
+        const res = await client.plugins.updatePlugin({ pluginId });
+        if (res.ok) {
+          const p = res.data.plugins.find((x) => x.id === pluginId);
+          ui.showToast(`已更新「${p?.name || '插件'}」至 v${p?.version}`);
+        } else if (res.error.code === 'PLUGIN_PERMISSION_REQUIRED') {
+          ui.openModal({ kind: 'pluginPermission', pluginId, mode: 'update' });
+        } else {
+          ui.showToast(res.error.message);
+        }
+      } finally { setPluginActionId(undefined); }
+    };
+
+    const refreshOfficialStore = async (repoId: string) => {
+      setSyncingOfficialStore(true);
+      try {
+        const result = await client.plugins.syncRepo({ repoId });
+        const error = result.ok ? result.data.repos.find((repo) => repo.id === repoId)?.lastError : result.error.message;
+        ui.showToast(error || '已同步官方插件商店');
+      } finally { setSyncingOfficialStore(false); }
     };
 
     const subTabs: Array<{ id: PluginSubTab; label: string; count?: number; isUpd?: boolean }> = [
@@ -1477,6 +1495,12 @@ export const SettingsPage: React.FC = () => {
           </div>
 
           <div className="plug-toolbar-r">
+            {inStore && officialStore && (
+              <button type="button" className="btn" disabled={syncingOfficialStore}
+                onClick={() => void refreshOfficialStore(officialStore.id)}>
+                {syncingOfficialStore ? '同步中…' : '同步官方商店'}
+              </button>
+            )}
             {updateCount > 0 && nav.pluginSubTab !== 'repos' && (
               <button
                 type="button"
@@ -1578,7 +1602,7 @@ export const SettingsPage: React.FC = () => {
                         <div style={{ minWidth: 0 }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
                             <span className="set-row-title">{r.name}</span>
-                            <span className="mini-tag">自定义源</span>
+                            <span className="mini-tag">{r.official ? '官方源' : '自定义源'}</span>
                             <span style={{ fontSize: 11.5, color: 'var(--text-3)' }}>
                               {r.pluginCount} 个插件 · 上次同步：{r.lastSync}
                             </span>
@@ -1610,7 +1634,7 @@ export const SettingsPage: React.FC = () => {
                         >
                           同步
                         </button>
-                        <button
+                        {!r.official && <button
                           type="button"
                           className="src-ic-btn danger"
                           title="移除商店源"
@@ -1621,7 +1645,7 @@ export const SettingsPage: React.FC = () => {
                           }}
                         >
                           <TrashIcon size={13} />
-                        </button>
+                        </button>}
                       </div>
                     </div>
                   ))}
@@ -1734,12 +1758,15 @@ export const SettingsPage: React.FC = () => {
               </div>
             </div>
 
+            {inStore && officialStore?.lastError && <p className="set-row-sub" role="status">{officialStore.lastError}</p>}
             {visiblePlugins.length === 0 ? (
               <div className="plug-empty">
                 <div>
                   {nav.pluginSubTab === 'updates'
                     ? '所有已安装插件均为最新版本'
-                    : nav.pluginSubTab === 'store' && pluginsSnap.repos.length === 0
+                    : inStore && officialStore?.lastSync === '尚未同步' && !officialStore.lastError
+                      ? '正在读取官方插件商店…'
+                      : inStore && pluginsSnap.repos.length === 0
                       ? '尚未配置自定义插件商店源'
                       : '未找到匹配的插件'}
                 </div>
@@ -1790,8 +1817,11 @@ export const SettingsPage: React.FC = () => {
                               {p.official && <span className="p-verified">官方</span>}
                             </div>
                             <div className="p-meta-line mono">
-                              <span>v{p.version}</span>
-                              {p.hasUpdate && p.candidateVersion && (
+                              <span>v{inStore ? p.storeVersion ?? p.version : p.version}</span>
+                              {inStore && p.installed && p.storeVersion !== undefined && p.storeVersion !== p.version && (
+                                <span>· 已装 v{p.version}</span>
+                              )}
+                              {!inStore && p.hasUpdate && p.candidateVersion && (
                                 <span style={{ color: 'var(--accent-text)', fontWeight: 600 }}>
                                   → v{p.candidateVersion}
                                 </span>
@@ -1809,9 +1839,10 @@ export const SettingsPage: React.FC = () => {
                                 <button
                                   type="button"
                                   className="get-pill update"
+                                  disabled={pluginActionId !== undefined}
                                   onClick={() => void handleUpdatePlugin(p.id)}
                                 >
-                                  更新
+                                  {pluginActionId === p.id ? '更新中…' : '更新'}
                                 </button>
                               )}
                               <button
@@ -1830,9 +1861,10 @@ export const SettingsPage: React.FC = () => {
                               <button
                                 type="button"
                                 className="get-pill update"
+                                disabled={pluginActionId !== undefined}
                                 onClick={() => void handleUpdatePlugin(p.id)}
                               >
-                                更新 v{p.candidateVersion}
+                                {pluginActionId === p.id ? '更新中…' : `更新 v${p.candidateVersion}`}
                               </button>
                             ) : (
                               <button
@@ -1847,20 +1879,31 @@ export const SettingsPage: React.FC = () => {
                             <button
                               type="button"
                               className="get-pill install"
+                              disabled={pluginActionId !== undefined}
                               onClick={async () => {
-                                await client.plugins.installFromStore({ pluginId: p.id });
-                                ui.showToast(
-                                  `已安装「${p.name}」（默认停用，请前往「已安装」手动启用）`
-                                );
+                                setPluginActionId(p.id);
+                                try {
+                                  const result = await client.plugins.installFromStore({ pluginId: p.id });
+                                  ui.showToast(result.ok
+                                    ? `已安装「${p.name}」（默认停用，请前往「已安装」手动启用）`
+                                    : result.error.message);
+                                } finally { setPluginActionId(undefined); }
                               }}
                             >
-                              安装
+                              {pluginActionId === p.id ? '安装中…' : '安装'}
                             </button>
                           )}
                         </div>
                       </div>
 
                       <div className="p-desc">{p.description}</div>
+                      {inStore && (
+                        <div className="p-meta-line">
+                          <span>{PLUGIN_CATS.find(({ id }) => id === p.kind)?.label}</span>
+                          <span>·</span>
+                          <span>{p.minAppVersion === '0.0.0' ? '最低版本未声明' : `最低版本 v${p.minAppVersion}`}</span>
+                        </div>
+                      )}
 
                       <div className="p-card-foot">
                         <div className="chips" style={{ gap: 5 }}>
@@ -2062,6 +2105,7 @@ export const SettingsPage: React.FC = () => {
 
   const renderSystemPanel = () => (
     <>
+      <AppUpdateSettings />
       <section>
         <div className="set-sec-head">
           <span className="set-group-title">窗口行为</span>

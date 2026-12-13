@@ -76,6 +76,19 @@ it('only accepts proxy configuration and AI calls from the main window main fram
   }
 });
 
+it('restricts update commands and progress to the main window and accepts only an issued installer ID', () => {
+  expect(validateIpcRequest('updates:check', undefined, trusted).ok).toBe(true);
+  expect(validateIpcRequest('updates:install', { id: 'release-1' }, trusted).ok).toBe(true);
+  expect(validateIpcRequest('updates:install', { id: 'release-1', url: 'https://example.com/installer' }, trusted).ok).toBe(false);
+  expect(validateIpcRequest('updates:install', undefined, trusted).ok).toBe(false);
+  expect(canReadTopic('main', 'updates.changed')).toBe(true);
+  for (const role of ['mini', 'lyric'] as const) {
+    expect(validateIpcRequest('updates:check', undefined, { ...trusted, role }).ok).toBe(false);
+    expect(validateIpcRequest('updates:install', { id: 'release-1' }, { ...trusted, role }).ok).toBe(false);
+    expect(canReadTopic(role, 'updates.changed')).toBe(false);
+  }
+});
+
 it('only publishes cloud account state and accepts cloud commands for the trusted main window', () => {
   expect(canReadTopic('main', 'cloud.changed')).toBe(true);
   for (const role of ['mini', 'lyric'] as const) {

@@ -123,8 +123,9 @@ it('reveals only a verified main-window download or scoped local file and reject
   const fixture = await commandFixture(root);
   try {
     const stableRoot = join(root, 'music');
-    await mkdir(stableRoot);
-    const localPath = join(stableRoot, 'local.mp3');
+    const album = join(stableRoot, 'album');
+    await mkdir(album, { recursive: true });
+    const localPath = join(album, 'local.mp3');
     const downloadPath = join(root, 'download.mp3');
     await writeFile(localPath, 'audio fixture');
     await writeFile(downloadPath, 'download fixture');
@@ -155,9 +156,17 @@ it('reveals only a verified main-window download or scoped local file and reject
     expect(showItemInFolder.mock.calls).toEqual([[downloadPath], [localPath]]);
     expect(fixture.downloads.list()[0]).toMatchObject({ quality: '320k', requestedQuality: 'flac' });
     await rename(downloadPath, join(root, 'retained.mp3'));
-    await symlink(join(root, 'retained.mp3'), downloadPath);
-    await rm(localPath);
-    await symlink(downloadPath, localPath);
+    if (process.platform === 'win32') {
+      // Directory junctions exercise the same path replacement without requiring Windows symlink privileges.
+      const outside = join(root, 'moved-album');
+      await rename(album, outside);
+      await symlink(outside, album, 'junction');
+      await symlink(outside, downloadPath, 'junction');
+    } else {
+      await symlink(join(root, 'retained.mp3'), downloadPath);
+      await rm(localPath);
+      await symlink(downloadPath, localPath);
+    }
     expect(await invoke('storage:revealDownload', downloadPayload)).toMatchObject({ ok: false, error: { code: 'LOCAL_FILE_MISSING' } });
     expect(await invoke('library:revealLocalFile', localPayload)).toMatchObject({ ok: false, error: { code: 'LOCAL_FILE_MISSING' } });
     expect(showItemInFolder).toHaveBeenCalledTimes(2);

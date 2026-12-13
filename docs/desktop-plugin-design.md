@@ -6,7 +6,7 @@
 
 [桌面端详细设计](desktop-technical-design.md) · [开发计划](desktop-development-plan.md) · [产品需求](../../NoraMusic/docs/noramusic-desktop-requirements.md)
 
-插件仓库维护插件源码、SDK 类型、LX 样本、打包签名工具和 `registry.json`。桌面仓库维护宿主及回归测试。构建从 `NORA_OFFICIAL_PUBLISHERS_FILE` 读取 Ed25519 发布者公钥记录。配置公钥后，宿主同步 `NoraMusic/NoraMusic-Plugins` 的 `main/registry.json`，优先展示匹配内置公钥的官方条目，安装和升级时再验签。没有配置公钥时，商店仍显示官方仓库入口和暂不可用的原因。旧仓库地址沿用同一商店 ID，缓存保留至新地址同步成功。[NoraMusic-Plugins](../../NoraMusic-Plugins/README.md)
+插件仓库维护插件源码、SDK 类型、LX 样本、打包签名和 ShipHub 导出工具。桌面宿主从 ShipHub 同步与当前平台和版本兼容的官方插件。默认服务为 `https://shiphub.zabox.top`，可用 `SHIPHUB_BASE_URL` 覆盖。官方商店沿用 `noramusic-official` 标识，有效列表缓存按服务地址、平台和应用版本隔离。构建可从 `NORA_OFFICIAL_PUBLISHERS_FILE` 读取 Ed25519 发布者公钥记录。[NoraMusic-Plugins](../../NoraMusic-Plugins/README.md)
 
 ## 1. CeruMusic 对照
 
@@ -18,7 +18,7 @@
 | 运行及通信 | v3 将 worker 与宿主契约分发相连。视图会话和各项能力单独接入。[源码](../../CeruMusic/src/main/services/plugin/v3/V3PluginHost.ts#L227) | Electron `utilityProcess` 运行受限 QuickJS 客户环境。RPC 按能力分发。插件中心用宿主中立 DTO 呈现。 |
 | 授权 | 把权限 key、能力名及规范化 scope 组成指纹，每次调用检查当前授权。[源码](../../CeruMusic/src/main/services/plugin/shared/permissions.ts#L21) | 授权账本绑定插件、发布者、权限和规范化作用域。新增范围重新确认，撤权时取消请求及相关媒体流。 |
 | 曲库注册与生命周期 | 按归属路由 Provider，安装、启停、运行状态独立。更新先验证候选，失败时恢复旧文件或权限。[路由](../../CeruMusic/src/main/services/plugin/musicRegistry.ts) · [安装和更新](../../CeruMusic/src/main/services/plugin/index.ts#L381) · [启停](../../CeruMusic/src/main/services/plugin/index.ts#L570) | 按已启用实例建立可撤销的曲库注册。文件存放在不可变版本目录，SQLite 一次提交活跃版本，保留上一版和 KV 快照。 |
-| 商店 | 刷新后按 ID、API 版本和摘要定位条目，下载后校验 SHA-256。[源码](../../CeruMusic/src/main/services/plugin/market.ts#L287) | 每个商店源保存最后有效索引。安装时固定条目及摘要，再校验 Nora 签名和发布者身份。 |
+| 商店 | 刷新后按 ID、API 版本和摘要定位条目，下载后校验 SHA-256。[源码](../../CeruMusic/src/main/services/plugin/market.ts#L287) | 保存最后有效列表。官方包安装时必验 ShipHub 详情中的 SHA-256，带签名的包再校验 Nora 签名和发布者身份。 |
 | 媒体 | 宿主保管播放请求头，另有临时媒体令牌和 Range 管道。[请求头](../../CeruMusic/src/main/services/plugin/playbackRequests.ts#L34) · [媒体令牌](../../CeruMusic/src/main/services/plugin/media/mediaProtocol.ts#L158) | `MediaBroker` 统一管理本地文件和上游流。请求头绑定来源、授权、目标及 `playId`，只向可信音频页提供临时句柄。 |
 | 回归 | 用真实 worker 验证恢复、坏包、升级失败、撤权及媒体释放。[测试](../../CeruMusic/src/main/services/plugin/__tests__/upgrade.test.ts#L309) | 切换、回退、超时、重启及撤权在独立用户目录中验证，并用两个正式安装包跑冒烟测试。 |
 
@@ -64,8 +64,8 @@ Nora 自建宿主、SDK 和 React 管理页。首版能力包括曲库数据、�
 - `formatVersion` 管包的解析，`apiVersion` 管 SDK/宿主契约，`version` 按 SemVer 管插件发布，`storageSchemaVersion` 管用户 KV。`minAppVersion` 用于宿主版本门槛。插件 ID 使用发布者命名空间，发布者名称用于展示，身份依据可验证的公钥。未知的 API、类型、权限和必需能力返回兼容错误。更新只选更高的稳定版本，同版本同摘要是幂等操作，同版本换摘要返回冲突。降低版本走回退流程。
 - 预检先识别协议并限制下载体积、ZIP 条目及解压后大小，再校验包内文件。初始预算为成品 10 MiB、展开 32 MiB、256 条、JS 入口 4 MiB。校验相对路径，拒绝链接、重复条目和目标平台不安全的文件名。安装包预检只读取数据。
 - `signature.json` 记录 `alg=Ed25519`、`keyId` 和 Base64 签名。签名输入为对象 `{ purpose: 'noramusic-nmp-v1', files }` 经 RFC 8785 规范化后的 UTF-8 字节。`files` 由 `{ path, sizeBytes, sha256 }` 构成，路径用 `/` 分隔并按 UTF-8 字节序排列。文件表覆盖除 `signature.json` 外所有包内文件，包含清单。验签时从包重新生成文件表。`keyId` 为 DER SPKI 公钥的 SHA-256 小写十六进制，可信公钥表由应用内置或由用户核对指纹后单独建立。[RFC 8785](https://www.rfc-editor.org/rfc/rfc8785.html) · [RFC 8032](https://www.rfc-editor.org/rfc/rfc8032.html)
-- 商店 `registry.json` v1 包含 `schemaVersion`、公开名称、`updatedAt` 和 `entries[]`。条目至少含 `id / publisherId / keyId / version / apiVersion / minAppVersion / url / sizeBytes / sha256`。条目可以附带简介、类别等展示数据。宿主对照下载前选中的条目、ZIP 摘要、签名、清单 ID 和发布者。官方源固定于应用配置。社区源输入 HTTPS 索引地址，GitHub 仓库短链接按约定指向该库 `main` 分支根目录的 `registry.json`，其他分支可填写实际索引地址。
-- 保存每个商店源的 ETag 与上次有效索引，单源刷新失败时显示旧内容及最后同步时间。用 `sourceId + id + version + sha256` 固定候选。同 ID 出现不同发布者时显示冲突，升级仅采用当前发布者的条目。删除商店源只影响发现和升级来源，已安装包仍按本机授权运行。
+- 官方商店通过 ShipHub `noramusic-desktop` 的 `/assets` 接口显示兼容插件。安装和升级时请求 `/assets/plugin/<id>` 获取短效链接，流式下载并校验详情中的 SHA-256，再核对包内插件 ID、版本和类型。带签名的包须通过验签，无签名的包继续走同一套静态校验、沙箱和权限审批。
+- 社区源使用 HTTPS `registry.json` v1。GitHub 仓库短链接指向该库 `main` 分支根目录的索引，其他分支可填写实际地址。保存社区索引的 ETag 及各源的上次有效列表，刷新失败时显示旧内容和最后同步时间。删除社区源只影响发现和升级来源，已安装包仍按本机授权运行。
 - 本地签名包沿用验签流程，签名有误时预检失败。本地允许用户主动导入未签名包并在启用时确认，界面展示本地来源和摘要。未签名包使用 `local:<artifactSha256>` 作为授权身份，每次换包都重新确认。已签名包保留专属发布者身份。未知的签名公钥需要先进入信任设置。V1 使用固定发布者密钥，换密钥的迁移另行设计。
 
 ## 3. SDK 与曲库契约

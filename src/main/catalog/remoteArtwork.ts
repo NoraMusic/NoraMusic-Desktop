@@ -259,7 +259,7 @@ function resolveCoverUrl(value: string, origins: Map<string, string>): URL {
   return httpsUrl(origin ? `${origin}${url.pathname}${url.search}` : url.href);
 }
 
-function rasterType(bytes: Buffer): string | undefined {
+export function rasterType(bytes: Buffer): string | undefined {
   if (bytes.length < 16) return;
   if (bytes.subarray(0, PNG.length).equals(PNG)) return 'image/png';
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';

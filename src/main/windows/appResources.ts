@@ -56,6 +56,7 @@ export function createRendererProtocol(
   readTrackArtwork?: (id: string) => Promise<ArtworkImage | undefined>,
   readAccountAvatar?: (id: string) => CloudAvatarImage | undefined,
   readPlaylistArtwork?: (id: string) => Promise<{ image?: ArtworkImage; fallback: string } | undefined>,
+  readPluginIcon?: (id: string) => Promise<{ bytes: Buffer; mime: string } | undefined> | undefined,
 ) {
   return async function render(request: Request): Promise<Response> {
     if (!['GET', 'HEAD'].includes(request.method)) return new Response(null, { status: 405 });
@@ -63,6 +64,14 @@ export function createRendererProtocol(
     if (url.protocol !== 'app:' || url.host !== 'noramusic' || url.username || url.password) return missing();
     const path = url.pathname === '/' ? '/index.html' : url.pathname;
     if (path === '/placeholder.svg') return respond(request, PLACEHOLDER, MIME['.svg'], UI_POLICY);
+    const pluginIcon = /^\/plugin-icon\/([a-f0-9]{64})$/.exec(path);
+    if (pluginIcon) {
+      const image = await readPluginIcon?.(pluginIcon[1]);
+      if (!image) return missing();
+      const response = respond(request, new Uint8Array(image.bytes), image.mime, "default-src 'none'; sandbox");
+      response.headers.set('Cache-Control', 'private, max-age=300');
+      return response;
+    }
     const avatar = /^\/account-avatar\/([a-f0-9-]{36})$/.exec(path);
     if (avatar) {
       const image = readAccountAvatar?.(avatar[1]);
