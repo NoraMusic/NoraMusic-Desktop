@@ -9,6 +9,7 @@ import {
 import { useNavigation } from '../state/NavigationContext';
 import { useUI } from '../state/UIContext';
 import { ChevRightIcon, GearIcon, PlusIcon } from './Icons';
+import { getImportedPlaylistMeta } from './playlistSourceMeta';
 import { useStorage } from '../client/useStorage';
 import { useTogether } from '../client/useTogether';
 
@@ -223,28 +224,6 @@ export const Sidebar: React.FC = () => {
         </div>
 
         <span className="sb-brand-win">NoraMusic</span>
-
-        <button
-          type="button"
-          className="ic-btn sb-toggle-btn"
-          onClick={ui.toggleSidebar}
-          title="折叠或展开侧边栏"
-          aria-label="折叠或展开侧边栏"
-        >
-          <svg
-            width="15"
-            height="15"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.75"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <rect x="3" y="4" width="18" height="16" rx="3" />
-            <path d="M9 4v16" />
-          </svg>
-        </button>
       </div>
 
       <div className="sb-scroll">
@@ -408,7 +387,7 @@ export const Sidebar: React.FC = () => {
 
         <div className="sb-group">
           <div className="sb-label">
-            <span>自建歌单</span>
+            <span>歌单</span>
             <button
               type="button"
               className="sb-add"
@@ -421,13 +400,15 @@ export const Sidebar: React.FC = () => {
           </div>
           {orderedCustomPlaylists.map((playlist) => {
             const canDrag = customPlaylists.length > 1;
+            const importMeta = getImportedPlaylistMeta(playlist);
+            const isActive = nav.view === 'playlist_detail' && nav.playlistId === playlist.id;
             return (
               <button
                 key={playlist.id}
                 type="button"
                 data-sb-playlist-id={playlist.id}
-                className={`sb-item sb-playlist-item ${canDrag ? 'is-reorderable' : ''} ${nav.view === 'playlist_detail' && nav.playlistId === playlist.id ? 'active' : ''} ${draggingPlaylistId === playlist.id ? 'is-dragging' : ''}`}
-                title={playlist.name}
+                className={`sb-item sb-playlist-item ${importMeta ? 'sb-imported-item' : ''} ${canDrag ? 'is-reorderable' : ''} ${isActive ? 'active' : ''} ${draggingPlaylistId === playlist.id ? 'is-dragging' : ''}`}
+                title={importMeta ? `${playlist.name} · ${importMeta.shortLabel} · ${playlist.trackCount} 首` : playlist.name}
                 aria-label={playlist.name}
                 onPointerDown={canDrag ? (e) => startSidebarPlaylistDrag(e, playlist.id) : undefined}
                 onClick={(e) => {
@@ -443,9 +424,25 @@ export const Sidebar: React.FC = () => {
                   if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) ui.openPlaylistContextMenu(event, playlist);
                 }}
               >
-                <span className="sb-left">
+                <span className={`sb-left${importMeta ? ' sb-imported-left' : ''}`}>
                   <img className="sb-playlist-cover" src={playlist.artwork.url} alt="" draggable={false} />
-                  <span className="sb-text">{playlist.name}</span>
+                  {importMeta ? (
+                    <span className="sb-imported-copy">
+                      <span className="sb-text">{playlist.name}</span>
+                      <span className="sb-imported-sub">
+                        <span
+                          className="sb-imported-dot"
+                          style={{ background: importMeta.color }}
+                          aria-hidden="true"
+                        />
+                        <span className="ellipsis">
+                          {importMeta.shortLabel} · {playlist.trackCount} 首
+                        </span>
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="sb-text">{playlist.name}</span>
+                  )}
                 </span>
                 {canDrag && (
                   <span className="sb-drag-grip" aria-hidden="true">

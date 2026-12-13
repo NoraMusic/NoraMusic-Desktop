@@ -397,8 +397,10 @@ export class DesktopHost {
       requested = true;
       if (this.showWindows && loaded && !win.isDestroyed()) {
         if (win.isMinimized()) win.restore();
-        if (role === 'lyric') win.showInactive();
-        else win.show();
+        if (role === 'lyric') {
+          if (!this.bounds.has('lyric')) win.setBounds(this.defaultLyricBounds());
+          win.showInactive();
+        } else win.show();
       }
     };
     win.once('ready-to-show', () => {
@@ -412,12 +414,14 @@ export class DesktopHost {
       if (!this.stopping) console.error('NoraMusic renderer load failed', role, (error as Error).message);
     });
     let lyricDragOrigin: Rectangle | null = null;
+    let lyricDragCursorOrigin: { x: number; y: number } | null = null;
     return {
       show,
       hide: () => {
         requested = false;
         focus = false;
         lyricDragOrigin = null;
+        lyricDragCursorOrigin = null;
         if (role === 'mini' && !win.isDestroyed()) {
           const b = win.getBounds();
           if (b.height !== PRESERVE_BOUNDS.mini.height) {
@@ -433,17 +437,28 @@ export class DesktopHost {
       setIgnoreMouseEvents: (value, options) => win.setIgnoreMouseEvents(value, options),
       dragDesktopLyric: (phase, dx = 0, dy = 0) => {
         if (role !== 'lyric' || win.isDestroyed()) return;
+        if (phase === 'center') {
+          lyricDragOrigin = null;
+          lyricDragCursorOrigin = null;
+          const centered = this.defaultLyricBounds(win);
+          win.setBounds(centered);
+          this.saveBounds('lyric', win);
+          return;
+        }
         if (phase === 'start') {
           lyricDragOrigin = win.getBounds();
+          lyricDragCursorOrigin = screen.getCursorScreenPoint();
         } else if (phase === 'move' && lyricDragOrigin) {
-          win.setBounds({
-            x: Math.round(lyricDragOrigin.x + dx),
-            y: Math.round(lyricDragOrigin.y + dy),
-            width: lyricDragOrigin.width,
-            height: lyricDragOrigin.height,
-          });
+          const cursor = lyricDragCursorOrigin ? screen.getCursorScreenPoint() : null;
+          const moveX = cursor && lyricDragCursorOrigin ? cursor.x - lyricDragCursorOrigin.x : dx;
+          const moveY = cursor && lyricDragCursorOrigin ? cursor.y - lyricDragCursorOrigin.y : dy;
+          win.setPosition(
+            Math.round(lyricDragOrigin.x + moveX),
+            Math.round(lyricDragOrigin.y + moveY),
+          );
         } else if (phase === 'end') {
           lyricDragOrigin = null;
+          lyricDragCursorOrigin = null;
           this.saveBounds('lyric', win);
         }
       },
@@ -464,10 +479,10 @@ export class DesktopHost {
     };
   }
 
-  private defaultLyricBounds(): Rectangle {
-    const main = this.roleWindows.get('main');
-    const display = main && !main.isDestroyed()
-      ? screen.getDisplayMatching(main.getBounds())
+  private defaultLyricBounds(anchorWin?: BrowserWindow): Rectangle {
+    const refWin = anchorWin && !anchorWin.isDestroyed() ? anchorWin : this.roleWindows.get('main');
+    const display = refWin && !refWin.isDestroyed()
+      ? screen.getDisplayMatching(refWin.getBounds())
       : screen.getPrimaryDisplay();
     const work = display.workArea;
     const width = Math.min(PRESERVE_BOUNDS.lyric.width, work.width);

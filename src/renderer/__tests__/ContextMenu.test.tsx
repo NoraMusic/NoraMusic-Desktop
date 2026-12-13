@@ -119,7 +119,7 @@ describe('track and playlist context menus', () => {
     expect(sidebarEntry.querySelector('img')).toHaveAttribute('src', track.artwork.url);
     expect(await within(screen.getByRole('main')).findByRole('button', { name: `更多操作：${track.title}` })).toBeVisible();
     fireEvent.contextMenu(sidebarEntry, { clientX: 900, clientY: 600 });
-    expect(screen.getByRole('menuitem', { name: '全部下载（128k 标准）' })).toBeVisible();
+    expect(screen.getByRole('menuitem', { name: '全部下载' })).toBeVisible();
   });
 
   it('updates all three quality columns and reports only live terminal transitions', async () => {
@@ -211,7 +211,7 @@ describe('track and playlist context menus', () => {
     fireEvent.click(screen.getByRole('button', { name: '确认清除' }));
     expect(clear).toHaveBeenCalledWith(remote.key);
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    fireEvent.click(screen.getByRole('tab', { name: /全部本地/ }));
+    fireEvent.click(screen.getByRole('tab', { name: /^全部 \(/ }));
     await openTrack(local);
     expect(screen.queryByRole('menuitem', { name: '下载音频' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('menuitem', { name: '在文件夹中显示' }));

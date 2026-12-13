@@ -18,7 +18,7 @@ export interface WindowAdapter {
   toggleMaximize(): void;
   setAlwaysOnTop(value: boolean): void;
   setIgnoreMouseEvents(value: boolean, options?: { forward: boolean }): void;
-  dragDesktopLyric?(phase: 'start' | 'move' | 'end', dx?: number, dy?: number): void;
+  dragDesktopLyric?(phase: 'start' | 'move' | 'end' | 'center', dx?: number, dy?: number): void;
   setMiniExpanded?(expanded: boolean): void;
 }
 
@@ -203,7 +203,7 @@ export class WindowManager {
     this.adapters.get('lyric')?.setIgnoreMouseEvents(!interactive, { forward: true });
   }
 
-  dragDesktopLyric(phase: 'start' | 'move' | 'end', dx?: number, dy?: number): void {
+  dragDesktopLyric(phase: 'start' | 'move' | 'end' | 'center', dx?: number, dy?: number): void {
     if (!this.lyricVisible || this.lyricLocked) return;
     this.adapters.get('lyric')?.dragDesktopLyric?.(phase, dx, dy);
   }

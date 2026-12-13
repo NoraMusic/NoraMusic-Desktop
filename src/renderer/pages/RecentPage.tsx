@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import type { PlayHistoryEntry } from '../../shared';
-import { useDesktopClient, useLibrarySnapshot, usePlayerSnapshot } from '../client';
+import { useDesktopClient, useLibrarySnapshot, usePlayerSnapshot, useQueueSnapshot } from '../client';
 import { useNavigation } from '../state/NavigationContext';
 import { useUI } from '../state/UIContext';
 import { CloseIcon, HeartIcon, ModeIcon, MoreIcon, PlayIcon } from '../components/Icons';
@@ -58,6 +58,7 @@ export const RecentPage: React.FC = () => {
   const client = useDesktopClient();
   const library = useLibrarySnapshot();
   const player = usePlayerSnapshot();
+  const queue = useQueueSnapshot();
   const nav = useNavigation();
   const ui = useUI();
 
@@ -155,21 +156,43 @@ export const RecentPage: React.FC = () => {
     void playEntries(idx >= 0 ? filteredEntries : [item], idx >= 0 ? idx : 0);
   };
 
-  const handlePlayAll = () => {
-    const list = filteredEntries.length > 0 ? filteredEntries : enrichedEntries;
-    void playEntries(list, 0);
+  const confirmReplaceQueue = (shuffle: boolean, run: () => Promise<string>) => {
+    const existingQueueCount = (queue.current ? 1 : 0) + queue.upcoming.length;
+    if (existingQueueCount > 0) {
+      ui.openModal({
+        kind: 'confirmLibraryAction',
+        title: shuffle ? '随机播放并替换播放队列？' : '播放全部并替换播放队列？',
+        description: `当前播放队列中已有 ${existingQueueCount} 首歌曲，此操作会替换当前播放队列。`,
+        label: shuffle ? '确认随机播放' : '确认播放全部',
+        confirm: run,
+      });
+      return;
+    }
+    void run();
   };
 
-  const handleShuffle = async () => {
+  const handlePlayAll = () => {
+    const list = filteredEntries.length > 0 ? filteredEntries : enrichedEntries;
+    if (list.length === 0) return;
+    confirmReplaceQueue(false, async () => {
+      await playEntries(list, 0);
+      return '已开始播放最近播放列表';
+    });
+  };
+
+  const handleShuffle = () => {
     const sourceList = filteredEntries.length > 0 ? filteredEntries : enrichedEntries;
     if (sourceList.length === 0) return;
-    const shuffled = [...sourceList];
-    for (let i = shuffled.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-    }
-    await client.player.setMode({ mode: 'shuffle' });
-    await playEntries(shuffled, 0);
+    confirmReplaceQueue(true, async () => {
+      const shuffled = [...sourceList];
+      for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+      }
+      await client.player.setMode({ mode: 'shuffle' });
+      await playEntries(shuffled, 0);
+      return '已开始随机播放最近播放列表';
+    });
   };
 
   const handleToggleFav = (entry: PlayHistoryEntry) => {

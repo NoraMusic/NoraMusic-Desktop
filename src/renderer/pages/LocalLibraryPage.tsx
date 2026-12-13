@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { GIB, QUALITY_CHOICES } from '../../shared/storageSettings';
 import type { TrackKey } from '../../shared';
-import { useDesktopClient, useDesktopSettings, useLibrarySnapshot } from '../client';
+import { useDesktopClient, useDesktopSettings, useLibrarySnapshot, useQueueSnapshot } from '../client';
 import { useStorage } from '../client/useStorage';
 import { useUI } from '../state/UIContext';
 import { useNavigation } from '../state/NavigationContext';
@@ -21,23 +21,41 @@ const STATUS_LABELS = {
 export const LocalLibraryPage: React.FC = () => {
   const client = useDesktopClient();
   const library = useLibrarySnapshot();
+  const queue = useQueueSnapshot();
   const ui = useUI();
   const storage = useStorage();
   const settings = useDesktopSettings();
   const { localTab: tab, setLocalTab: setTab } = useNavigation();
   const { reportError, revealLabel } = useTrackActions();
   const [startingScan, setStartingScan] = useState(false);
+  const [taskBatchBusy, setTaskBatchBusy] = useState(false);
 
   const localTracks = library.local.tracks;
   const missingTracks = localTracks.filter((t) => t.localFileMissing);
-  const playableTracks = localTracks.filter((t) => !t.localFileMissing);
   const scanJob = library.local.scanJob;
   const scanning = startingScan || Boolean(scanJob?.active);
 
   const cachedTracks = storage.cached;
   const downloadedTracks = [...new Map(storage.downloads.filter((task) => task.status === 'completed').map((task) => [task.track.id, task.track])).values()];
+  const allTracks = [...new Map([...localTracks, ...downloadedTracks, ...cachedTracks].map((track) => [track.id, track])).values()];
+  const playableTracks = allTracks.filter((t) => !t.localFileMissing);
   const activeTasksCount = storage.downloads.filter((task) => task.status === 'queued' || task.status === 'downloading').length;
+  const pausedOrFailedCount = storage.downloads.filter((task) => task.status === 'cancelled' || task.status === 'failed').length;
+  const unfinishedTasksCount = activeTasksCount + pausedOrFailedCount;
+  const completedTasksCount = storage.downloads.length - unfinishedTasksCount;
   const bytes = (value: number) => value < 1024 ? `${value} B` : value < 1024 ** 2 ? `${(value / 1024).toFixed(1)} KiB` : `${(value / 1024 ** 2).toFixed(2)} MiB`;
+
+  const runBatchDownloadAction = async (action: 'cancel' | 'retry' | 'delete', successMsg: string) => {
+    if (taskBatchBusy) return;
+    setTaskBatchBusy(true);
+    try {
+      const result = await client.storage.manageDownload('*', action);
+      if (result.ok) ui.showToast(successMsg);
+      else ui.showToast(result.error.message);
+    } finally {
+      setTaskBatchBusy(false);
+    }
+  };
 
   const handleImportLocalFolder = async () => {
     if (client.isElectron) {
@@ -52,16 +70,35 @@ export const LocalLibraryPage: React.FC = () => {
     ui.openModal({ kind: 'importLocalFolder' });
   };
 
+  const executePlayAllLocal = async (): Promise<string> => {
+    const res = await client.player.playTrackList({
+      keys: playableTracks.map((t) => t.key),
+      startIndex: 0,
+    });
+    if (!res.ok) {
+      ui.showToast(res.error.message);
+      return '';
+    }
+    return `已开始播放本地资料库（${playableTracks.length} 首）`;
+  };
+
   const handlePlayAllLocal = async () => {
     if (playableTracks.length === 0) {
       ui.showToast('当前没有可直接播放的本地音频文件');
       return;
     }
-    const res = await client.player.playTrackList({
-      keys: playableTracks.map((t) => t.key),
-      startIndex: 0,
-    });
-    if (!res.ok) ui.showToast(res.error.message);
+    const existingQueueCount = (queue.current ? 1 : 0) + queue.upcoming.length;
+    if (existingQueueCount > 0) {
+      ui.openModal({
+        kind: 'confirmLibraryAction',
+        title: '播放本地并替换播放队列？',
+        description: `当前播放队列中已有 ${existingQueueCount} 首歌曲，此操作会替换当前播放队列。`,
+        label: '确认播放',
+        confirm: executePlayAllLocal,
+      });
+      return;
+    }
+    await executePlayAllLocal();
   };
 
   const scan = async (rootId?: string) => {
@@ -109,7 +146,7 @@ export const LocalLibraryPage: React.FC = () => {
               className={`seg-tab ${tab === 'all' ? 'active' : ''}`}
               onClick={() => setTab('all')}
             >
-              全部本地 ({localTracks.length})
+              全部 ({allTracks.length})
             </button>
             <button
               type="button"
@@ -267,7 +304,60 @@ export const LocalLibraryPage: React.FC = () => {
             <p>在任意歌曲的菜单里选择「下载音频」，或在歌单页点「全部下载」。</p>
           </div>
         ) : (
-          <div className="dl-task-list">
+          <>
+            <div className="route-row">
+              <span style={{ fontSize: 13, color: 'var(--text-2)' }}>
+                进行中 <strong className="mono">{activeTasksCount}</strong>
+                {pausedOrFailedCount > 0 && (
+                  <> · 已暂停/失败 <strong className="mono">{pausedOrFailedCount}</strong></>
+                )}
+                {completedTasksCount > 0 && (
+                  <> · 已完成 <strong className="mono">{completedTasksCount}</strong></>
+                )}
+              </span>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                {activeTasksCount > 0 && (
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={taskBatchBusy}
+                    onClick={() => void runBatchDownloadAction('cancel', `已暂停全部 ${activeTasksCount} 个下载任务`)}
+                  >
+                    全部暂停
+                  </button>
+                )}
+                {pausedOrFailedCount > 0 && (
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={taskBatchBusy}
+                    onClick={() => void runBatchDownloadAction('retry', `已继续 ${pausedOrFailedCount} 个下载任务`)}
+                  >
+                    全部继续
+                  </button>
+                )}
+                {unfinishedTasksCount > 0 && (
+                  <button
+                    type="button"
+                    className="danger-btn"
+                    disabled={taskBatchBusy}
+                    onClick={() => ui.openModal({
+                      kind: 'confirmLibraryAction',
+                      title: '关闭全部未完成下载任务？',
+                      label: '全部关闭',
+                      description: `将立即停止并移除 ${unfinishedTasksCount} 个未完成的下载任务；已下载完成的音频文件会保留。`,
+                      confirm: async () => {
+                        requireResult(await client.storage.manageDownload('*', 'delete'));
+                        return `已关闭 ${unfinishedTasksCount} 个下载任务`;
+                      },
+                    })}
+                  >
+                    全部关闭
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="dl-task-list">
             {storage.downloads.map((task) => {
               const active = task.status === 'queued' || task.status === 'downloading';
               const manage = async (action: 'retry' | 'cancel' | 'delete') => {
@@ -341,18 +431,19 @@ export const LocalLibraryPage: React.FC = () => {
                 </div>
               );
             })}
-          </div>
+            </div>
+          </>
         )
       )}
 
       {(tab === 'all' || tab === 'missing') && (
-        tab === 'all' && localTracks.length === 0 ? (
+        tab === 'all' && allTracks.length === 0 ? (
           <div className="ps-empty-card">
             <div className="ps-empty-icon" aria-hidden="true">
               <FolderPlusIcon size={22} />
             </div>
             <h3>还没有本地音乐</h3>
-            <p>导入一个文件夹，里面的 MP3 / AAC / FLAC 就能离线播放。</p>
+            <p>导入一个文件夹，或播放/下载歌曲后，这里即可离线播放。</p>
             <button type="button" className="btn primary" onClick={() => void handleImportLocalFolder()}>
               选择音乐文件夹
             </button>
@@ -360,7 +451,7 @@ export const LocalLibraryPage: React.FC = () => {
         ) : (
           <TrackStream
             key={tab}
-            tracks={tab === 'missing' ? missingTracks : localTracks}
+            tracks={tab === 'missing' ? missingTracks : allTracks}
             showSpecs
             emptyText="所有本地曲目的路径都有效，没有缺失文件。"
           />

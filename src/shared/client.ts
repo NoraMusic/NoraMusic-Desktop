@@ -73,7 +73,7 @@ export interface DesktopClient {
     toggleDesktopLyric(open?: boolean): Promise<Result<WindowStateSnapshot>>;
     setDesktopLyricLocked(locked: boolean): Promise<Result<WindowStateSnapshot>>;
     setDesktopLyricInteractive?(interactive: boolean, allowWhenLocked?: boolean): Promise<Result<void>>;
-    dragDesktopLyric?(input: { phase: 'start' | 'move' | 'end'; dx?: number; dy?: number }): Promise<Result<void>>;
+    dragDesktopLyric?(input: { phase: 'start' | 'move' | 'end' | 'center'; dx?: number; dy?: number }): Promise<Result<void>>;
   };
 
   updates?: {

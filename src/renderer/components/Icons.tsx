@@ -10,10 +10,12 @@ export function formatDurationMs(ms: number | null | undefined): string {
 }
 
 export function qualityDisplayLabel(q: string | null | undefined): string {
-  if (q === 'flac24bit' || q === 'Hi-Res') return 'Hi-Res Lossless';
-  if (q === 'flac' || q === 'FLAC') return 'Lossless';
-  if (q === '320k') return '320k HQ';
-  if (q === '128k') return '128k';
+  const key = (q || '').trim().toLowerCase();
+  if (key === 'flac24bit' || key === 'hi-res' || key === 'hires') return 'Hi-Res';
+  if (key === 'sq') return 'SQ';
+  if (key === 'flac' || key === 'lossless' || key === 'alac' || key === 'wav') return 'Lossless';
+  if (key === '320k') return '320k HQ';
+  if (key === '128k') return '128k';
   return 'Lossless';
 }
 
@@ -41,6 +43,40 @@ export const NextSolidIcon: React.FC<{ size?: number }> = ({ size = 15 }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
     <polygon points="5 5 15 12 5 19 5 5" />
     <rect x="17.8" y="5" width="2.2" height="14" rx="1" />
+  </svg>
+);
+
+export const PrevLineIcon: React.FC<{ size?: number }> = ({ size = 16 }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.85"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <line x1="5.5" y1="6" x2="5.5" y2="18" />
+    <path d="M18.5 6.4L9.8 12l8.7 5.6V6.4z" />
+  </svg>
+);
+
+export const NextLineIcon: React.FC<{ size?: number }> = ({ size = 16 }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.85"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <path d="M5.5 6.4L14.2 12l-8.7 5.6V6.4z" />
+    <line x1="18.5" y1="6" x2="18.5" y2="18" />
   </svg>
 );
 
@@ -148,7 +184,7 @@ export const ModeIcon: React.FC<{ mode: PlayMode; size?: number }> = ({ mode, si
 };
 
 export const QueueIcon: React.FC<{ size?: number }> = ({ size = 15 }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <line x1="8" y1="6" x2="21" y2="6" />
     <line x1="8" y1="12" x2="21" y2="12" />
     <line x1="8" y1="18" x2="21" y2="18" />
@@ -210,7 +246,7 @@ export const UnlockIcon: React.FC<{ size?: number }> = ({ size = 12 }) => (
 );
 
 export const ExpandIcon: React.FC<{ size?: number }> = ({ size = 14 }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <polyline points="15 3 21 3 21 9" />
     <polyline points="9 21 3 21 3 15" />
     <line x1="21" y1="3" x2="14" y2="10" />

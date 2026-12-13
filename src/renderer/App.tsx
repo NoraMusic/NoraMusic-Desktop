@@ -67,21 +67,29 @@ const MainShell: React.FC = () => {
   useEffect(() => {
     const winEl = document.getElementById('main-window');
     if (!winEl) return;
-    winEl.classList.toggle('has-global-bg', settings.bgEnabled);
-    if (settings.bgEnabled) {
-      const hex = settings.bgSbColor;
-      let rgb = '247, 247, 249';
-      if (hex && /^#[0-9a-f]{6}$/i.test(hex)) {
-        rgb = `${parseInt(hex.slice(1, 3), 16)}, ${parseInt(hex.slice(3, 5), 16)}, ${parseInt(hex.slice(5, 7), 16)}`;
-      } else if (document.documentElement.dataset.theme === 'dark') {
-        rgb = '24, 24, 28';
+    const mq = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+    const applySidebarBg = () => {
+      winEl.classList.toggle('has-global-bg', settings.bgEnabled);
+      if (settings.bgEnabled) {
+        const isDark = settings.themeMode === 'dark' || (settings.themeMode === 'auto' && Boolean(mq?.matches));
+        const hex = settings.bgSbColor;
+        let rgb = isDark ? '18, 19, 24' : '247, 247, 249';
+        if (hex && /^#[0-9a-f]{6}$/i.test(hex)) {
+          rgb = `${parseInt(hex.slice(1, 3), 16)}, ${parseInt(hex.slice(3, 5), 16)}, ${parseInt(hex.slice(5, 7), 16)}`;
+        }
+        const rawAlpha = Math.max(0, Math.min(1, settings.bgSbOpacity / 100));
+        const alpha = isDark && !(hex && /^#[0-9a-f]{6}$/i.test(hex)) ? Math.max(rawAlpha, 0.58) : rawAlpha;
+        winEl.style.setProperty('--sb-custom-bg', `rgba(${rgb}, ${alpha.toFixed(2)})`);
+        winEl.style.setProperty('--sb-custom-blur', `blur(${settings.bgSbBlur}px)`);
+      } else {
+        winEl.style.removeProperty('--sb-custom-bg');
+        winEl.style.removeProperty('--sb-custom-blur');
       }
-      const alpha = Math.max(0, Math.min(1, settings.bgSbOpacity / 100));
-      winEl.style.setProperty('--sb-custom-bg', `rgba(${rgb}, ${alpha.toFixed(2)})`);
-      winEl.style.setProperty('--sb-custom-blur', `blur(${settings.bgSbBlur}px)`);
-    } else {
-      winEl.style.removeProperty('--sb-custom-bg');
-      winEl.style.removeProperty('--sb-custom-blur');
+    };
+    applySidebarBg();
+    if (settings.themeMode === 'auto' && mq) {
+      mq.addEventListener('change', applySidebarBg);
+      return () => mq.removeEventListener('change', applySidebarBg);
     }
   }, [settings.bgEnabled, settings.bgSbColor, settings.bgSbOpacity, settings.bgSbBlur, settings.themeMode]);
 
@@ -354,7 +362,7 @@ const MainShell: React.FC = () => {
     >
       <div
         id="main-window"
-        className={`window ${ui.sidebarCollapsed ? 'sidebar-collapsed' : ''} ${
+        className={`window ${
           settings.bgEnabled ? 'has-global-bg' : ''
         }`}
         onDragEnter={handleDragEnter}

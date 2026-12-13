@@ -241,7 +241,7 @@ export class CommandRegistry {
     this.register('window:dragDesktopLyric', async (payload) => {
       const input = record(payload);
       const phase = input.phase;
-      if (phase !== 'start' && phase !== 'move' && phase !== 'end') {
+      if (phase !== 'start' && phase !== 'move' && phase !== 'end' && phase !== 'center') {
         throw new HostError('UNKNOWN', 'Invalid lyric drag phase');
       }
       const dx = typeof input.dx === 'number' && Number.isFinite(input.dx) ? input.dx : 0;

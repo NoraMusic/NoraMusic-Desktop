@@ -409,6 +409,32 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
         >
           A+
         </button>
+        <button
+          type="button"
+          className="dl-tbtn"
+          onClick={() => {
+            if (standalone) void client.app.dragDesktopLyric?.({ phase: 'center' });
+            else setPos(null);
+          }}
+          title="恢复底部水平居中"
+          aria-label="桌面歌词居中"
+        >
+          <svg
+            width="12"
+            height="12"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <line x1="12" y1="3" x2="12" y2="21" />
+            <polyline points="8 8 4 12 8 16" />
+            <polyline points="16 8 20 12 16 16" />
+          </svg>
+        </button>
         <span className="dl-tsep" aria-hidden="true" />
         <button
           type="button"

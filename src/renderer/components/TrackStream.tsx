@@ -36,17 +36,24 @@ export interface TrackStreamProps {
 const FALLBACK_COVER = '/assets/desktop/cover-1.jpg';
 
 const HIRES_BADGES = new Set(['hi-res', 'hires', 'flac24bit']);
-const LOSSLESS_BADGES = new Set(['sq', 'flac', 'lossless', 'alac', 'wav']);
+const LOSSLESS_BADGES = new Set(['flac', 'lossless', 'alac', 'wav']);
 
 export type QualityTone = 'hires' | 'lossless' | 'plain';
 
-export function describeQuality(track: TrackSummary): { label: string; tone: QualityTone } | null {
-  const raw = (track.qualityBadge || '').trim();
+export function describeQualityValue(rawValue?: string | null): { label: string; tone: QualityTone } | null {
+  const raw = (rawValue || '').trim();
   if (!raw) return null;
   const key = raw.toLowerCase();
   if (HIRES_BADGES.has(key)) return { label: 'Hi-Res', tone: 'hires' };
+  if (key === 'sq') return { label: 'SQ', tone: 'lossless' };
   if (LOSSLESS_BADGES.has(key)) return { label: 'Lossless', tone: 'lossless' };
+  if (key === '320k') return { label: '320k HQ', tone: 'plain' };
+  if (key === '128k') return { label: '128k', tone: 'plain' };
   return { label: /^[a-z]{2,5}$/.test(key) ? raw.toUpperCase() : raw, tone: 'plain' };
+}
+
+export function describeQuality(track: TrackSummary): { label: string; tone: QualityTone } | null {
+  return describeQualityValue(track.qualityBadge);
 }
 
 export function isLosslessTrack(track: TrackSummary): boolean {
@@ -78,14 +85,43 @@ export const TrackStream: React.FC<TrackStreamProps> = ({
   const ui = useUI();
 
   const [query, setQuery] = useState('');
-  const [searchOpen, setSearchOpen] = useState(false);
   const [sortMode, setSortMode] = useState<SortMode>('default');
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
   const [selecting, setSelecting] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [working, setWorking] = useState(false);
+  const [headStuck, setHeadStuck] = useState(false);
   const anchor = useRef<string | null>(null);
   const reordering = useRef(false);
+  const headSentinelRef = useRef<HTMLDivElement | null>(null);
+
+  const hasQualityMetadata = useMemo(
+    () => tracks.some((track) => Boolean(describeQuality(track)) || (showSpecs && Boolean(track.srLabel))),
+    [tracks, showSpecs]
+  );
+  const showQualityCol = !favoritesClean && hasQualityMetadata;
+
+  useEffect(() => {
+    const viewport = document.getElementById('viewport');
+    if (!viewport) return;
+    const updateStuck = () => {
+      const sentinel = headSentinelRef.current;
+      if (!sentinel) {
+        setHeadStuck(false);
+        return;
+      }
+      const vpRect = viewport.getBoundingClientRect();
+      const tbHeight = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--tb-h')) || 56;
+      setHeadStuck(sentinel.getBoundingClientRect().top <= vpRect.top + tbHeight + 1);
+    };
+    updateStuck();
+    viewport.addEventListener('scroll', updateStuck, { passive: true });
+    window.addEventListener('resize', updateStuck, { passive: true });
+    return () => {
+      viewport.removeEventListener('scroll', updateStuck);
+      window.removeEventListener('resize', updateStuck);
+    };
+  }, [tracks.length, viewMode, selecting]);
 
   const sortItems = [
     { value: 'default', label: defaultSortLabel },
@@ -268,8 +304,6 @@ export const TrackStream: React.FC<TrackStreamProps> = ({
     ) : null;
   }
 
-  const searchVisible = searchOpen || query.length > 0;
-
   const effectiveView = selecting || !allowViewSwitch ? 'list' : viewMode;
 
   return (
@@ -292,85 +326,59 @@ export const TrackStream: React.FC<TrackStreamProps> = ({
               <span className="ps-sel-hint">点击歌曲勾选，或按住 Shift 连选</span>
             </div>
           ) : (
-            <>
-              {toolbarLeading}
-              <button
-                type="button"
-                className={`ps-sort ${sortMode !== 'default' ? 'active' : ''}`}
-                aria-label="排序方式"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  ui.openSelectMenu(event.currentTarget, sortItems, sortMode, (next) => setSortMode(next as SortMode));
-                }}
-              >
-                <span>{sortLabel}</span>
-                <ChevDownIcon size={11} />
-              </button>
-            </>
+            toolbarLeading
           )}
         </div>
 
         <div className="ps-toolbar-right">
-          {searchVisible ? (
-            <div className="ps-search">
-              <svg
-                className="ps-search-ic"
-                width="13"
-                height="13"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <circle cx="11" cy="11" r="7" />
-                <path d="M20 20l-3.5-3.5" />
-              </svg>
-              <input
-                type="text"
-                className="ps-search-input"
-                autoFocus
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder="筛选歌曲、歌手..."
-                aria-label="筛选歌曲、歌手"
-              />
+          <div className="ps-search">
+            <svg
+              className="ps-search-ic"
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="11" cy="11" r="7" />
+              <path d="M20 20l-3.5-3.5" />
+            </svg>
+            <input
+              type="text"
+              className="ps-search-input"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="筛选歌曲、歌手..."
+              aria-label="筛选歌曲、歌手"
+            />
+            {query.length > 0 && (
               <button
                 type="button"
                 className="ps-search-clear"
-                onClick={() => {
-                  setQuery('');
-                  setSearchOpen(false);
-                }}
-                aria-label="关闭筛选"
+                onClick={() => setQuery('')}
+                aria-label="清空筛选"
               >
                 <CloseIcon size={11} />
               </button>
-            </div>
-          ) : (
+            )}
+          </div>
+
+          {!selecting && (
             <button
               type="button"
-              className="ps-search-btn"
-              onClick={() => setSearchOpen(true)}
-              title="筛选"
-              aria-label="筛选歌曲、歌手"
+              className={`ps-sort ${sortMode !== 'default' ? 'active' : ''}`}
+              aria-label="排序方式"
+              onClick={(event) => {
+                event.stopPropagation();
+                ui.openSelectMenu(event.currentTarget, sortItems, sortMode, (next) => setSortMode(next as SortMode));
+              }}
             >
-              <svg
-                width="15"
-                height="15"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <circle cx="11" cy="11" r="7" />
-                <path d="M20 20l-3.5-3.5" />
-              </svg>
+              <span>{sortLabel}</span>
+              <ChevDownIcon size={11} />
             </button>
           )}
 
@@ -499,7 +507,6 @@ export const TrackStream: React.FC<TrackStreamProps> = ({
             className="btn"
             onClick={() => {
               setQuery('');
-              setSearchOpen(false);
               setSortMode('default');
             }}
           >
@@ -550,21 +557,27 @@ export const TrackStream: React.FC<TrackStreamProps> = ({
         </div>
       ) : (
         <>
-          <div className={`ts-head${favoritesClean ? ' is-fav-clean' : ''}`} aria-hidden="true">
+          <div ref={headSentinelRef} className="ts-head-sentinel" aria-hidden="true" />
+          <div
+            className={`ts-head${favoritesClean ? ' is-fav-clean' : ''}${!showQualityCol && !favoritesClean ? ' no-quality-col' : ''}${headStuck ? ' is-stuck' : ''}`}
+            aria-hidden="true"
+          >
             <span className="ts-col-idx">#</span>
             <span>歌曲</span>
             <span className="ts-col-album">专辑</span>
-            {!favoritesClean && <span className="ts-col-q">音质</span>}
+            {showQualityCol && <span className="ts-col-q">音质</span>}
             <span className="ts-col-dur">时长</span>
           </div>
-          <ul className={`ts-list${favoritesClean ? ' is-fav-clean' : ''}`} role="list" aria-label="曲目列表">
+          <ul className={`ts-list${favoritesClean ? ' is-fav-clean' : ''}${!showQualityCol && !favoritesClean ? ' no-quality-col' : ''}`} role="list" aria-label="曲目列表">
             {visible.map((track, index) => {
               const isCurrent = player.track?.id === track.id;
               const isPlaying = isCurrent && player.status === 'playing';
               const checked = selection.has(track.id);
               const artist = track.artistText || '未知歌手';
-              const quality = describeQuality(track);
-              const specTitle = [track.qualityBadge, track.srLabel].filter(Boolean).join(' · ');
+              const quality = isCurrent && player.quality
+                ? describeQualityValue(player.quality)
+                : describeQuality(track);
+              const specTitle = [quality?.label || track.qualityBadge, track.srLabel].filter(Boolean).join(' · ');
               const album = track.album || '单曲';
               const duration = track.durationMs ? formatDurationMs(track.durationMs) : (favoritesClean ? '' : '—');
               const move = moveFor(index);
@@ -573,7 +586,7 @@ export const TrackStream: React.FC<TrackStreamProps> = ({
                   key={track.id}
                   role="listitem"
                   tabIndex={0}
-                  className={`ts-row${favoritesClean ? ' is-fav-clean' : ''}${isCurrent ? ' is-current' : ''}${checked ? ' is-selected' : ''}${selecting ? ' is-selecting' : ''}`}
+                  className={`ts-row${favoritesClean ? ' is-fav-clean' : ''}${!showQualityCol && !favoritesClean ? ' no-quality-col' : ''}${isCurrent ? ' is-current' : ''}${checked ? ' is-selected' : ''}${selecting ? ' is-selecting' : ''}`}
                   onClick={(event) => handleRowClick(event, index)}
                   onContextMenu={(event) => openMenu(event, track, index)}
                   onKeyDown={(event) => {
@@ -602,8 +615,8 @@ export const TrackStream: React.FC<TrackStreamProps> = ({
                           </svg>
                         )}
                       </span>
-                    ) : isPlaying ? (
-                      <span className="recent-eq-bars is-live ts-row-eq">
+                    ) : isCurrent ? (
+                      <span className={`recent-eq-bars${isPlaying ? ' is-live' : ''} ts-row-eq`}>
                         <i />
                         <i />
                         <i />
@@ -670,14 +683,12 @@ export const TrackStream: React.FC<TrackStreamProps> = ({
                     {album}
                   </span>
 
-                  {!favoritesClean && (
+                  {showQualityCol && (
                     <span className="ts-row-q">
-                      {quality ? (
+                      {quality && (
                         <span className={`ts-q-tag is-${quality.tone}`} title={specTitle || quality.label}>
                           {quality.label}
                         </span>
-                      ) : (
-                        <span className="ts-q-none">—</span>
                       )}
                       {showSpecs && track.srLabel && (
                         <span className="ts-row-spec ellipsis" title={track.srLabel}>

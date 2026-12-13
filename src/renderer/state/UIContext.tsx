@@ -16,11 +16,17 @@ function contextMenuAnchor(event: React.MouseEvent<HTMLElement> | React.Keyboard
   event.preventDefault();
   event.stopPropagation();
   const trigger = event.currentTarget;
-  if ('clientX' in event && (event.button === 2 || event.detail || event.clientX || event.clientY)) {
+  if ('clientX' in event && event.button === 2) {
     return { x: event.clientX, y: event.clientY, trigger };
   }
   const rect = trigger.getBoundingClientRect();
-  return { x: rect.left, y: rect.bottom, trigger };
+  if (rect.width > 0 || rect.height > 0) {
+    return { x: rect.left, y: rect.bottom + 6, trigger };
+  }
+  if ('clientX' in event && (event.detail || event.clientX || event.clientY)) {
+    return { x: event.clientX, y: event.clientY, trigger };
+  }
+  return { x: rect.left, y: rect.bottom + 6, trigger };
 }
 
 export type ContextMenuState =

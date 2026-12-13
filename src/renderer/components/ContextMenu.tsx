@@ -2,7 +2,7 @@ import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { DownloadTask, MusicSourceDTO, PlaylistSummary, Quality, TrackSummary } from '../../shared';
 import { QUALITY_CHOICES, QUALITY_ORDER } from '../../shared/storageSettings';
 import { NO_ARTWORK, updatePlaylistTracks } from '../../shared/playlistArtwork';
-import { useDesktopClient, useDesktopSettings, useLibrarySnapshot, useSourcesSnapshot } from '../client';
+import { useDesktopClient, useDesktopSettings, useLibrarySnapshot, useQueueSnapshot, useSourcesSnapshot } from '../client';
 import { useStorage } from '../client/useStorage';
 import { useTogether } from '../client/useTogether';
 import { roomCanManage } from '../../shared/together';
@@ -79,8 +79,17 @@ function PlaylistCover({ playlist }: { playlist: PlaylistSummary }) {
 function Leading({ icon, label }: { icon: React.ReactNode; label: string }) {
   return <span className="ctx-item-l">
     <span className="ctx-ic">{icon}</span>
-    <span className="ellipsis" title={label}>{label}</span>
+    <span className="ellipsis">{label}</span>
   </span>;
+}
+
+function EditPencilIcon({ size = 13 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z" />
+    </svg>
+  );
 }
 
 function MenuHeading({ cover, title, subtitle }: { cover: React.ReactNode; title: string; subtitle: string }) {
@@ -96,6 +105,7 @@ function MenuHeading({ cover, title, subtitle }: { cover: React.ReactNode; title
 function OpenMenu({ ctx }: { ctx: MenuState }) {
   const client = useDesktopClient();
   const library = useLibrarySnapshot();
+  const queue = useQueueSnapshot();
   const settings = useDesktopSettings();
   const storage = useStorage();
   const together = useTogether();
@@ -136,7 +146,7 @@ function OpenMenu({ ctx }: { ctx: MenuState }) {
     const roomLeft = left - GAP - EDGE;
     const useRight = roomRight >= measured.width || roomRight >= roomLeft;
     const x = useRight ? right : left - measured.width - GAP;
-    const down = Math.max(top, anchor.top - 6);
+    const down = Math.max(EDGE, anchor.top - 32);
     const y = down + measured.height <= innerHeight - EDGE ? down : anchor.bottom + 6 - measured.height;
     sub.style.left = `${clampMenu(x, measured.width, innerWidth)}px`;
     sub.style.top = `${clampMenu(y, measured.height, innerHeight)}px`;
@@ -244,9 +254,27 @@ function OpenMenu({ ctx }: { ctx: MenuState }) {
   );
 
   const renderPlaylistMenu = (pl: PlaylistSummary) => {
-    const play = async (shuffle: boolean) => {
+    const executePlay = async (shuffle: boolean): Promise<string> => {
       const result = await client.player.playPlaylist({ playlistId: pl.id, shuffle });
-      if (!result.ok) reportError(result.error);
+      if (!result.ok) {
+        reportError(result.error);
+        return '';
+      }
+      return shuffle ? `已开始随机播放「${pl.name}」` : `已开始播放「${pl.name}」`;
+    };
+    const play = async (shuffle: boolean) => {
+      const existingQueueCount = (queue.current ? 1 : 0) + queue.upcoming.length;
+      if (existingQueueCount > 0) {
+        ui.openModal({
+          kind: 'confirmLibraryAction',
+          title: shuffle ? '随机播放并替换播放队列？' : '顺序播放并替换播放队列？',
+          description: `当前播放队列中已有 ${existingQueueCount} 首歌曲，此操作会替换当前播放队列。`,
+          label: shuffle ? '确认随机播放' : '确认顺序播放',
+          confirm: () => executePlay(shuffle),
+        });
+        return;
+      }
+      await executePlay(shuffle);
     };
     const enqueue = async () => {
       const detail = await client.library.getPlaylistDetail({ playlistId: pl.id });
@@ -269,10 +297,10 @@ function OpenMenu({ ctx }: { ctx: MenuState }) {
         {item('顺序播放歌单', <PlayIcon size={13} />, () => play(false))}
         {item('随机播放歌单', <ModeIcon mode="shuffle" size={13} />, () => play(true))}
         {item('全部加入下一首', <PlusIcon size={13} />, enqueue)}
-        {submenuTrigger('playlistDownload', `全部下载（${quality?.label ?? settings.prefQuality}）`, <DownloadIcon size={13} />)}
+        {submenuTrigger('playlistDownload', '全部下载', <DownloadIcon size={13} />)}
         {pl.custom && <>
           <div className="ctx-sep" role="separator" />
-          {item('编辑歌单信息', <MoreIcon size={13} />, async () => {
+          {item('编辑歌单信息', <EditPencilIcon size={13} />, async () => {
             const detail = await client.library.getPlaylistDetail({ playlistId: pl.id });
             if (!detail.ok) { reportError(detail.error); return; }
             const { playlist, tracks } = detail.data;
@@ -294,15 +322,16 @@ function OpenMenu({ ctx }: { ctx: MenuState }) {
         <div className="ctx-sub-title" aria-hidden="true">选择下载音质</div>
         {QUALITY_CHOICES.map((choice) => {
           const tierCls = choice.value === 'flac24bit' ? ' master' : choice.value === 'flac' ? ' lossless' : '';
-          return <button key={choice.value} type="button" className="dl-opt-item" role="menuitem" tabIndex={-1}
-            title={`${choice.label} · ${choice.spec}`}
+          return <button key={choice.value} type="button" className={`dl-opt-item${choice.value === settings.prefQuality ? ' is-default' : ''}`} role="menuitem" tabIndex={-1}
             onClick={() => { close(); void downloadAll(choice.value); }}>
             <span className={`dl-tier-pill${tierCls}`} aria-hidden="true">{DOWNLOAD_TIERS[choice.value]}</span>
             <span className="dl-opt-copy">
               <span className="dl-opt-name ellipsis">{choice.label}</span>
               <span className="dl-opt-spec ellipsis">{choice.spec}</span>
             </span>
-            <span className="dl-opt-size ellipsis">{choice.value === settings.prefQuality ? '默认' : ''}</span>
+            <span className="dl-opt-size ellipsis">
+              {choice.value === settings.prefQuality ? <span className="dl-default-tag">默认</span> : ''}
+            </span>
           </button>;
         })}
       </div>}

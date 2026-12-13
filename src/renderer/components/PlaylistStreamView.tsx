@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import type { PlaylistSummary, TrackKey, TrackSummary } from '../../shared';
 import { isPlaceholderArtwork } from '../../shared/playlistArtwork';
-import { useDesktopClient } from '../client';
+import { useDesktopClient, useQueueSnapshot } from '../client';
 import { useNavigation } from '../state/NavigationContext';
 import { useUI } from '../state/UIContext';
 import { HeartIcon, ModeIcon, MoreIcon, PlayIcon } from './Icons';
 import { requireResult } from './LibraryDialogs';
+import { getImportedPlaylistMeta } from './playlistSourceMeta';
 import { TrackStream, describeQuality, isLosslessTrack } from './TrackStream';
 
 export interface PlaylistStreamViewProps {
@@ -60,14 +61,15 @@ export const PlaylistStreamView: React.FC<PlaylistStreamViewProps> = ({
   totalTracks,
 }) => {
   const client = useDesktopClient();
+  const queue = useQueueSnapshot();
   const nav = useNavigation();
   const ui = useUI();
-  const [downloading, setDownloading] = useState(false);
   const [selectedArtist, setSelectedArtist] = useState<string>('all');
   const [wallIds, setWallIds] = useState<string[]>([]);
   const [flipNonce, setFlipNonce] = useState(0);
 
   const isFavorites = Boolean(playlist.systemFavorites);
+  const importMeta = useMemo(() => getImportedPlaylistMeta(playlist, tracks), [playlist, tracks]);
 
   const topArtists = useMemo(() => {
     if (!isFavorites) return [];
@@ -131,15 +133,33 @@ export const PlaylistStreamView: React.FC<PlaylistStreamViewProps> = ({
     return { count, total: rated.length, percent: Math.round((count / rated.length) * 100) };
   }, [tracks]);
 
-  const playList = async (shuffle: boolean, sourceList: TrackSummary[] = displayedTracks) => {
-    if (sourceList.length === 0) return;
+  const executePlayList = async (shuffle: boolean, sourceList: TrackSummary[]): Promise<string | null> => {
+    if (sourceList.length === 0) return null;
     const list = shuffle ? [...sourceList].sort(() => Math.random() - 0.5) : sourceList;
     if (shuffle) await client.player.setMode({ mode: 'shuffle' });
     const res = await client.player.playTrackList({ keys: list.map((track) => track.key), startIndex: 0 });
     if (!res.ok) {
       ui.showToast(res.error.message);
       if (res.error.action === 'chooseSource') nav.openSettingsTab('sources');
+      return null;
     }
+    return shuffle ? `已开始随机播放「${playlist.name}」` : `已开始播放「${playlist.name}」`;
+  };
+
+  const playList = async (shuffle: boolean, sourceList: TrackSummary[] = displayedTracks) => {
+    if (sourceList.length === 0) return;
+    const existingQueueCount = (queue.current ? 1 : 0) + queue.upcoming.length;
+    if (existingQueueCount > 0) {
+      ui.openModal({
+        kind: 'confirmLibraryAction',
+        title: shuffle ? '随机播放并替换播放队列？' : '播放全部并替换播放队列？',
+        description: `当前播放队列中已有 ${existingQueueCount} 首歌曲，此操作会替换当前播放队列。`,
+        label: shuffle ? '确认随机播放' : '确认播放全部',
+        confirm: async () => (await executePlayList(shuffle, sourceList)) ?? '',
+      });
+      return;
+    }
+    await executePlayList(shuffle, sourceList);
   };
 
   const playSingleTrack = async (track: TrackSummary) => {
@@ -158,17 +178,6 @@ export const PlaylistStreamView: React.FC<PlaylistStreamViewProps> = ({
     const picked = pickRecordWallTracks(tracks, true, new Set(wallTracks.map((t) => t.id)));
     setWallIds(picked.map((t) => t.id));
     setFlipNonce((n) => n + 1);
-  };
-
-  const downloadAll = async () => {
-    if (downloading) return;
-    setDownloading(true);
-    try {
-      const result = await client.storage.download({ playlistId: playlist.id });
-      ui.showToast(result.ok ? `已加入 ${result.data.added} 首，跳过 ${result.data.skipped} 首。` : result.error.message);
-    } finally {
-      setDownloading(false);
-    }
   };
 
   const removeSelected = async (keys: TrackKey[]) => {
@@ -249,20 +258,6 @@ export const PlaylistStreamView: React.FC<PlaylistStreamViewProps> = ({
               <button
                 type="button"
                 className="ps-icon-btn"
-                disabled={downloading}
-                onClick={() => void downloadAll()}
-                title={downloading ? '正在获取全部曲目' : '全部下载'}
-                aria-label={downloading ? '正在获取全部曲目' : '全部下载'}
-              >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                  <polyline points="7 10 12 15 17 10" />
-                  <line x1="12" y1="15" x2="12" y2="3" />
-                </svg>
-              </button>
-              <button
-                type="button"
-                className="ps-icon-btn"
                 aria-haspopup="menu"
                 onClick={(event) => ui.openPlaylistContextMenu(event, playlist)}
                 title="更多歌单操作"
@@ -336,10 +331,20 @@ export const PlaylistStreamView: React.FC<PlaylistStreamViewProps> = ({
           <div className="ps-hero-main">
             <div className="ps-hero-art" aria-hidden="true">
               <img className="img-fill" src={playlist.artwork.url} alt="" />
+              {importMeta && (
+                <span className="ps-hero-art-badge">{importMeta.badgeLabel}</span>
+              )}
             </div>
 
             <div className="ps-hero-body">
-              <div className="ps-hero-eyebrow">{eyebrow}</div>
+              <div className="ps-hero-eyebrow-row">
+                <span className="ps-hero-pill">
+                  {importMeta ? `外部导入 · ${importMeta.fullLabel}` : eyebrow}
+                </span>
+                {importMeta?.syncTimeLabel && (
+                  <span className="ps-hero-sync">上次同步：{importMeta.syncTimeLabel}</span>
+                )}
+              </div>
               <h1 className="ps-hero-title">{playlist.name}</h1>
               {playlist.description && <p className="ps-hero-desc">{playlist.description}</p>}
               <div className="ps-hero-meta">
@@ -366,20 +371,6 @@ export const PlaylistStreamView: React.FC<PlaylistStreamViewProps> = ({
                 <button type="button" className="ps-tonal" onClick={() => void playList(true, tracks)}>
                   <ModeIcon mode="shuffle" size={14} />
                   <span>随机播放</span>
-                </button>
-                <button
-                  type="button"
-                  className="ps-icon-btn"
-                  disabled={downloading}
-                  onClick={() => void downloadAll()}
-                  title={downloading ? '正在获取全部曲目' : '全部下载'}
-                  aria-label={downloading ? '正在获取全部曲目' : '全部下载'}
-                >
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                    <polyline points="7 10 12 15 17 10" />
-                    <line x1="12" y1="15" x2="12" y2="3" />
-                  </svg>
                 </button>
                 {onEdit && (
                   <button
@@ -421,34 +412,6 @@ export const PlaylistStreamView: React.FC<PlaylistStreamViewProps> = ({
         </header>
       )}
 
-      {isFavorites && topArtists.length > 0 && (
-        <div className="fav-artist-bar" role="tablist" aria-label="常爱歌手快筛">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={selectedArtist === 'all'}
-            className={`fav-chip${selectedArtist === 'all' ? ' active' : ''}`}
-            onClick={() => setSelectedArtist('all')}
-          >
-            <span>全部</span>
-            <small className="mono">{tracks.length}</small>
-          </button>
-          {topArtists.map((artist) => (
-            <button
-              key={artist.name}
-              type="button"
-              role="tab"
-              aria-selected={selectedArtist === artist.name}
-              className={`fav-chip${selectedArtist === artist.name ? ' active' : ''}`}
-              onClick={() => setSelectedArtist(artist.name)}
-            >
-              <span>{artist.name}</span>
-              <small className="mono">{artist.count}</small>
-            </button>
-          ))}
-        </div>
-      )}
-
       <TrackStream
         tracks={displayedTracks}
         contextPlaylistId={contextPlaylistId}
@@ -456,6 +419,35 @@ export const PlaylistStreamView: React.FC<PlaylistStreamViewProps> = ({
         defaultSortLabel={isFavorites ? '收藏顺序' : '歌单顺序'}
         favoritesClean={isFavorites}
         allowViewSwitch={isFavorites}
+        toolbarLeading={
+          isFavorites && topArtists.length > 0 ? (
+            <div className="fav-artist-bar" role="tablist" aria-label="常爱歌手快筛">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={selectedArtist === 'all'}
+                className={`fav-chip${selectedArtist === 'all' ? ' active' : ''}`}
+                onClick={() => setSelectedArtist('all')}
+              >
+                <span>全部</span>
+                <small className="mono">{tracks.length}</small>
+              </button>
+              {topArtists.map((artist) => (
+                <button
+                  key={artist.name}
+                  type="button"
+                  role="tab"
+                  aria-selected={selectedArtist === artist.name}
+                  className={`fav-chip${selectedArtist === artist.name ? ' active' : ''}`}
+                  onClick={() => setSelectedArtist(artist.name)}
+                >
+                  <span>{artist.name}</span>
+                  <small className="mono">{artist.count}</small>
+                </button>
+              ))}
+            </div>
+          ) : undefined
+        }
         batchRemoveLabel={isFavorites ? '取消喜爱' : '从歌单移除'}
         onBatchRemove={isFavorites || playlist.custom ? (keys) => void removeSelected(keys) : undefined}
         onLoadMore={onLoadMore}

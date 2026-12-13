@@ -17,10 +17,10 @@ import {
   HeartIcon,
   ModeIcon,
   MoreIcon,
-  NextSolidIcon,
+  NextLineIcon,
   PauseIcon,
   PlayIcon,
-  PrevSolidIcon,
+  PrevLineIcon,
   qualityDisplayLabel,
   QueueIcon,
   UnlockIcon,
@@ -34,20 +34,22 @@ const MODE_LABEL: Record<PlayMode, string> = {
   repeatOne: '单曲循环',
 };
 
-const MiniPipIcon: React.FC<{ size?: number }> = ({ size = 14 }) => (
+const MiniPipIcon: React.FC<{ size?: number }> = ({ size = 15 }) => (
   <svg
     width={size}
     height={size}
     viewBox="0 0 24 24"
     fill="none"
     stroke="currentColor"
-    strokeWidth="1.9"
+    strokeWidth="1.85"
     strokeLinecap="round"
     strokeLinejoin="round"
     aria-hidden="true"
   >
-    <rect x="3" y="4" width="18" height="15" rx="3" />
-    <rect x="11.5" y="10.5" width="7" height="5.5" rx="1.4" fill="currentColor" stroke="none" />
+    <path d="M21 9V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4" />
+    <rect x="12" y="12" width="9" height="7" rx="1.6" />
+    <path d="M7.5 8.5l2.5 2.5" />
+    <polyline points="10 8.5 10 11 7.5 11" />
   </svg>
 );
 
@@ -393,7 +395,7 @@ export const PlayerDock: React.FC = () => {
                 title="上一首"
                 aria-label="上一首"
               >
-                <PrevSolidIcon size={15} />
+                <PrevLineIcon size={16} />
               </button>
               <button
                 type="button"
@@ -412,17 +414,17 @@ export const PlayerDock: React.FC = () => {
                 title="下一首"
                 aria-label="下一首"
               >
-                <NextSolidIcon size={15} />
+                <NextLineIcon size={16} />
               </button>
               <button
                 type="button"
                 className={`ic-btn pb-mini-btn ${winState.miniMode ? 'on' : ''}`}
                 onClick={() => void client.app.toggleMiniMode()}
-                title={winState.miniMode ? '关闭迷你播放器' : '迷你播放器'}
+                title={winState.miniMode ? '关闭迷你播放器' : '切换迷你播放器'}
                 aria-label={winState.miniMode ? '关闭迷你播放器' : '迷你播放器'}
                 aria-pressed={winState.miniMode}
               >
-                <MiniPipIcon size={14} />
+                <MiniPipIcon size={15} />
               </button>
             </div>
 

@@ -127,6 +127,10 @@ export class DownloadService {
   }
 
   async manage(id: string, action: 'cancel' | 'retry' | 'delete'): Promise<void> {
+    if (id === '*') {
+      if (action === 'retry' && !this.directory()) throw new HostError('UNKNOWN', '请先设置可用的下载目录。');
+      return this.serialize(() => this.manageAllTasks(action));
+    }
     if (action === 'retry') {
       const task = this.retryableTask(id);
       if (!this.directory()) throw new HostError('UNKNOWN', '请先设置可用的下载目录。');
@@ -200,6 +204,82 @@ export class DownloadService {
     }
     this.changed();
     this.pump();
+  }
+
+  private async manageAllTasks(action: 'cancel' | 'retry' | 'delete'): Promise<void> {
+    if (action === 'cancel') {
+      const updated: SavedDownload[] = [];
+      for (const task of this.tasks.values()) {
+        if (task.status === 'queued') {
+          task.status = 'cancelled';
+          task.message = '已暂停下载';
+          updated.push(task);
+        }
+      }
+      if (this.current) {
+        const currentId = this.current.id;
+        this.current.abort.abort();
+        await this.current.work;
+        const curTask = this.tasks.get(currentId);
+        if (curTask && curTask.status === 'cancelled') {
+          curTask.message = '已暂停下载';
+          updated.push(curTask);
+        }
+      }
+      if (updated.length) {
+        await this.persist(updated);
+      }
+      this.changed();
+      return;
+    }
+
+    if (action === 'delete') {
+      for (const task of this.tasks.values()) {
+        if (task.status === 'queued') task.status = 'cancelled';
+      }
+      if (this.current) {
+        this.current.abort.abort();
+        await this.current.work;
+      }
+      const toRemove: string[] = [];
+      for (const task of this.tasks.values()) {
+        if (task.status !== 'completed') {
+          toRemove.push(task.id);
+        }
+      }
+      if (toRemove.length) {
+        await this.storage.write(toRemove.map((id) => ({ namespace: NS, id })));
+        for (const id of toRemove) this.tasks.delete(id);
+      }
+      this.changed();
+      return;
+    }
+
+    // action === 'retry': resume all paused / failed tasks
+    if (this.closed) throw new DOMException('Cancelled', 'AbortError');
+    const reserved = this.reservedQualities();
+    const resumed: SavedDownload[] = [];
+    for (const task of this.tasks.values()) {
+      if (task.status !== 'cancelled' && task.status !== 'failed') continue;
+      const key = `${task.track.id}|${task.requested}`;
+      if (reserved.has(key)) continue;
+      reserved.add(key);
+      const next: SavedDownload = {
+        ...task,
+        status: 'queued',
+        message: undefined,
+        receivedBytes: 0,
+        totalBytes: null,
+        quality: task.requested,
+      };
+      this.tasks.set(task.id, next);
+      resumed.push(next);
+    }
+    if (resumed.length) {
+      await this.persist(resumed);
+      this.changed();
+      this.pump();
+    }
   }
 
   revokeSource(id: string): void { if (this.current?.sourceId === id) this.current.abort.abort(); }

@@ -31,6 +31,7 @@ export const Topbar: React.FC = () => {
   const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
   const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchCapsuleRef = useRef<HTMLDivElement | null>(null);
   const accountWrapRef = useRef<HTMLDivElement | null>(null);
@@ -44,6 +45,15 @@ export const Topbar: React.FC = () => {
     setLocalInput(nav.searchQuery);
     return cancelSearchDebounce;
   }, [nav.searchQuery, nav.searchSource, nav.view]);
+
+  useEffect(() => {
+    const viewport = document.getElementById('viewport');
+    if (!viewport) return;
+    const onScroll = () => setScrolled(viewport.scrollTop > 8);
+    onScroll();
+    viewport.addEventListener('scroll', onScroll, { passive: true });
+    return () => viewport.removeEventListener('scroll', onScroll);
+  }, [nav.view, nav.playlistId]);
 
   useEffect(() => {
     if (!sourceMenuOpen) return;
@@ -191,7 +201,7 @@ export const Topbar: React.FC = () => {
       : '歌单已云端同步';
 
   return (
-    <header className="topbar tb-grid">
+    <header className={`topbar tb-grid${scrolled ? ' is-scrolled' : ''}`}>
       <div className="tb-cluster tb-left">
         <div className="glass-pill lg-surface tb-nav-pill">
           <button

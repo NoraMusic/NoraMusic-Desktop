@@ -24,6 +24,9 @@ Thumbs.db
 .npmrc.local
 certs/local/
 secrets/
+credentials*.json
+*.credentials
+*.secret
 
 # Local state and generated files
 .idea/

@@ -14,10 +14,10 @@ import {
   ExpandIcon,
   HeartIcon,
   ModeIcon,
-  NextSolidIcon,
+  NextLineIcon,
   PauseIcon,
   PlayIcon,
-  PrevSolidIcon,
+  PrevLineIcon,
   QueueIcon,
   UnlockIcon,
   formatDurationMs,
@@ -158,15 +158,30 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({ standalone = false }) =>
               <div className="mini-title ellipsis">{track?.title || '未在播放'}</div>
               <div className="mini-artist ellipsis">{track?.artistText || 'NoraMusic'}</div>
             </div>
-            <button
-              type="button"
-              className="mini-ic-btn mini-expand-btn"
-              onClick={handleBackToMain}
-              title="返回主窗口"
-              aria-label="返回主窗口"
-            >
-              <ExpandIcon size={13} />
-            </button>
+            <div className="mini-top-actions">
+              <button
+                type="button"
+                className={`mini-ic-btn mini-fav-btn ${isFav ? 'on' : ''}`}
+                onClick={() => {
+                  if (!track) return;
+                  void client.library.setFavorite({ key: track.key, favorite: !isFav });
+                }}
+                title={isFav ? '取消喜爱' : '喜爱'}
+                aria-label="喜爱"
+                aria-pressed={isFav}
+              >
+                <HeartIcon size={14} filled={isFav} />
+              </button>
+              <button
+                type="button"
+                className="mini-ic-btn mini-expand-btn"
+                onClick={handleBackToMain}
+                title="返回主窗口"
+                aria-label="返回主窗口"
+              >
+                <ExpandIcon size={13} />
+              </button>
+            </div>
           </div>
 
           <div className="mini-prog-row">
@@ -204,7 +219,7 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({ standalone = false }) =>
                 title="上一首"
                 aria-label="上一首"
               >
-                <PrevSolidIcon size={13} />
+                <PrevLineIcon size={15} />
               </button>
               <button
                 type="button"
@@ -213,7 +228,7 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({ standalone = false }) =>
                 title={isPlaying ? '暂停' : '播放'}
                 aria-label={isPlaying ? '暂停' : '播放'}
               >
-                {isPlaying ? <PauseIcon size={13} /> : <PlayIcon size={13} />}
+                {isPlaying ? <PauseIcon size={14} /> : <PlayIcon size={14} />}
               </button>
               <button
                 type="button"
@@ -222,24 +237,11 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({ standalone = false }) =>
                 title="下一首"
                 aria-label="下一首"
               >
-                <NextSolidIcon size={13} />
+                <NextLineIcon size={15} />
               </button>
             </div>
 
             <div className="mini-utils">
-              <button
-                type="button"
-                className={`mini-ic-btn mini-fav-btn ${isFav ? 'on' : ''}`}
-                onClick={() => {
-                  if (!track) return;
-                  void client.library.setFavorite({ key: track.key, favorite: !isFav });
-                }}
-                title={isFav ? '取消喜爱' : '喜爱'}
-                aria-label="喜爱"
-                aria-pressed={isFav}
-              >
-                <HeartIcon size={13.5} filled={isFav} />
-              </button>
               <button
                 type="button"
                 className={`mini-ic-btn pb-lyric-btn ${winState.desktopLyricVisible ? 'on' : ''}`}
@@ -267,7 +269,7 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({ standalone = false }) =>
                 aria-label="待播队列"
                 aria-pressed={queueOpen}
               >
-                <QueueIcon size={13.5} />
+                <QueueIcon size={14} />
                 {totalCount > 0 && <span className="mini-q-badge">{totalCount > 99 ? '99+' : totalCount}</span>}
               </button>
             </div>

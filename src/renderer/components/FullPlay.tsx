@@ -22,10 +22,10 @@ import {
   HeartIcon,
   ModeIcon,
   MoreVIcon,
-  NextSolidIcon,
+  NextLineIcon,
   PauseIcon,
   PlayIcon,
-  PrevSolidIcon,
+  PrevLineIcon,
   qualityDisplayLabel,
   QueueIcon,
   VolumeIcon,
@@ -180,7 +180,7 @@ export const FullPlay: React.FC = () => {
     if (!box) return;
     const target = box.querySelector<HTMLElement>(`[data-lrc-idx="${scrollIdx}"]`);
     if (!target) return;
-    const top = Math.max(0, target.offsetTop - box.clientHeight * 0.26);
+    const top = Math.max(0, target.offsetTop - box.clientHeight * 0.38);
     if (typeof box.scrollTo === 'function') {
       box.scrollTo({ top, behavior: settings.lrcAnim && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant' });
     } else {
@@ -243,7 +243,14 @@ export const FullPlay: React.FC = () => {
         alt=""
         aria-hidden="true"
       />
+      <img
+        className="fp-bg-orb-2"
+        src={track?.artwork.url || '/assets/desktop/cover-1.jpg'}
+        alt=""
+        aria-hidden="true"
+      />
       <div className="fp-bg-vignette" />
+      <div className="fp-bg-grain" aria-hidden="true" />
       {settings.visAudioSpectrum && ui.fullPlay && <LiveSpectrum playing={isPlaying} />}
 
       <div className="fp-top" onMouseEnter={() => setChromeIdle(false)}>
@@ -316,6 +323,7 @@ export const FullPlay: React.FC = () => {
             >
               纯净
             </button>
+            <span className="fp-pill-sep" aria-hidden="true" />
             <button
               type="button"
               className={`fp-btn ${eqOpen ? 'on' : ''}`}
@@ -410,134 +418,152 @@ export const FullPlay: React.FC = () => {
 
       <div className={`fp-body ${ui.fpPure ? 'pure' : ''}`}>
         <div className="fp-left">
-          {ui.fpStyle === 'vinyl' ? (
-            <div
-              className={`vinyl-stage ${isPlaying ? 'playing' : 'paused'}`}
-              role="button"
-              tabIndex={0}
-              aria-label={isPlaying ? '暂停播放' : '开始播放'}
-              onClick={() => void client.player.togglePlay()}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void client.player.togglePlay();
-              }}
-            >
-              {/* Dynamic Album-Art Luminous Aura & Rotating Halo Corona */}
-              <div className="vinyl-aura" aria-hidden="true">
-                <img
-                  className="vinyl-aura-img"
-                  src={track?.artwork.url || '/assets/desktop/cover-1.jpg'}
-                  alt=""
-                />
-                <div className="vinyl-aura-corona" />
-              </div>
-              <div className="vinyl-platter">
-                <div className={`vinyl-disc ${isPlaying ? '' : 'paused'}`}>
-                  <div className="vinyl-label">
-                    <img
-                      className="img-fill"
-                      src={track?.artwork.url || '/assets/desktop/cover-1.jpg'}
-                      alt=""
-                    />
-                  </div>
-                  <div className="vinyl-spindle" />
+          <div className="fp-stage">
+            {ui.fpStyle === 'vinyl' ? (
+              <div
+                className={`vinyl-stage ${isPlaying ? 'playing' : 'paused'}`}
+                role="button"
+                tabIndex={0}
+                aria-label={isPlaying ? '暂停播放' : '开始播放'}
+                onClick={() => void client.player.togglePlay()}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void client.player.togglePlay();
+                }}
+              >
+                {/* Dynamic Album-Art Luminous Aura & Rotating Halo Corona */}
+                <div className="vinyl-aura" aria-hidden="true">
+                  <img
+                    className="vinyl-aura-img"
+                    src={track?.artwork.url || '/assets/desktop/cover-1.jpg'}
+                    alt=""
+                  />
+                  <div className="vinyl-aura-corona" />
                 </div>
-                <div className="vinyl-sheen" />
-              </div>
-              <svg className="vinyl-arm-svg" viewBox="0 0 396 388" fill="none" aria-hidden="true">
-                <defs>
-                  <radialGradient id="vinylPivotOuter" cx="35%" cy="30%" r="70%">
-                    <stop offset="0%" stopColor="#52525b" />
-                    <stop offset="55%" stopColor="#27272a" />
-                    <stop offset="100%" stopColor="#121215" />
-                  </radialGradient>
-                  <radialGradient id="vinylPivotInner" cx="35%" cy="30%" r="70%">
-                    <stop offset="0%" stopColor="#f4f4f5" />
-                    <stop offset="50%" stopColor="#a1a1aa" />
-                    <stop offset="100%" stopColor="#52525b" />
-                  </radialGradient>
-                  <linearGradient id="vinylArmMetal" x1="342" y1="64" x2="292" y2="264" gradientUnits="userSpaceOnUse">
-                    <stop offset="0%" stopColor="#e4e4e7" />
-                    <stop offset="42%" stopColor="#a1a1aa" />
-                    <stop offset="76%" stopColor="#d4d4d8" />
-                    <stop offset="100%" stopColor="#71717a" />
-                  </linearGradient>
-                  <linearGradient id="vinylHeadShell" x1="-9" y1="0" x2="9" y2="30" gradientUnits="userSpaceOnUse">
-                    <stop offset="0%" stopColor="#3f3f46" />
-                    <stop offset="55%" stopColor="#1f1f23" />
-                    <stop offset="100%" stopColor="#09090b" />
-                  </linearGradient>
-                </defs>
-                {/* Pivot Base */}
-                <circle cx="342" cy="64" r="24" fill="url(#vinylPivotOuter)" stroke="rgba(255,255,255,0.18)" strokeWidth="1" />
-                <circle cx="342" cy="64" r="16" fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="1" />
-                <g className={`vinyl-arm ${isPlaying ? '' : 'paused'}`}>
-                  {/* Counterweight tail */}
-                  <line x1="344" y1="42" x2="342" y2="64" stroke="#71717a" strokeWidth="7" strokeLinecap="round" />
-                  <rect x="336" y="34" width="14" height="10" rx="3" fill="#27272a" stroke="rgba(255,255,255,0.2)" strokeWidth="0.8" />
-                  {/* Tonearm Metallic Tube */}
-                  <path
-                    d="M342 64 L328 192 C325 218 308 234 294 262"
-                    stroke="url(#vinylArmMetal)"
-                    strokeWidth="5.4"
-                    strokeLinecap="round"
-                  />
-                  {/* Specular highlight edge */}
-                  <path
-                    d="M340.5 68 L326.8 192 C324 216 307.5 232 294.5 258"
-                    stroke="rgba(255,255,255,0.45)"
-                    strokeWidth="1.2"
-                    strokeLinecap="round"
-                  />
-                  {/* Center Pivot Cap */}
-                  <circle cx="342" cy="64" r="9.5" fill="url(#vinylPivotInner)" stroke="rgba(255,255,255,0.35)" strokeWidth="0.8" />
-                  <circle cx="342" cy="64" r="3" fill="#27272a" />
-                  {/* Headshell & Stylus Cartridge */}
-                  <g transform="translate(294 262) rotate(26)">
-                    <rect
-                      x="-8.5"
-                      y="1"
-                      width="17"
-                      height="29"
-                      rx="4.5"
-                      fill="url(#vinylHeadShell)"
-                      stroke="rgba(255,255,255,0.24)"
-                      strokeWidth="0.9"
+                <div className="vinyl-platter">
+                  <div className={`vinyl-disc ${isPlaying ? '' : 'paused'}`}>
+                    <div className="vinyl-label">
+                      <img
+                        className="img-fill"
+                        src={track?.artwork.url || '/assets/desktop/cover-1.jpg'}
+                        alt=""
+                      />
+                    </div>
+                    <div className="vinyl-spindle" />
+                  </div>
+                  <div className="vinyl-sheen" />
+                </div>
+                <svg className="vinyl-arm-svg" viewBox="0 0 396 388" fill="none" aria-hidden="true">
+                  <defs>
+                    <radialGradient id="vinylPivotOuter" cx="35%" cy="30%" r="70%">
+                      <stop offset="0%" stopColor="#52525b" />
+                      <stop offset="55%" stopColor="#27272a" />
+                      <stop offset="100%" stopColor="#121215" />
+                    </radialGradient>
+                    <radialGradient id="vinylPivotInner" cx="35%" cy="30%" r="70%">
+                      <stop offset="0%" stopColor="#f4f4f5" />
+                      <stop offset="50%" stopColor="#a1a1aa" />
+                      <stop offset="100%" stopColor="#52525b" />
+                    </radialGradient>
+                    <linearGradient id="vinylArmMetal" x1="342" y1="64" x2="292" y2="264" gradientUnits="userSpaceOnUse">
+                      <stop offset="0%" stopColor="#e4e4e7" />
+                      <stop offset="42%" stopColor="#a1a1aa" />
+                      <stop offset="76%" stopColor="#d4d4d8" />
+                      <stop offset="100%" stopColor="#71717a" />
+                    </linearGradient>
+                    <linearGradient id="vinylHeadShell" x1="-9" y1="0" x2="9" y2="30" gradientUnits="userSpaceOnUse">
+                      <stop offset="0%" stopColor="#3f3f46" />
+                      <stop offset="55%" stopColor="#1f1f23" />
+                      <stop offset="100%" stopColor="#09090b" />
+                    </linearGradient>
+                  </defs>
+                  {/* Pivot Base */}
+                  <circle cx="342" cy="64" r="24" fill="url(#vinylPivotOuter)" stroke="rgba(255,255,255,0.18)" strokeWidth="1" />
+                  <circle cx="342" cy="64" r="16" fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="1" />
+                  <g className={`vinyl-arm ${isPlaying ? '' : 'paused'}`}>
+                    {/* Counterweight tail */}
+                    <line x1="344" y1="42" x2="342" y2="64" stroke="#71717a" strokeWidth="7" strokeLinecap="round" />
+                    <rect x="336" y="34" width="14" height="10" rx="3" fill="#27272a" stroke="rgba(255,255,255,0.2)" strokeWidth="0.8" />
+                    {/* Tonearm Metallic Tube */}
+                    <path
+                      d="M342 64 L328 192 C325 218 308 234 294 262"
+                      stroke="url(#vinylArmMetal)"
+                      strokeWidth="5.4"
+                      strokeLinecap="round"
                     />
-                    <line x1="-5" y1="8" x2="5" y2="8" stroke="rgba(255,255,255,0.18)" strokeWidth="1.2" strokeLinecap="round" />
-                    <rect x="-3.5" y="19" width="7" height="7" rx="1.5" fill="#d4d4d8" />
-                    <circle cx="0" cy="24" r="1.4" fill="#e83b48" />
+                    {/* Specular highlight edge */}
+                    <path
+                      d="M340.5 68 L326.8 192 C324 216 307.5 232 294.5 258"
+                      stroke="rgba(255,255,255,0.45)"
+                      strokeWidth="1.2"
+                      strokeLinecap="round"
+                    />
+                    {/* Center Pivot Cap */}
+                    <circle cx="342" cy="64" r="9.5" fill="url(#vinylPivotInner)" stroke="rgba(255,255,255,0.35)" strokeWidth="0.8" />
+                    <circle cx="342" cy="64" r="3" fill="#27272a" />
+                    {/* Headshell & Stylus Cartridge */}
+                    <g transform="translate(294 262) rotate(26)">
+                      <rect
+                        x="-8.5"
+                        y="1"
+                        width="17"
+                        height="29"
+                        rx="4.5"
+                        fill="url(#vinylHeadShell)"
+                        stroke="rgba(255,255,255,0.24)"
+                        strokeWidth="0.9"
+                      />
+                      <line x1="-5" y1="8" x2="5" y2="8" stroke="rgba(255,255,255,0.18)" strokeWidth="1.2" strokeLinecap="round" />
+                      <rect x="-3.5" y="19" width="7" height="7" rx="1.5" fill="#d4d4d8" />
+                      <circle cx="0" cy="24" r="1.4" fill="#e83b48" />
+                    </g>
                   </g>
-                </g>
-              </svg>
-            </div>
-          ) : (
-            <div
-              className={`fp-cover ${isPlaying ? '' : 'paused'}`}
-              role="button"
-              tabIndex={0}
-              aria-label={isPlaying ? '暂停播放' : '开始播放'}
-              onClick={() => void client.player.togglePlay()}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void client.player.togglePlay();
-              }}
-            >
-              <img
-                className="img-fill"
-                src={track?.artwork.url || '/assets/desktop/cover-1.jpg'}
-                alt=""
-              />
-            </div>
-          )}
+                </svg>
+              </div>
+            ) : (
+              <div className={`fp-cover-wrap ${isPlaying ? 'playing' : 'paused'}`}>
+                <div className="fp-cover-aura" aria-hidden="true">
+                  <img
+                    className="fp-cover-aura-img"
+                    src={track?.artwork.url || '/assets/desktop/cover-1.jpg'}
+                    alt=""
+                  />
+                </div>
+                <div
+                  className={`fp-cover ${isPlaying ? 'playing' : 'paused'}`}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={isPlaying ? '暂停播放' : '开始播放'}
+                  onClick={() => void client.player.togglePlay()}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void client.player.togglePlay();
+                  }}
+                >
+                  <img
+                    className="img-fill"
+                    src={track?.artwork.url || '/assets/desktop/cover-1.jpg'}
+                    alt=""
+                  />
+                </div>
+              </div>
+            )}
+          </div>
 
           <div className="fp-meta">
             <div style={{ minWidth: 0, flex: 1 }}>
               <div className="ellipsis fp-title">{track?.title || '未在播放'}</div>
-              <div className="ellipsis fp-artist">
-                {track
-                  ? !track.album || track.album.trim() === track.title.trim()
-                    ? track.artistText
-                    : `${track.artistText} · ${track.album}`
-                  : '选择曲目开始播放'}
+              <div className="fp-artist-row">
+                <span className="ellipsis fp-artist">
+                  {track
+                    ? !track.album || track.album.trim() === track.title.trim()
+                      ? track.artistText
+                      : `${track.artistText} · ${track.album}`
+                    : '选择曲目开始播放'}
+                </span>
+                {track && (
+                  <span className="fp-q-badge">
+                    {qualityDisplayLabel(player.quality || track.qualityBadge)}
+                  </span>
+                )}
               </div>
             </div>
             <div className="fp-meta-actions">
@@ -608,19 +634,22 @@ export const FullPlay: React.FC = () => {
               />
             </div>
             <div className="fp-time-row">
-              <span id="fp-cur-time">{formatDurationMs(displayPosMs)}</span>
-              <span className="fp-q-badge">
-                {player.status === 'resolving'
-                  ? '解析音源中…'
-                  : player.status === 'loading'
-                    ? '加载音频中…'
-                    : player.status === 'buffering'
-                      ? '缓冲中…'
-                      : seekable
-                        ? qualityDisplayLabel(player.quality || track?.qualityBadge)
+              <span id="fp-cur-time" className="mono">{formatDurationMs(displayPosMs)}</span>
+              {(player.status === 'resolving' ||
+                player.status === 'loading' ||
+                player.status === 'buffering' ||
+                !seekable) && (
+                <span className="fp-status-note">
+                  {player.status === 'resolving'
+                    ? '解析音源中…'
+                    : player.status === 'loading'
+                      ? '加载音频中…'
+                      : player.status === 'buffering'
+                        ? '缓冲中…'
                         : '流媒体不可拖动'}
-              </span>
-              <span style={{ textAlign: 'right' }}>{formatDurationMs(durationMs)}</span>
+                </span>
+              )}
+              <span className="mono" style={{ textAlign: 'right' }}>{formatDurationMs(durationMs)}</span>
             </div>
           </div>
 
@@ -642,7 +671,7 @@ export const FullPlay: React.FC = () => {
               title="上一首"
               aria-label="上一首"
             >
-              <PrevSolidIcon size={24} />
+              <PrevLineIcon size={23} />
             </button>
             <button
               type="button"
@@ -650,7 +679,7 @@ export const FullPlay: React.FC = () => {
               onClick={() => void client.player.togglePlay()}
               aria-label={isPlaying ? '暂停' : '播放'}
             >
-              {isPlaying ? <PauseIcon size={36} /> : <PlayIcon size={36} />}
+              {isPlaying ? <PauseIcon size={22} /> : <PlayIcon size={22} />}
             </button>
             <button
               type="button"
@@ -659,7 +688,7 @@ export const FullPlay: React.FC = () => {
               title="下一首"
               aria-label="下一首"
             >
-              <NextSolidIcon size={24} />
+              <NextLineIcon size={23} />
             </button>
             <div
               className="fp-vol-wrap"
@@ -887,7 +916,7 @@ export const FullPlay: React.FC = () => {
               onClick={() => void client.player.previous()}
               aria-label="上一首"
             >
-              <PrevSolidIcon size={17} />
+              <PrevLineIcon size={17} />
             </button>
             <button
               type="button"
@@ -905,7 +934,7 @@ export const FullPlay: React.FC = () => {
               onClick={() => void client.player.next()}
               aria-label="下一首"
             >
-              <NextSolidIcon size={17} />
+              <NextLineIcon size={17} />
             </button>
             <button
               type="button"
