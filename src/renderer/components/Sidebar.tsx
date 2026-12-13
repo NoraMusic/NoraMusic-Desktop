@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   useCapabilities,
   useDesktopClient,
@@ -82,7 +82,96 @@ export const Sidebar: React.FC = () => {
   const sourceStatus = getSourceStatus(activeSource);
   const updateCount = pluginsSnap.plugins.filter((p) => p.installed && p.hasUpdate).length;
   const activeDownloads = storage.downloads.filter(({ status }) => status === 'queued' || status === 'downloading').length;
-  const customPlaylists = library.playlists.filter((playlist) => playlist.custom);
+  const customPlaylists = useMemo(
+    () => library.playlists.filter((playlist) => playlist.custom && !playlist.systemFavorites),
+    [library.playlists]
+  );
+  const [draggingPlaylistId, setDraggingPlaylistId] = useState<string | null>(null);
+  const [previewPlaylistIds, setPreviewPlaylistIds] = useState<string[] | null>(null);
+  const suppressPlaylistClickRef = useRef(false);
+  const sidebarDragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => sidebarDragCleanupRef.current?.(), []);
+
+  const orderedCustomPlaylists = useMemo(() => {
+    if (!previewPlaylistIds) return customPlaylists;
+    const byId = new Map(customPlaylists.map((p) => [p.id, p]));
+    const mapped = previewPlaylistIds
+      .map((id) => byId.get(id))
+      .filter((p): p is (typeof customPlaylists)[number] => Boolean(p));
+    for (const item of customPlaylists) {
+      if (!previewPlaylistIds.includes(item.id)) mapped.push(item);
+    }
+    return mapped;
+  }, [customPlaylists, previewPlaylistIds]);
+
+  const startSidebarPlaylistDrag = (
+    e: React.PointerEvent<HTMLButtonElement>,
+    playlistId: string
+  ) => {
+    if (customPlaylists.length <= 1 || e.button !== 0) return;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const initialIds = customPlaylists.map((p) => p.id);
+    let started = false;
+    let currentIds = initialIds;
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      sidebarDragCleanupRef.current = null;
+    };
+
+    const finish = (commit: boolean) => {
+      cleanup();
+      if (!started) return;
+      suppressPlaylistClickRef.current = true;
+      window.setTimeout(() => {
+        suppressPlaylistClickRef.current = false;
+      }, 80);
+      setDraggingPlaylistId(null);
+      setPreviewPlaylistIds(null);
+      if (!commit) return;
+      if (!currentIds.some((id, idx) => id !== initialIds[idx])) return;
+      void client.library.reorderPlaylists({ playlistIds: currentIds }).then((res) => {
+        if (!res.ok) ui.showToast(res.error.message || '调整歌单顺序失败');
+      });
+    };
+
+    const onMove = (moveEvent: PointerEvent) => {
+      if (!started) {
+        if (Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < 5) return;
+        started = true;
+        setDraggingPlaylistId(playlistId);
+        setPreviewPlaylistIds(initialIds);
+      }
+      const el = document
+        .elementFromPoint(moveEvent.clientX, moveEvent.clientY)
+        ?.closest<HTMLElement>('[data-sb-playlist-id]');
+      const targetId = el?.dataset.sbPlaylistId;
+      if (targetId && targetId !== playlistId) {
+        const fromIdx = currentIds.indexOf(playlistId);
+        const toIdx = currentIds.indexOf(targetId);
+        if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
+          const nextIds = [...currentIds];
+          const [moved] = nextIds.splice(fromIdx, 1);
+          nextIds.splice(toIdx, 0, moved);
+          currentIds = nextIds;
+          setPreviewPlaylistIds(nextIds);
+        }
+      }
+    };
+
+    const onUp = () => finish(true);
+    const onCancel = () => finish(false);
+
+    sidebarDragCleanupRef.current?.();
+    sidebarDragCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  };
 
   const handleWindowClose = async () => {
     const res = await client.app.closeWindow();
@@ -330,25 +419,49 @@ export const Sidebar: React.FC = () => {
               <PlusIcon size={13} />
             </button>
           </div>
-          {customPlaylists.map((playlist) => (
-            <button
-              key={playlist.id}
-              type="button"
-              className={`sb-item ${nav.view === 'playlist_detail' && nav.playlistId === playlist.id ? 'active' : ''}`}
-              title={playlist.name}
-              aria-label={playlist.name}
-              onClick={() => nav.openPlaylist(playlist.id)}
-              onContextMenu={(event) => ui.openPlaylistContextMenu(event, playlist)}
-              onKeyDown={(event) => {
-                if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) ui.openPlaylistContextMenu(event, playlist);
-              }}
-            >
-              <span className="sb-left">
-                <img className="sb-playlist-cover" src={playlist.artwork.url} alt="" />
-                <span className="sb-text">{playlist.name}</span>
-              </span>
-            </button>
-          ))}
+          {orderedCustomPlaylists.map((playlist) => {
+            const canDrag = customPlaylists.length > 1;
+            return (
+              <button
+                key={playlist.id}
+                type="button"
+                data-sb-playlist-id={playlist.id}
+                className={`sb-item sb-playlist-item ${canDrag ? 'is-reorderable' : ''} ${nav.view === 'playlist_detail' && nav.playlistId === playlist.id ? 'active' : ''} ${draggingPlaylistId === playlist.id ? 'is-dragging' : ''}`}
+                title={playlist.name}
+                aria-label={playlist.name}
+                onPointerDown={canDrag ? (e) => startSidebarPlaylistDrag(e, playlist.id) : undefined}
+                onClick={(e) => {
+                  if (suppressPlaylistClickRef.current) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    return;
+                  }
+                  nav.openPlaylist(playlist.id);
+                }}
+                onContextMenu={(event) => ui.openPlaylistContextMenu(event, playlist)}
+                onKeyDown={(event) => {
+                  if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) ui.openPlaylistContextMenu(event, playlist);
+                }}
+              >
+                <span className="sb-left">
+                  <img className="sb-playlist-cover" src={playlist.artwork.url} alt="" draggable={false} />
+                  <span className="sb-text">{playlist.name}</span>
+                </span>
+                {canDrag && (
+                  <span className="sb-drag-grip" aria-hidden="true">
+                    <svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor">
+                      <circle cx="5.5" cy="3.5" r="1.3" />
+                      <circle cx="10.5" cy="3.5" r="1.3" />
+                      <circle cx="5.5" cy="8" r="1.3" />
+                      <circle cx="10.5" cy="8" r="1.3" />
+                      <circle cx="5.5" cy="12.5" r="1.3" />
+                      <circle cx="10.5" cy="12.5" r="1.3" />
+                    </svg>
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
       </div>
 

@@ -185,6 +185,7 @@ export interface PlaylistSummary {
   trackCount: number;
   systemFavorites?: boolean;
   custom?: boolean;
+  createdAtMs?: number;
   categoryTags?: string[];
   providerId?: string;
 }

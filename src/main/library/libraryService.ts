@@ -52,10 +52,16 @@ interface LibraryPlaylist extends PlaylistSummary {
   useAutomaticArtwork?: boolean;
 }
 
+export interface PlaylistOrderRecord {
+  ids: string[];
+  updatedAtMs: number;
+}
+
 export interface CloudCollectionChanges {
   tracks: RemoteTrack[];
   favorites: Array<{ id: string; present: boolean }>;
   playlists: Array<{ id: string; value?: LibraryPlaylist }>;
+  playlistOrder?: PlaylistOrderRecord;
   storage: StorageEntry;
 }
 
@@ -65,6 +71,7 @@ export class LibraryService {
   private roots = new Map<string, Root>();
   private favorites = new Set<string>();
   private playlists = new Map<string, LibraryPlaylist>();
+  private playlistOrder: PlaylistOrderRecord = { ids: [], updatedAtMs: 0 };
   private history = new Map<string, HistoryRecord>();
   private cloudHistory: readonly HistoryRecord[] = [];
   private dismissed = new Map<string, number>();
@@ -81,17 +88,24 @@ export class LibraryService {
   ) {}
 
   async restore(): Promise<void> {
-    const [roots, files, remote, favorite, playlists, history, dismissed] = await Promise.all([
+    const [roots, files, remote, favorite, playlists, playlistOrders, history, dismissed] = await Promise.all([
       this.storage.read<Root>('root'), this.storage.read<LocalTrack>('file'),
       this.storage.read<RemoteTrack>('remote'), this.storage.read<string>('favorite'),
-      this.storage.read<LibraryPlaylist>('playlist'), this.storage.read<HistoryRecord>('history'),
-      this.storage.read<HistoryDismissal>('historyDismissed'),
+      this.storage.read<LibraryPlaylist>('playlist'), this.storage.read<PlaylistOrderRecord>('playlistOrder'),
+      this.storage.read<HistoryRecord>('history'), this.storage.read<HistoryDismissal>('historyDismissed'),
     ]);
     this.roots = new Map(roots.map((root) => [root.dto.rootId, root]));
     this.tracks = new Map(files.map((file) => [file.track.id, file]));
     this.remote = new Map(remote.map((row) => [row.track.id, row]));
     this.favorites = new Set(favorite);
     this.playlists = new Map(playlists.map((item) => [item.id, item]));
+    const savedOrder = playlistOrders[0];
+    this.playlistOrder = savedOrder && Array.isArray(savedOrder.ids)
+      ? {
+        ids: savedOrder.ids.filter((id): id is string => typeof id === 'string' && this.playlists.has(id)),
+        updatedAtMs: typeof savedOrder.updatedAtMs === 'number' && Number.isFinite(savedOrder.updatedAtMs) ? savedOrder.updatedAtMs : 0,
+      }
+      : { ids: [], updatedAtMs: 0 };
     this.history = new Map(history.map((record) => [record.playId, record]));
     this.dismissed = new Map(dismissed.map((entry) => [entry.trackId, entry.untilMs]));
     const covers = await readdir(this.artDir).catch(() => []);
@@ -119,7 +133,7 @@ export class LibraryService {
     }
     return {
       favoriteTrackIds: [...this.favorites],
-      playlists: [this.favoritePlaylist(), ...Array.from(this.playlists.values(), (playlist) => this.presentPlaylist(playlist))],
+      playlists: [this.favoritePlaylist(), ...this.orderedPlaylists().map((playlist) => this.presentPlaylist(playlist))],
       recentHistory,
       local: {
         roots: [...this.roots.values()].map(({ dto }) => ({ ...dto, trackCount: counts.get(dto.rootId) ?? 0 })),
@@ -425,11 +439,21 @@ export class LibraryService {
     name = this.playlistName(name);
     return await this.serialize(async () => {
       const trackIds = [...new Set(keys.map((key) => this.requireTrack(key).id))];
+      const now = Date.now();
       const playlist = this.withTracks({
         id: randomUUID(), name, subtitle: '', description: '', curator: '本地',
-        trackIds: [], trackCount: 0, artwork: NO_ARTWORK, custom: true,
+        trackIds: [], trackCount: 0, artwork: NO_ARTWORK, custom: true, createdAtMs: now,
       }, trackIds);
-      await this.storePlaylist(playlist);
+      const nextOrder: PlaylistOrderRecord = {
+        ids: [playlist.id, ...this.orderedPlaylists().map((item) => item.id)],
+        updatedAtMs: now,
+      };
+      await this.storage.write([
+        { namespace: 'playlist', id: playlist.id, value: playlist },
+        { namespace: 'playlistOrder', id: 'default', value: nextOrder },
+      ]);
+      this.playlists.set(playlist.id, playlist);
+      this.playlistOrder = nextOrder;
       this.changed();
       this.onCollectionsChanged?.();
       return this.presentPlaylist(playlist);
@@ -439,8 +463,16 @@ export class LibraryService {
   async deletePlaylist(id: string): Promise<LibrarySnapshot> {
     return await this.serialize(async () => {
       const playlist = this.requirePlaylist(id);
-      await this.storage.write([{ namespace: 'playlist', id }]);
+      const nextOrder: PlaylistOrderRecord = {
+        ids: this.orderedPlaylists().map((item) => item.id).filter((itemId) => itemId !== id),
+        updatedAtMs: Date.now(),
+      };
+      await this.storage.write([
+        { namespace: 'playlist', id },
+        { namespace: 'playlistOrder', id: 'default', value: nextOrder },
+      ]);
       this.playlists.delete(id);
+      this.playlistOrder = nextOrder;
       const draft = this.covers.get(id);
       this.covers.delete(id);
       await this.cleanArtwork([playlist.artwork, ...(draft ? [draft.artwork] : [])]);
@@ -555,6 +587,20 @@ export class LibraryService {
     });
   }
 
+  async reorderPlaylists(playlistIds: readonly string[]): Promise<LibrarySnapshot> {
+    return this.serialize(async () => {
+      if (playlistIds.length !== this.playlists.size || new Set(playlistIds).size !== this.playlists.size
+        || playlistIds.some((id) => !this.playlists.has(id))) {
+        throw new HostError('STALE_REVISION', '歌单列表已变更，请刷新后重试。', true);
+      }
+      const nextOrder: PlaylistOrderRecord = { ids: [...playlistIds], updatedAtMs: Date.now() };
+      await this.storage.write([{ namespace: 'playlistOrder', id: 'default', value: nextOrder }]);
+      this.playlistOrder = nextOrder;
+      this.collectionsChanged();
+      return this.snapshot();
+    });
+  }
+
   async played(playId: string, track: TrackSummary): Promise<void> {
     await this.serialize(async () => {
       if (this.history.has(playId)) return;
@@ -594,8 +640,16 @@ export class LibraryService {
     this.changed();
   }
 
-  cloudCollections(): Pick<LibrarySnapshot, 'favoriteTrackIds' | 'playlists'> {
-    return { favoriteTrackIds: [...this.favorites], playlists: [...this.playlists.values()] };
+  cloudCollections(): Pick<LibrarySnapshot, 'favoriteTrackIds' | 'playlists'> & { playlistOrder: PlaylistOrderRecord } {
+    const ordered = this.orderedPlaylists();
+    return {
+      favoriteTrackIds: [...this.favorites],
+      playlists: ordered,
+      playlistOrder: {
+        ids: ordered.map((playlist) => playlist.id),
+        updatedAtMs: this.playlistOrder.updatedAtMs,
+      },
+    };
   }
 
   cloudPlaylist(id: string): LibraryPlaylist | undefined {
@@ -615,7 +669,7 @@ export class LibraryService {
 
   async applyCloudCollections(build: () => CloudCollectionChanges): Promise<void> {
     await this.serialize(async () => {
-      const { tracks, favorites, playlists, storage } = build();
+      const { tracks, favorites, playlists, playlistOrder: incomingOrder, storage } = build();
       const remote = new Map<string, RemoteTrack>();
       for (const item of tracks) {
         const id = item.track.id;
@@ -635,11 +689,30 @@ export class LibraryService {
         id, value: value && updatePlaylistTracks(value, value.trackIds, (trackId) =>
           this.rawTrackById(trackId)?.artwork ?? remote.get(trackId)?.track.artwork),
       }));
+
+      // Compute merged playlist order without touching unchanged playlist rows
+      const previousOrderIds = this.orderedPlaylists().map((item) => item.id);
+      const nextPlaylists = new Map(this.playlists);
+      const newlyAdded: LibraryPlaylist[] = [];
+      for (const { id, value } of updatedPlaylists) {
+        if (value) {
+          if (!this.playlists.has(id)) newlyAdded.push(value);
+          nextPlaylists.set(id, value);
+        } else {
+          nextPlaylists.delete(id);
+        }
+      }
+      const nextOrder = this.mergePlaylistOrder(nextPlaylists, previousOrderIds, newlyAdded, incomingOrder);
+      const orderChanged = nextOrder.ids.length !== previousOrderIds.length
+        || nextOrder.ids.some((id, index) => id !== previousOrderIds[index])
+        || (incomingOrder !== undefined && nextOrder.updatedAtMs !== this.playlistOrder.updatedAtMs);
+
       await this.storage.write([
         storage,
         ...Array.from(remote, ([id, value]) => ({ namespace: 'remote', id, value })),
         ...favorites.map(({ id, present }) => ({ namespace: 'favorite', id, value: present ? id : undefined })),
         ...updatedPlaylists.map(({ id, value }) => ({ namespace: 'playlist', id, value })),
+        ...(orderChanged ? [{ namespace: 'playlistOrder', id: 'default', value: nextOrder }] : []),
       ]);
       for (const [id, value] of remote) this.remote.set(id, value);
       for (const { id, present } of favorites) {
@@ -650,7 +723,8 @@ export class LibraryService {
         if (value) this.playlists.set(id, value);
         else this.playlists.delete(id);
       }
-      if (favorites.length || playlists.length || artworkChanged) this.changed();
+      if (orderChanged) this.playlistOrder = nextOrder;
+      if (favorites.length || playlists.length || artworkChanged || orderChanged) this.changed();
     });
   }
 
@@ -786,6 +860,59 @@ export class LibraryService {
   private collectionsChanged(): void {
     this.changed();
     this.onCollectionsChanged?.();
+  }
+
+  private orderedPlaylists(): LibraryPlaylist[] {
+    const seen = new Set<string>();
+    const ordered: LibraryPlaylist[] = [];
+    const missing: LibraryPlaylist[] = [];
+    for (const id of this.playlistOrder.ids) {
+      const playlist = this.playlists.get(id);
+      if (playlist && !seen.has(id)) {
+        seen.add(id);
+        ordered.push(playlist);
+      }
+    }
+    for (const playlist of this.playlists.values()) {
+      if (!seen.has(playlist.id)) missing.push(playlist);
+    }
+    if (missing.length > 1) {
+      missing.sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
+    }
+    // Newly created/synced playlists without explicit order appear at the front
+    return [...missing, ...ordered];
+  }
+
+  private mergePlaylistOrder(
+    nextPlaylists: ReadonlyMap<string, LibraryPlaylist>,
+    previousOrderIds: readonly string[],
+    newlyAdded: readonly LibraryPlaylist[],
+    incomingOrder?: PlaylistOrderRecord,
+  ): PlaylistOrderRecord {
+    const result: string[] = [];
+    const seen = new Set<string>();
+    const push = (id: string) => {
+      if (nextPlaylists.has(id) && !seen.has(id)) {
+        seen.add(id);
+        result.push(id);
+      }
+    };
+    const baseIds = incomingOrder && incomingOrder.updatedAtMs >= this.playlistOrder.updatedAtMs
+      ? incomingOrder.ids
+      : previousOrderIds;
+    const baseSet = new Set(baseIds);
+    // Any newly synced playlist not yet mentioned in baseIds goes to the front (newest first)
+    const fresh = [...newlyAdded]
+      .filter((item) => !baseSet.has(item.id))
+      .sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
+    for (const item of fresh) push(item.id);
+    for (const id of baseIds) push(id);
+    for (const id of previousOrderIds) push(id);
+    for (const id of nextPlaylists.keys()) push(id);
+    return {
+      ids: result,
+      updatedAtMs: Math.max(this.playlistOrder.updatedAtMs, incomingOrder?.updatedAtMs ?? 0),
+    };
   }
 
   private async storePlaylist(playlist: LibraryPlaylist): Promise<void> {

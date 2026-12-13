@@ -126,6 +126,7 @@ export interface DesktopClient {
     pickPlaylistCover(input: { playlistId: string }): Promise<Result<PlaylistCoverDraft>>;
     updatePlaylist(input: { playlistId: string; patch: PlaylistPatch }): Promise<Result<PlaylistSummary>>;
     reorderPlaylist(input: { playlistId: string; trackIds: string[] }): Promise<Result<PlaylistSummary>>;
+    reorderPlaylists(input: { playlistIds: string[] }): Promise<Result<LibrarySnapshot>>;
     addTracksToPlaylist(input: { playlistId: string; keys: TrackKey[] }): Promise<Result<PlaylistBatchResult>>;
     removeTracksFromPlaylist(input: { playlistId: string; keys: TrackKey[] }): Promise<Result<PlaylistBatchResult>>;
     getPlaylistDetail(input: { playlistId: string }): Promise<Result<PlaylistDetail>>;

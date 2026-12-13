@@ -1,26 +1,76 @@
-import React, { useMemo, useState } from 'react';
-import { useLibrarySnapshot } from '../client';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useDesktopClient, useLibrarySnapshot } from '../client';
 import { useUI } from '../state/UIContext';
 import { PlaylistCard } from '../components/PlaylistCard';
 import { CloseIcon, PlusIcon } from '../components/Icons';
 
 type PlaylistScopeTab = 'all' | 'custom';
 
+interface DragGhostState {
+  id: string;
+  name: string;
+  artworkUrl: string;
+  x: number;
+  y: number;
+}
+
+function reorderIdList(ids: readonly string[], fromId: string, toId: string): string[] {
+  if (fromId === toId) return [...ids];
+  const fromIdx = ids.indexOf(fromId);
+  const toIdx = ids.indexOf(toId);
+  if (fromIdx < 0 || toIdx < 0) return [...ids];
+  const next = [...ids];
+  const [moved] = next.splice(fromIdx, 1);
+  next.splice(toIdx, 0, moved);
+  return next;
+}
+
 export const MyPlaylistsPage: React.FC = () => {
+  const client = useDesktopClient();
   const library = useLibrarySnapshot();
   const ui = useUI();
   const [tab, setTab] = useState<PlaylistScopeTab>('all');
   const [query, setQuery] = useState('');
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dragGhost, setDragGhost] = useState<DragGhostState | null>(null);
+  const [previewOrder, setPreviewOrder] = useState<string[] | null>(null);
+  const previewRef = useRef<string[] | null>(null);
+  const suppressClickRef = useRef(false);
+  const activeCleanupRef = useRef<(() => void) | null>(null);
 
-  const allLists = useMemo(
-    () => library.playlists.filter((p) => p.systemFavorites || p.custom),
+  useEffect(() => () => activeCleanupRef.current?.(), []);
+
+  const favList = useMemo(
+    () => library.playlists.find((p) => p.systemFavorites) ?? null,
     [library.playlists]
   );
 
-  const customCount = useMemo(
-    () => allLists.filter((p) => p.custom && !p.systemFavorites).length,
-    [allLists]
+  const customLists = useMemo(
+    () => library.playlists.filter((p) => p.custom && !p.systemFavorites),
+    [library.playlists]
   );
+
+  const baseCustomIds = useMemo(() => customLists.map((p) => p.id), [customLists]);
+
+  const orderedCustomLists = useMemo(() => {
+    if (!previewOrder) return customLists;
+    const byId = new Map(customLists.map((p) => [p.id, p]));
+    const mapped = previewOrder
+      .map((id) => byId.get(id))
+      .filter((p): p is (typeof customLists)[number] => Boolean(p));
+    for (const item of customLists) {
+      if (!previewOrder.includes(item.id)) mapped.push(item);
+    }
+    return mapped;
+  }, [customLists, previewOrder]);
+
+  const allLists = useMemo(
+    () => (favList ? [favList, ...orderedCustomLists] : orderedCustomLists),
+    [favList, orderedCustomLists]
+  );
+
+  const customCount = customLists.length;
+  const canReorder = !query.trim() && customCount > 1;
 
   const totalTracks = useMemo(
     () => allLists.reduce((sum, p) => sum + (p.trackCount ?? 0), 0),
@@ -38,6 +88,87 @@ export const MyPlaylistsPage: React.FC = () => {
       );
     });
   }, [allLists, query, tab]);
+
+  const startCardPointerDrag = (
+    e: React.PointerEvent<HTMLDivElement>,
+    pl: (typeof customLists)[number]
+  ) => {
+    if (!canReorder || e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('button')) return;
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const initialIds = [...baseCustomIds];
+    let started = false;
+    let currentIds = initialIds;
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      activeCleanupRef.current = null;
+    };
+
+    const finish = (commit: boolean) => {
+      cleanup();
+      if (!started) return;
+      suppressClickRef.current = true;
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 80);
+      setDraggingId(null);
+      setDragGhost(null);
+      setPreviewOrder(null);
+      previewRef.current = null;
+      if (!commit) return;
+      const changed = currentIds.some((id, idx) => id !== initialIds[idx]);
+      if (!changed) return;
+      void client.library.reorderPlaylists({ playlistIds: currentIds }).then((res) => {
+        if (!res.ok) ui.showToast(res.error.message || '调整歌单顺序失败');
+      });
+    };
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - startX;
+      const dy = moveEvent.clientY - startY;
+      if (!started) {
+        if (Math.hypot(dx, dy) < 6) return;
+        started = true;
+        previewRef.current = initialIds;
+        setDraggingId(pl.id);
+        setPreviewOrder(initialIds);
+      }
+      setDragGhost({
+        id: pl.id,
+        name: pl.name,
+        artworkUrl: pl.artwork.url,
+        x: moveEvent.clientX,
+        y: moveEvent.clientY,
+      });
+
+      const el = document
+        .elementFromPoint(moveEvent.clientX, moveEvent.clientY)
+        ?.closest<HTMLElement>('.mpl-grid [data-reorder-playlist-id]');
+      const targetId = el?.dataset.reorderPlaylistId;
+      if (targetId && targetId !== pl.id) {
+        const nextIds = reorderIdList(currentIds, pl.id, targetId);
+        if (nextIds.some((id, idx) => id !== currentIds[idx])) {
+          currentIds = nextIds;
+          previewRef.current = nextIds;
+          setPreviewOrder(nextIds);
+        }
+      }
+    };
+
+    const onUp = () => finish(true);
+    const onCancel = () => finish(false);
+
+    activeCleanupRef.current?.();
+    activeCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  };
 
   return (
     <div className="my-playlists-page">
@@ -63,7 +194,10 @@ export const MyPlaylistsPage: React.FC = () => {
             <span>自建歌单</span>
             <span className="mpl-tab-count mono">{customCount}</span>
           </button>
-          <span className="mpl-total-hint">共 {totalTracks} 首曲目</span>
+          <span className="mpl-total-hint">
+            共 {totalTracks} 首曲目
+            {canReorder && <span className="mpl-reorder-hint"> · 拖动可调整顺序</span>}
+          </span>
         </div>
 
         <div className="mpl-actions">
@@ -166,10 +300,31 @@ export const MyPlaylistsPage: React.FC = () => {
           </div>
         </div>
       ) : (
-        <div className="cover-grid mpl-grid">
-          {visibleLists.map((pl) => (
-            <PlaylistCard key={pl.id} playlist={pl} />
-          ))}
+        <div className={`cover-grid mpl-grid ${draggingId ? 'is-reordering' : ''}`}>
+          {visibleLists.map((pl) => {
+            const reorderable = canReorder && !pl.systemFavorites;
+            return (
+              <PlaylistCard
+                key={pl.id}
+                playlist={pl}
+                reorderable={reorderable}
+                isDragging={draggingId === pl.id}
+                onPointerDown={reorderable ? (e) => startCardPointerDrag(e, pl) : undefined}
+                shouldSuppressClick={() => suppressClickRef.current}
+              />
+            );
+          })}
+        </div>
+      )}
+
+      {dragGhost && (
+        <div
+          className="mpl-drag-ghost"
+          aria-hidden="true"
+          style={{ transform: `translate3d(${dragGhost.x - 42}px, ${dragGhost.y - 42}px, 0)` }}
+        >
+          <img className="mpl-drag-ghost-art" src={dragGhost.artworkUrl} alt="" />
+          <span className="mpl-drag-ghost-name ellipsis">{dragGhost.name}</span>
         </div>
       )}
     </div>

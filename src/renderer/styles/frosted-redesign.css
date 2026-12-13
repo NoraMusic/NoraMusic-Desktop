@@ -2293,3 +2293,218 @@
   font-size: 12px;
   color: var(--text-3);
 }
+
+/* =========================================================================
+   Playlist Drag-to-Reorder (MyPlaylists Grid + Sidebar Custom Playlists)
+   ========================================================================= */
+.mpl-reorder-hint {
+  opacity: 0.72;
+}
+
+.cover-card.is-reorderable {
+  cursor: grab;
+  transition: transform 180ms var(--ease-out-expo), opacity 160ms ease;
+}
+
+.cover-card.is-reorderable:active {
+  cursor: grabbing;
+}
+
+.mpl-drag-badge {
+  position: absolute;
+  top: 9px;
+  left: 9px;
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  background: rgba(18, 19, 24, 0.56);
+  backdrop-filter: blur(12px) saturate(160%);
+  -webkit-backdrop-filter: blur(12px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: rgba(255, 255, 255, 0.92);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transform: scale(0.92);
+  pointer-events: none;
+  transition: opacity 150ms ease, transform 150ms ease;
+  z-index: 2;
+}
+
+.cover-card.is-reorderable:hover .mpl-drag-badge,
+.cover-card.is-reorderable:focus-visible .mpl-drag-badge,
+.cover-card.is-dragging .mpl-drag-badge {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.cover-card.is-dragging {
+  opacity: 0.42;
+  transform: scale(0.96);
+}
+
+.cover-card.is-dragging .sq-art {
+  outline: 2px dashed var(--accent-vivid);
+  outline-offset: -2px;
+}
+
+.mpl-grid.is-reordering .cover-card:not(.is-dragging) {
+  transition: transform 180ms var(--ease-out-expo);
+}
+
+.sb-item.sb-playlist-item {
+  cursor: pointer;
+}
+
+.sb-item.sb-playlist-item.is-reorderable {
+  cursor: grab;
+  user-select: none;
+}
+
+.sb-item.sb-playlist-item.is-reorderable:active {
+  cursor: grabbing;
+}
+
+.mpl-grid.is-reordering {
+  user-select: none;
+}
+
+.mpl-drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 90;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px 7px 7px;
+  max-width: 220px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  box-shadow: 0 16px 36px rgba(15, 20, 32, 0.2), 0 2px 6px rgba(15, 20, 32, 0.08);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  will-change: transform;
+}
+
+[data-theme="dark"] .mpl-drag-ghost {
+  background: rgba(30, 31, 38, 0.9);
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.52);
+}
+
+.mpl-drag-ghost-art {
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.mpl-drag-ghost-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+/* =========================================================================
+   Favorites Playlist Signature Cover Artwork (Frosted Vinyl Heart)
+   ========================================================================= */
+.my-playlists-page .fav-artwork {
+  position: relative;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 18% 16%, rgba(255, 224, 206, 0.56) 0%, transparent 52%),
+    radial-gradient(circle at 86% 86%, rgba(136, 15, 58, 0.48) 0%, transparent 56%),
+    linear-gradient(142deg, #ff6b81 0%, #f43f5e 48%, #c81d4e 100%);
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.34);
+}
+
+[data-theme="dark"] .my-playlists-page .fav-artwork {
+  background:
+    radial-gradient(circle at 20% 18%, rgba(255, 178, 168, 0.34) 0%, transparent 52%),
+    radial-gradient(circle at 84% 86%, rgba(76, 8, 36, 0.65) 0%, transparent 58%),
+    linear-gradient(142deg, #e94865 0%, #c92549 52%, #8d1338 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+.my-playlists-page .fav-artwork::after {
+  display: block;
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, transparent 45%, rgba(0, 0, 0, 0.14) 100%);
+  pointer-events: none;
+}
+
+.fav-artwork-rings {
+  position: absolute;
+  inset: -18%;
+  border-radius: 50%;
+  background: repeating-radial-gradient(
+    circle at 50% 50%,
+    rgba(255, 255, 255, 0.08) 0 1px,
+    transparent 1px 11px
+  );
+  mask-image: radial-gradient(circle at 50% 50%, transparent 24%, #000 34%, rgba(0, 0, 0, 0.35) 68%, transparent 82%);
+  -webkit-mask-image: radial-gradient(circle at 50% 50%, transparent 24%, #000 34%, rgba(0, 0, 0, 0.35) 68%, transparent 82%);
+  pointer-events: none;
+}
+
+.fav-artwork-emblem {
+  position: relative;
+  z-index: 1;
+  width: 70px;
+  height: 70px;
+  border-radius: 22px;
+  background: rgba(255, 255, 255, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.44);
+  backdrop-filter: blur(12px) saturate(150%);
+  -webkit-backdrop-filter: blur(12px) saturate(150%);
+  box-shadow:
+    0 12px 26px rgba(130, 14, 48, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.58);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 220ms var(--ease-out-expo), background 200ms ease, box-shadow 220ms ease;
+}
+
+.fav-artwork-emblem svg {
+  filter: drop-shadow(0 3px 8px rgba(140, 14, 48, 0.28));
+}
+
+.cover-card:hover .fav-artwork-emblem {
+  transform: scale(1.06);
+  background: rgba(255, 255, 255, 0.28);
+  box-shadow:
+    0 14px 30px rgba(130, 14, 48, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.68);
+}
+
+.sb-drag-grip {
+  margin-left: auto;
+  color: var(--text-3);
+  opacity: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: opacity 140ms ease;
+}
+
+.sb-item.sb-playlist-item:hover .sb-drag-grip,
+.sb-item.sb-playlist-item.is-dragging .sb-drag-grip {
+  opacity: 0.7;
+}
+
+.sb-item.sb-playlist-item.is-dragging {
+  opacity: 0.45;
+  background: var(--accent-soft);
+  outline: 1px dashed var(--accent-vivid);
+  outline-offset: -1px;
+}

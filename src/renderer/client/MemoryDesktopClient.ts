@@ -188,11 +188,22 @@ export class MemoryDesktopClient implements DesktopClient {
       this.syncFavoritePlaylist();
     }
     if (persisted?.customPlaylists?.length) {
+      const seedCustomById = new Map(this.playlists.filter((p) => p.custom && !p.systemFavorites).map((p) => [p.id, p]));
+      const orderedCustom: PlaylistSummary[] = [];
+      const seen = new Set<string>();
       for (const cp of persisted.customPlaylists) {
-        if (!this.playlists.some((p) => p.id === cp.id)) {
-          this.playlists.push(cp);
-        }
+        if (seen.has(cp.id)) continue;
+        seen.add(cp.id);
+        orderedCustom.push(cp);
       }
+      for (const [id, seedPl] of seedCustomById) {
+        if (!seen.has(id)) orderedCustom.push(seedPl);
+      }
+      const nonCustom = this.playlists.filter((p) => !p.custom || p.systemFavorites);
+      const favIdx = nonCustom.findIndex((p) => p.systemFavorites);
+      this.playlists = favIdx >= 0
+        ? [...nonCustom.slice(0, favIdx + 1), ...orderedCustom, ...nonCustom.slice(favIdx + 1)]
+        : [...orderedCustom, ...nonCustom];
     }
     if (persisted && 'activeSourceId' in persisted) {
       this.activeSourceId = persisted.activeSourceId ?? null;
@@ -944,8 +955,11 @@ export class MemoryDesktopClient implements DesktopClient {
         trackIds: [],
         trackCount: 0,
         custom: true,
+        createdAtMs: Date.now(),
       }, ids, (id) => this.tracksMap.get(id)?.artwork, previewPlaylistPlaceholder);
-      this.playlists.push(pl);
+      const favIndex = this.playlists.findIndex((entry) => entry.systemFavorites);
+      if (favIndex >= 0) this.playlists.splice(favIndex + 1, 0, pl);
+      else this.playlists.unshift(pl);
       this.emit('library.changed', this.buildLibrarySnapshot());
       this.savePersisted();
       return ok({ ...pl });
@@ -1026,6 +1040,30 @@ export class MemoryDesktopClient implements DesktopClient {
       this.emit('library.changed', this.buildLibrarySnapshot());
       this.savePersisted();
       return ok({ ...playlist });
+    },
+    reorderPlaylists: async ({ playlistIds }) => {
+      const customLists = this.playlists.filter((entry) => entry.custom && !entry.systemFavorites);
+      const byId = new Map(customLists.map((entry) => [entry.id, entry]));
+      if (playlistIds.length !== byId.size || new Set(playlistIds).size !== byId.size
+        || playlistIds.some((id) => !byId.has(id))) {
+        return fail({ code: 'STALE_REVISION', message: '歌单列表已变更，请刷新后重试。', retryable: true });
+      }
+      const nonCustom = this.playlists.filter((entry) => !entry.custom || entry.systemFavorites);
+      const reordered = playlistIds.map((id) => byId.get(id)!);
+      const favIndex = nonCustom.findIndex((entry) => entry.systemFavorites);
+      if (favIndex >= 0) {
+        this.playlists = [
+          ...nonCustom.slice(0, favIndex + 1),
+          ...reordered,
+          ...nonCustom.slice(favIndex + 1),
+        ];
+      } else {
+        this.playlists = [...reordered, ...nonCustom];
+      }
+      const snap = this.buildLibrarySnapshot();
+      this.emit('library.changed', snap);
+      this.savePersisted();
+      return ok(snap);
     },
     addTracksToPlaylist: async ({ playlistId, keys }) => this.editPreviewPlaylist(playlistId, keys, true),
     removeTracksFromPlaylist: async ({ playlistId, keys }) => this.editPreviewPlaylist(playlistId, keys, false),

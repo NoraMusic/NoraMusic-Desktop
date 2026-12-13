@@ -16,12 +16,14 @@ export interface TrackSnapshot {
 interface RecentSnapshot { track: TrackSnapshot; playedAtMs: number }
 export interface RemotePlaylist {
   title: string; description: string; tracks: TrackSnapshot[];
-  origins?: string[]; platform?: string; coverUrl?: string;
+  origins?: string[]; platform?: string; coverUrl?: string; createdAtMs?: number;
 }
+export interface PlaylistOrderData { ids: string[]; updatedAtMs: number }
 export interface SubscriptionData { name: string; url: string }
 export type Entity =
   | { type: 'favorite'; id: string; value: { track: TrackSnapshot } | null }
   | { type: 'library-playlist' | 'legacy-playlist'; id: string; value: RemotePlaylist | null }
+  | { type: 'playlist-order'; id: 'default'; value: PlaylistOrderData | null }
   | { type: 'plugin-subscription' | 'source-subscription'; id: string; value: SubscriptionData | null };
 export type Row = Entity & { version: number };
 export interface Baseline { row: Row; local: Entity | undefined }
@@ -40,19 +42,32 @@ export const isSubscription = (type: Entity['type']) => type === 'plugin-subscri
 export function projectLibrary(library: LibraryService): EntityMap {
   const result: EntityMap = new Map();
   const save = (entity: Entity) => result.set(entityKey(entity), entity);
-  const { favoriteTrackIds, playlists } = library.cloudCollections();
+  const { favoriteTrackIds, playlists, playlistOrder } = library.cloudCollections();
   for (const id of favoriteTrackIds) {
     const track = projectTrack(library.trackById(id));
     if (track && Buffer.byteLength(track.key) <= 128) save({ type: 'favorite', id: track.key, value: { track } });
   }
+  const syncableIds: string[] = [];
   for (const playlist of playlists) {
     const legacy = playlist.id.startsWith('cloud-v1-');
     const id = legacy ? playlist.id.slice('cloud-v1-'.length) : playlist.id;
     if (legacy ? !CAP_ID.test(id) : !isLibraryPlaylistId(id)) continue;
+    syncableIds.push(playlist.id);
     const tracks = uniqueTracks(playlist.trackIds.flatMap((id) => projectTrack(library.trackById(id)) ?? []));
     save({ type: legacy ? 'legacy-playlist' : 'library-playlist', id, value: {
-      title: truncateBytes(playlist.name, 256) || '未命名歌单', description: truncateBytes(playlist.description ?? '', 2048), tracks,
+      title: truncateBytes(playlist.name, 256) || '未命名歌单', description: truncateBytes(playlist.description ?? '', 2048),
+      ...(typeof playlist.createdAtMs === 'number' && Number.isSafeInteger(playlist.createdAtMs) && playlist.createdAtMs > 0
+        ? { createdAtMs: playlist.createdAtMs }
+        : {}),
+      tracks,
     } });
+  }
+  if (syncableIds.length >= 2) {
+    save({
+      type: 'playlist-order',
+      id: 'default',
+      value: { ids: syncableIds, updatedAtMs: playlistOrder.updatedAtMs || Date.now() },
+    });
   }
   return result;
 }
@@ -132,7 +147,7 @@ export function cloudTrack(snapshot: TrackSnapshot): RemoteTrack {
   };
 }
 
-const TYPES = new Set(['favorite', 'library-playlist', 'plugin-subscription', 'source-subscription']);
+const TYPES = new Set(['favorite', 'library-playlist', 'playlist-order', 'plugin-subscription', 'source-subscription']);
 export function parseSnapshot(raw: unknown): { cursor: number; rows: EntityMap<Row>; recents: RecentSnapshot[] } {
   const snapshot = object(raw);
   if (!snapshot || snapshot.schemaVersion !== 1 || !isVersion(snapshot.cursor) || !Array.isArray(snapshot.entities) || !Array.isArray(snapshot.tombstones)) throw badCloudResponse();
@@ -196,9 +211,25 @@ function parseEntity(type: Entity['type'], id: string, raw: unknown, deleted: bo
       : [];
     const platform = typeof payload.platform === 'string' && PLATFORM.test(payload.platform) ? payload.platform : undefined;
     const coverUrl = cloudCoverUrl(payload.coverUrl);
+    const createdAtMs = typeof payload.createdAtMs === 'number' && Number.isSafeInteger(payload.createdAtMs) && payload.createdAtMs > 0
+      ? payload.createdAtMs : undefined;
     return { type, id, value: { title: truncateBytes(payload.title, 256) || '未命名歌单', description: truncateBytes(typeof payload.description === 'string' ? payload.description : '', 2048),
-      ...(origins.length && { origins }), ...(platform && { platform }), ...(coverUrl && { coverUrl }),
+      ...(origins.length && { origins }), ...(platform && { platform }), ...(coverUrl && { coverUrl }), ...(createdAtMs && { createdAtMs }),
       tracks: uniqueTracks(payload.tracks.flatMap((track) => parseTrack(track, lxBindings) ?? [])) } };
+  }
+  if (type === 'playlist-order') {
+    if (id !== 'default') return;
+    if (deleted) return { type, id: 'default', value: null };
+    if (!payload || !Array.isArray(payload.ids)) return;
+    const isValidOrderId = (item: unknown): item is string => {
+      if (typeof item !== 'string' || item.length === 0 || item.length > 160) return false;
+      if (item.startsWith('cloud-v1-')) return CAP_ID.test(item.slice('cloud-v1-'.length));
+      return isLibraryPlaylistId(item);
+    };
+    const ids = [...new Set(payload.ids.filter(isValidOrderId))].slice(0, 2000);
+    const updatedAtMs = typeof payload.updatedAtMs === 'number' && Number.isSafeInteger(payload.updatedAtMs) && payload.updatedAtMs >= 0
+      ? payload.updatedAtMs : 0;
+    return { type, id: 'default', value: { ids, updatedAtMs } };
   }
   if (type === 'plugin-subscription' || type === 'source-subscription') {
     if (!/^[a-f0-9]{64}$/.test(id)) return;
@@ -284,6 +315,7 @@ export function same(a: Entity | undefined, b: Entity | undefined): boolean { re
 function signature(entity: Entity | undefined): string | undefined {
   if (!entity?.value) return;
   if (entity.type === 'favorite') return entity.id;
+  if (entity.type === 'playlist-order') return JSON.stringify(entity.value.ids);
   if ('tracks' in entity.value) return JSON.stringify([entity.value.title, entity.value.description, entity.value.tracks.map(({ key }) => key)]);
   return JSON.stringify(entity.value);
 }
@@ -295,9 +327,12 @@ export function v2Operations(pending: Pending[]): Record<string, unknown>[] {
       const { lxBinding: _binding, ...track } = entity.value.track;
       payload = { track };
     } else if (entity.type === 'library-playlist' && entity.value) {
-      const { title, description, origins = ['local'], platform, coverUrl, tracks } = entity.value;
+      const { title, description, origins = ['local'], platform, coverUrl, createdAtMs, tracks } = entity.value;
       payload = { id: entity.id, title, description, origins, ...(platform && { platform }), ...(coverUrl && { coverUrl }),
+        ...(createdAtMs && { createdAtMs }),
         tracks: tracks.map(({ lxBinding: _binding, ...track }) => track) };
+    } else if (entity.type === 'playlist-order' && entity.value) {
+      payload = { ids: entity.value.ids, updatedAtMs: entity.value.updatedAtMs };
     }
     if (Buffer.byteLength(JSON.stringify(payload)) > 500 * 1024) throw new HostError('UNKNOWN', '一项同步数据超过服务器的 512 KiB 限制。');
     return { operationId: id, baseVersion, entityType: entity.type, entityId: entity.id, operation: entity.value ? 'upsert' : 'delete', payload };

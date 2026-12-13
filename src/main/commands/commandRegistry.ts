@@ -413,6 +413,10 @@ export class CommandRegistry {
       const input = record(payload);
       return { ok: true, data: await this.library.reorderPlaylist(text(input.playlistId), input.trackIds as string[]) };
     });
+    this.register('library:reorderPlaylists', async (payload) => {
+      const input = record(payload);
+      return { ok: true, data: await this.library.reorderPlaylists(input.playlistIds as string[]) };
+    });
     this.register('library:getPlaylistDetail', async (payload) => {
       const id = text(record(payload).playlistId, 512);
       const detail = this.library.playlist(id) ?? await this.catalog.playlist({ kind: 'all' }, id);

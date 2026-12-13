@@ -108,6 +108,7 @@ export class PreloadDesktopClient implements DesktopClient {
     pickPlaylistCover: (input) => this.bridge.invoke('library:pickPlaylistCover', input),
     updatePlaylist: (input) => this.bridge.invoke('library:updatePlaylist', input),
     reorderPlaylist: (input) => this.bridge.invoke('library:reorderPlaylist', input),
+    reorderPlaylists: (input) => this.bridge.invoke<LibrarySnapshot>('library:reorderPlaylists', input),
     addTracksToPlaylist: (input) => this.bridge.invoke('library:addTracksToPlaylist', input),
     removeTracksFromPlaylist: (input) => this.bridge.invoke('library:removeTracksFromPlaylist', input),
     getPlaylistDetail: (input) => this.bridge.invoke<PlaylistDetail>('library:getPlaylistDetail', input),

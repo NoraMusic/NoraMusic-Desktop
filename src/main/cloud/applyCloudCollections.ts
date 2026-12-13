@@ -7,6 +7,7 @@ export function applyCloudCollections(library: LibraryService, start: EntityMap,
   const tracks: CloudCollectionChanges['tracks'] = [];
   const favorites: CloudCollectionChanges['favorites'] = [];
   const playlists: CloudCollectionChanges['playlists'] = [];
+  let playlistOrder: CloudCollectionChanges['playlistOrder'];
   const mirror: Baseline[] = [];
   const importTrack = (snapshot: TrackSnapshot): string => {
     const item = cloudTrack(snapshot);
@@ -46,11 +47,14 @@ export function applyCloudCollections(library: LibraryService, start: EntityMap,
         ...previous,
         id, name: row.value.title, description: row.value.description, artwork: previous?.artwork ?? NO_ARTWORK,
         cloudArtworkUrl: row.value.coverUrl, cloudArtworkPlatform: row.value.platform,
+        createdAtMs: previous?.createdAtMs ?? row.value.createdAtMs ?? Date.now(),
         curator: previous?.curator ?? '云同步', custom: true, trackIds: ids, trackCount: ids.length, subtitle: `${ids.length} 首歌曲`,
       } });
+    } else if (row.type === 'playlist-order') {
+      if (row.value && changed) playlistOrder = row.value;
     }
   }
   // Preserve a paused category's baseline and outbox even when it wasn't read this run.
   for (const [key, entry] of baseline) if (!remote.has(key)) mirror.push(entry);
-  return { tracks, favorites, playlists, storage: save(mirror) };
+  return { tracks, favorites, playlists, ...(playlistOrder && { playlistOrder }), storage: save(mirror) };
 }

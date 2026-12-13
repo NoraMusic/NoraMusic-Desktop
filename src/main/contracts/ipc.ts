@@ -67,7 +67,7 @@ export const IPC_CHANNELS = [
   'library:deletePlaylist',
   'library:addToPlaylist',
   'library:removeFromPlaylist',
-  'library:pickPlaylistCover', 'library:updatePlaylist', 'library:reorderPlaylist',
+  'library:pickPlaylistCover', 'library:updatePlaylist', 'library:reorderPlaylist', 'library:reorderPlaylists',
   'library:addTracksToPlaylist', 'library:removeTracksFromPlaylist',
   'library:getPlaylistDetail',
   'library:importLocalFolder',
@@ -255,6 +255,11 @@ function validatePayload(channel: IpcChannel, payload: unknown): Result<void> {
       if (!hasOnlyFields(payload, ['playlistId', 'trackIds'], (v) => isLibraryPlaylistId(v.playlistId) && Array.isArray(v.trackIds)
         && v.trackIds.length <= 100_000 && v.trackIds.every((id) => isBoundedString(id, 720) && /^(?:local|remote):[^\\\0]+$/.test(id))
         && new Set(v.trackIds).size === v.trackIds.length)) return badLibraryInput();
+      break;
+    case 'library:reorderPlaylists':
+      if (!hasOnlyFields(payload, ['playlistIds'], (v) => Array.isArray(v.playlistIds) && v.playlistIds.length <= 2000
+        && v.playlistIds.every((id) => isLibraryPlaylistId(id) || (typeof id === 'string' && id.startsWith('cloud-v1-') && /^[\w-]{1,128}$/.test(id.slice('cloud-v1-'.length))))
+        && new Set(v.playlistIds).size === v.playlistIds.length)) return badLibraryInput();
       break;
     case 'library:updatePlaylist':
       if (!hasOnlyFields(payload, ['playlistId', 'patch'], (v) => isLibraryPlaylistId(v.playlistId) && fields(v.patch, ['name', 'description', 'coverToken'], (p) =>
