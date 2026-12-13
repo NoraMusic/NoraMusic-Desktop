@@ -68,7 +68,7 @@ export class DesktopRuntime {
       snapshot.library = this.libraryForRole(role);
       snapshot.plugins = empty.plugins;
       snapshot.sources = empty.sources;
-      snapshot.queue = empty.queue;
+      snapshot.queue = role === 'mini' ? snapshot.queue : empty.queue;
       snapshot.settings = this.settingsForRole(role);
     }
     snapshot.role = role;

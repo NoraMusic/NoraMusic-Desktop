@@ -23,7 +23,7 @@ export function canReadTopic(role: WindowRole, topic: TopicName): boolean {
   if (role === 'main') return true;
   return topic === 'player.changed' || topic === 'player.position' || topic === 'lyrics.changed'
     || topic === 'settings.changed' || topic === 'window.changed'
-    || (role === 'mini' && topic === 'library.changed');
+    || (role === 'mini' && (topic === 'library.changed' || topic === 'queue.changed'));
 }
 
 export const IPC_CHANNELS = [
@@ -32,6 +32,7 @@ export const IPC_CHANNELS = [
   'window:toggleMaximize',
   'window:close',
   'window:toggleMiniMode',
+  'window:setMiniExpanded',
   'window:showMain',
   'window:toggleDesktopLyric',
   'window:setDesktopLyricLocked',
@@ -148,16 +149,23 @@ const lyricAllowedChannels = new Set<IpcChannel>([
 
 const miniAllowedChannels = new Set<IpcChannel>([
   'app:bootstrap',
+  'player:playTrack',
   'player:pause',
   'player:resume',
   'player:togglePlay',
   'player:next',
   'player:previous',
   'player:seek',
+  'player:setMode',
   'player:setVolume',
   'player:toggleMute',
+  'queue:list',
+  'queue:moveToTop',
+  'queue:remove',
+  'queue:clearUpcoming',
   'window:showMain',
   'window:toggleMiniMode',
+  'window:setMiniExpanded',
   'window:toggleDesktopLyric',
   'window:setDesktopLyricLocked',
   'library:setFavorite',

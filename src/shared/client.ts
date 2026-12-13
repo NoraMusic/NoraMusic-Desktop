@@ -66,6 +66,7 @@ export interface DesktopClient {
     toggleMaximize(): Promise<Result<void>>;
     closeWindow(): Promise<Result<{ hiddenToTray: boolean }>>;
     toggleMiniMode(open?: boolean): Promise<Result<WindowStateSnapshot>>;
+    setMiniExpanded?(expanded: boolean): Promise<Result<void>>;
     showMainWindow(): Promise<Result<WindowStateSnapshot>>;
     toggleDesktopLyric(open?: boolean): Promise<Result<WindowStateSnapshot>>;
     setDesktopLyricLocked(locked: boolean): Promise<Result<WindowStateSnapshot>>;

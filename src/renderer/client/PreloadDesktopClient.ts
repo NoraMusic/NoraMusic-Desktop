@@ -44,6 +44,7 @@ export class PreloadDesktopClient implements DesktopClient {
     toggleMaximize: () => this.bridge.invoke<void>('window:toggleMaximize'),
     closeWindow: () => this.bridge.invoke<{ hiddenToTray: boolean }>('window:close'),
     toggleMiniMode: (open) => this.bridge.invoke<WindowStateSnapshot>('window:toggleMiniMode', { open }),
+    setMiniExpanded: (expanded) => this.bridge.invoke<void>('window:setMiniExpanded', { expanded }),
     showMainWindow: () => this.bridge.invoke<WindowStateSnapshot>('window:showMain'),
     toggleDesktopLyric: (open) =>
       this.bridge.invoke<WindowStateSnapshot>('window:toggleDesktopLyric', { open }),

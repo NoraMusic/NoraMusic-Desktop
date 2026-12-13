@@ -662,6 +662,7 @@ export class MemoryDesktopClient implements DesktopClient {
       this.emit('window.changed', { ...this.windowState });
       return ok({ ...this.windowState });
     },
+    setMiniExpanded: async () => ok(undefined),
     showMainWindow: async () => {
       this.windowState = { ...this.windowState, miniMode: false };
       this.emit('window.changed', { ...this.windowState });

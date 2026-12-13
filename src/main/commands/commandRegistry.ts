@@ -203,6 +203,10 @@ export class CommandRegistry {
       this.windows.toggleMiniMode(open);
       return { ok: true, data: this.windows.snapshot(context.role) };
     });
+    this.register('window:setMiniExpanded', async (payload) => {
+      this.windows.setMiniExpanded(requiredBoolean(payload, 'expanded'));
+      return { ok: true, data: undefined };
+    });
     this.register('window:showMain', async () => ({
       ok: true,
       data: this.windows.showMain(),

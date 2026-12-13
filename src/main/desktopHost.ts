@@ -43,7 +43,8 @@ import { SettingsService } from './settings/settingsService';
 import { APP_ORIGIN, AUDIO_ORIGIN, AUDIO_PAGE, audioCoverUrl, createAudioProtocol, createRendererProtocol } from './windows/appResources';
 import { WindowManager, type WindowAdapter } from './windows/windowManager';
 
-const PRESERVE_BOUNDS = { main: { width: 1240, height: 820 }, mini: { width: 410, height: 156 }, lyric: { width: 720, height: 136 } };
+const PRESERVE_BOUNDS = { main: { width: 1240, height: 820 }, mini: { width: 404, height: 148 }, lyric: { width: 720, height: 136 } };
+const MINI_EXPANDED_HEIGHT = 436;
 const LYRIC_BOTTOM_GAP = 24;
 const AUDIO_PARTITION = 'persist:nora-audio';
 const FILE_SELECTION_TTL = 10 * 60_000;
@@ -398,7 +399,18 @@ export class DesktopHost {
     let lyricDragOrigin: Rectangle | null = null;
     return {
       show,
-      hide: () => { requested = false; focus = false; lyricDragOrigin = null; win.hide(); },
+      hide: () => {
+        requested = false;
+        focus = false;
+        lyricDragOrigin = null;
+        if (role === 'mini' && !win.isDestroyed()) {
+          const b = win.getBounds();
+          if (b.height !== PRESERVE_BOUNDS.mini.height) {
+            win.setBounds({ x: b.x, y: b.y, width: PRESERVE_BOUNDS.mini.width, height: PRESERVE_BOUNDS.mini.height });
+          }
+        }
+        win.hide();
+      },
       focus: () => { focus = true; if (loaded && this.showWindows) win.focus(); },
       minimize: () => win.minimize(),
       toggleMaximize: () => win.isMaximized() ? win.unmaximize() : win.maximize(),
@@ -419,6 +431,20 @@ export class DesktopHost {
           lyricDragOrigin = null;
           this.saveBounds('lyric', win);
         }
+      },
+      setMiniExpanded: (expanded) => {
+        if (role !== 'mini' || win.isDestroyed()) return;
+        const current = win.getBounds();
+        const targetHeight = expanded ? MINI_EXPANDED_HEIGHT : PRESERVE_BOUNDS.mini.height;
+        const work = screen.getDisplayMatching(current).workArea;
+        const clampedHeight = Math.min(targetHeight, work.height);
+        const clampedY = Math.max(work.y, Math.min(current.y, work.y + work.height - clampedHeight));
+        win.setBounds({
+          x: current.x,
+          y: clampedY,
+          width: PRESERVE_BOUNDS.mini.width,
+          height: clampedHeight,
+        });
       },
     };
   }

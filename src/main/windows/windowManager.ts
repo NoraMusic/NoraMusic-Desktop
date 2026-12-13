@@ -19,6 +19,7 @@ export interface WindowAdapter {
   setAlwaysOnTop(value: boolean): void;
   setIgnoreMouseEvents(value: boolean, options?: { forward: boolean }): void;
   dragDesktopLyric?(phase: 'start' | 'move' | 'end', dx?: number, dy?: number): void;
+  setMiniExpanded?(expanded: boolean): void;
 }
 
 export interface WindowManagerOptions {
@@ -205,6 +206,11 @@ export class WindowManager {
   dragDesktopLyric(phase: 'start' | 'move' | 'end', dx?: number, dy?: number): void {
     if (!this.lyricVisible || this.lyricLocked) return;
     this.adapters.get('lyric')?.dragDesktopLyric?.(phase, dx, dy);
+  }
+
+  setMiniExpanded(expanded: boolean): void {
+    if (!this.miniMode) return;
+    this.adapters.get('mini')?.setMiniExpanded?.(expanded);
   }
 
   snapshot(role: WindowRole = 'main'): WindowStateSnapshot {
