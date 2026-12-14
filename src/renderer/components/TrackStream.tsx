@@ -711,8 +711,6 @@ export const TrackStream: React.FC<TrackStreamProps> = ({
                       </button>
                     )}
 
-                    <span className="ts-row-dur mono">{duration}</span>
-
                     <button
                       type="button"
                       className="ts-row-more"
@@ -725,6 +723,8 @@ export const TrackStream: React.FC<TrackStreamProps> = ({
                     >
                       <MoreIcon size={13} />
                     </button>
+
+                    <span className="ts-row-dur mono">{duration}</span>
                   </div>
                 </li>
               );

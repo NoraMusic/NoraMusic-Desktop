@@ -217,9 +217,9 @@ export const Sidebar: React.FC = () => {
           <button
             type="button"
             className="dot dot-g"
-            onClick={() => ui.setFullPlay(!ui.fullPlay)}
-            title="切换全屏播放"
-            aria-label="切换全屏播放"
+            onClick={() => void client.app.toggleMaximize()}
+            title="最大化或还原"
+            aria-label="最大化窗口"
           />
         </div>
 
@@ -330,7 +330,7 @@ export const Sidebar: React.FC = () => {
             className={`sb-item ${isNavActive('my_playlists') ? 'active' : ''}`}
             id="nav-my_playlists"
             onClick={() => nav.go('my_playlists')}
-            title="所有歌单"
+            title="歌单"
           >
             <span className="sb-left">
               <svg
@@ -348,7 +348,7 @@ export const Sidebar: React.FC = () => {
                 <rect x="3" y="14" width="7" height="7" rx="1.5" />
                 <rect x="14" y="14" width="7" height="7" rx="1.5" />
               </svg>
-              <span className="sb-text">所有歌单</span>
+              <span className="sb-text">歌单</span>
             </span>
           </button>
 
@@ -402,13 +402,14 @@ export const Sidebar: React.FC = () => {
             const canDrag = customPlaylists.length > 1;
             const importMeta = getImportedPlaylistMeta(playlist);
             const isActive = nav.view === 'playlist_detail' && nav.playlistId === playlist.id;
+            const sourceLabel = importMeta ? importMeta.shortLabel : '自建';
             return (
               <button
                 key={playlist.id}
                 type="button"
                 data-sb-playlist-id={playlist.id}
-                className={`sb-item sb-playlist-item ${importMeta ? 'sb-imported-item' : ''} ${canDrag ? 'is-reorderable' : ''} ${isActive ? 'active' : ''} ${draggingPlaylistId === playlist.id ? 'is-dragging' : ''}`}
-                title={importMeta ? `${playlist.name} · ${importMeta.shortLabel} · ${playlist.trackCount} 首` : playlist.name}
+                className={`sb-item sb-playlist-item sb-imported-item ${canDrag ? 'is-reorderable' : ''} ${isActive ? 'active' : ''} ${draggingPlaylistId === playlist.id ? 'is-dragging' : ''}`}
+                title={`${playlist.name} · ${sourceLabel} · ${playlist.trackCount} 首`}
                 aria-label={playlist.name}
                 onPointerDown={canDrag ? (e) => startSidebarPlaylistDrag(e, playlist.id) : undefined}
                 onClick={(e) => {
@@ -424,25 +425,21 @@ export const Sidebar: React.FC = () => {
                   if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) ui.openPlaylistContextMenu(event, playlist);
                 }}
               >
-                <span className={`sb-left${importMeta ? ' sb-imported-left' : ''}`}>
+                <span className="sb-left sb-imported-left">
                   <img className="sb-playlist-cover" src={playlist.artwork.url} alt="" draggable={false} />
-                  {importMeta ? (
-                    <span className="sb-imported-copy">
-                      <span className="sb-text">{playlist.name}</span>
-                      <span className="sb-imported-sub">
-                        <span
-                          className="sb-imported-dot"
-                          style={{ background: importMeta.color }}
-                          aria-hidden="true"
-                        />
-                        <span className="ellipsis">
-                          {importMeta.shortLabel} · {playlist.trackCount} 首
-                        </span>
-                      </span>
-                    </span>
-                  ) : (
+                  <span className="sb-imported-copy">
                     <span className="sb-text">{playlist.name}</span>
-                  )}
+                    <span className="sb-imported-sub">
+                      {importMeta ? (
+                        <>
+                          <span className="sb-source-tag">{importMeta.shortLabel}</span>
+                          <span className="ellipsis">· {playlist.trackCount} 首</span>
+                        </>
+                      ) : (
+                        <span className="ellipsis">自建 · {playlist.trackCount} 首</span>
+                      )}
+                    </span>
+                  </span>
                 </span>
                 {canDrag && (
                   <span className="sb-drag-grip" aria-hidden="true">

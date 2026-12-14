@@ -2935,52 +2935,24 @@ html[data-window-role="main"] {
   border-bottom-color: var(--hairline);
 }
 
-.mpl-tabs {
-  display: inline-flex;
-  align-items: center;
-  gap: 22px;
-}
-.mpl-tab {
-  position: relative;
-  border: 0;
-  background: transparent;
-  padding: 6px 0 10px;
-  margin-bottom: -10px;
-  color: var(--text-2);
-  font-size: 14px;
-  font-weight: 500;
+.mpl-heading {
   display: inline-flex;
   align-items: baseline;
-  gap: 5px;
-  cursor: pointer;
-  transition: color 150ms ease;
+  gap: 8px;
 }
-.mpl-tab:hover {
-  color: var(--text-1);
-}
-.mpl-tab.active {
-  color: var(--text-1);
+.mpl-title {
+  margin: 0;
+  font-size: 22px;
   font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: var(--text-1);
 }
-.mpl-tab.active::after {
-  content: '';
-  position: absolute;
-  left: 50%;
-  bottom: 0;
-  transform: translateX(-50%);
-  width: 22px;
-  height: 2px;
-  border-radius: 999px;
-  background: var(--accent-vivid);
-}
-.mpl-tab-count {
-  font-size: 11px;
+.mpl-heading-count {
+  font-size: 13px;
+  font-weight: 500;
   color: var(--text-3);
-}
-.mpl-total-hint {
-  font-size: 12px;
-  color: var(--text-3);
-  padding-left: 4px;
+  font-variant-numeric: tabular-nums;
 }
 
 .mpl-actions {
@@ -2989,11 +2961,86 @@ html[data-window-role="main"] {
   flex-wrap: wrap;
   gap: 8px;
 }
-.mpl-search-input {
-  width: 170px;
+.mpl-icon-btn {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
 }
-.mpl-search-input:focus {
-  width: 200px;
+.mpl-icon-btn:hover {
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--text-1);
+}
+.mpl-icon-btn.is-active {
+  background: var(--accent-soft);
+  color: var(--accent-vivid);
+}
+[data-theme="dark"] .mpl-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+.mpl-search-box {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+}
+.mpl-search-box.is-open {
+  gap: 6px;
+  padding: 0 8px 0 11px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.045);
+  transition: background 150ms ease;
+}
+.mpl-search-box.is-open:focus-within {
+  background: rgba(15, 23, 42, 0.07);
+}
+[data-theme="dark"] .mpl-search-box.is-open {
+  background: rgba(255, 255, 255, 0.06);
+}
+[data-theme="dark"] .mpl-search-box.is-open:focus-within {
+  background: rgba(255, 255, 255, 0.1);
+}
+.mpl-search-ic {
+  color: var(--text-3);
+  flex-shrink: 0;
+  pointer-events: none;
+}
+.mpl-search-input {
+  width: 148px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-1);
+  font-size: 12.5px;
+  outline: none;
+}
+.mpl-search-input::placeholder {
+  color: var(--text-3);
+}
+.mpl-search-clear {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.mpl-search-clear:hover {
+  background: rgba(15, 23, 42, 0.08);
+  color: var(--text-1);
 }
 
 .mpl-btn-secondary {
@@ -3029,7 +3076,7 @@ html[data-window-role="main"] {
   padding: 0 14px;
   border-radius: 999px;
   border: 0;
-  background: #18181b;
+  background: var(--accent-vivid, #fa233b);
   color: #ffffff;
   font-size: 12.5px;
   font-weight: 600;
@@ -3037,18 +3084,20 @@ html[data-window-role="main"] {
   align-items: center;
   gap: 5px;
   cursor: pointer;
-  transition: background 140ms ease, transform 120ms ease;
+  box-shadow: 0 2px 8px rgba(250, 35, 59, 0.22);
+  transition: background 140ms ease, transform 120ms ease, box-shadow 140ms ease;
 }
 .mpl-btn-primary:hover {
-  background: #27272a;
+  background: #e61c33;
+  box-shadow: 0 4px 12px rgba(250, 35, 59, 0.30);
   transform: translateY(-1px);
 }
 [data-theme="dark"] .mpl-btn-primary {
-  background: #ffffff;
-  color: #18181b;
+  background: var(--accent-vivid, #fa233b);
+  color: #ffffff;
 }
 [data-theme="dark"] .mpl-btn-primary:hover {
-  background: #e4e4e7;
+  background: #ff3b52;
 }
 
 .mpl-empty {
@@ -3071,13 +3120,54 @@ html[data-window-role="main"] {
   gap: 8px;
 }
 
-/* 所有歌单：封面回到 C 端尺度，收藏卡片不再是一整块红 */
+/* 所有歌单：封面防融边描边、图文间距、毛玻璃悬停播放按钮 */
 .my-playlists-page .mpl-grid {
   grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
   gap: 26px 20px;
 }
 .my-playlists-page .sq-art {
   border-radius: 14px;
+  transition: box-shadow 220ms ease, transform 220ms ease;
+}
+.my-playlists-page .sq-art::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.06);
+  pointer-events: none;
+  z-index: 2;
+}
+[data-theme="dark"] .my-playlists-page .sq-art::after {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+.my-playlists-page .cover-card:hover .sq-art {
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.12);
+}
+[data-theme="dark"] .my-playlists-page .cover-card:hover .sq-art {
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.36);
+}
+.my-playlists-page .sq-play {
+  left: auto;
+  right: 10px;
+  bottom: 10px;
+  z-index: 3;
+  background: rgba(255, 255, 255, 0.84);
+  backdrop-filter: blur(14px) saturate(180%);
+  -webkit-backdrop-filter: blur(14px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  color: #18181b;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
+}
+[data-theme="dark"] .my-playlists-page .sq-play {
+  background: rgba(28, 30, 38, 0.78);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+.my-playlists-page .cover-card:hover .sq-play:hover {
+  background: var(--accent-vivid, #fa233b);
+  border-color: transparent;
+  color: #ffffff;
 }
 .my-playlists-page .fav-artwork {
   background: var(--accent-soft);
@@ -3086,9 +3176,46 @@ html[data-window-role="main"] {
 .my-playlists-page .fav-artwork::after {
   display: none;
 }
+.my-playlists-page .cover-info {
+  padding: 10px 2px 0;
+  gap: 3px;
+}
 .my-playlists-page .c-name {
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 600;
+  line-height: 1.3;
+}
+.c-sub {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.c-sub-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--text-2);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  flex-shrink: 0;
+}
+[data-theme="dark"] .c-sub-tag {
+  background: rgba(255, 255, 255, 0.09);
+  color: #c4c7d0;
+}
+.c-sub-sep {
+  opacity: 0.65;
+  flex-shrink: 0;
 }
 
 /* External Playlist Import Panel inside ModalShell */

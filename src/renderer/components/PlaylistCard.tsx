@@ -4,6 +4,7 @@ import { useDesktopClient } from '../client';
 import { useNavigation } from '../state/NavigationContext';
 import { useUI } from '../state/UIContext';
 import { PlayIcon } from './Icons';
+import { getImportedPlaylistMeta } from './playlistSourceMeta';
 
 export interface PlaylistCardProps {
   playlist: PlaylistSummary;
@@ -23,6 +24,7 @@ export const PlaylistCard: React.FC<PlaylistCardProps> = ({
   const client = useDesktopClient();
   const nav = useNavigation();
   const ui = useUI();
+  const importMeta = getImportedPlaylistMeta(playlist);
 
   const handlePlay = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -113,7 +115,17 @@ export const PlaylistCard: React.FC<PlaylistCardProps> = ({
       </div>
       <div className="cover-info">
         <div className="c-name">{playlist.name}</div>
-        <div className="c-sub">{playlist.subtitle}</div>
+        <div className="c-sub">
+          {importMeta ? (
+            <>
+              <span className="c-sub-tag">{importMeta.shortLabel}</span>
+              <span className="c-sub-sep" aria-hidden="true">·</span>
+              <span className="ellipsis">{playlist.subtitle}</span>
+            </>
+          ) : (
+            playlist.subtitle
+          )}
+        </div>
       </div>
     </div>
   );

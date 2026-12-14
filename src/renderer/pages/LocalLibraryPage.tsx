@@ -18,6 +18,21 @@ const STATUS_LABELS = {
   failed: '失败',
 } as const;
 
+const formatSize = (value: number) => {
+  if (value >= GIB) return `${(value / GIB).toFixed(2)} GB`;
+  if (value >= 1024 ** 2) return `${(value / 1024 ** 2).toFixed(1)} MB`;
+  if (value > 0) return `${(value / 1024).toFixed(0)} KB`;
+  return '0 MB';
+};
+
+const StorageStat: React.FC<{ label: string; value: string; suffix?: string }> = ({ label, value, suffix }) => (
+  <span className="local-stat">
+    <span className="local-stat-label">{label}</span>
+    <strong className="local-stat-value">{value}</strong>
+    {suffix && <span className="local-stat-suffix">{suffix}</span>}
+  </span>
+);
+
 export const LocalLibraryPage: React.FC = () => {
   const client = useDesktopClient();
   const library = useLibrarySnapshot();
@@ -132,6 +147,74 @@ export const LocalLibraryPage: React.FC = () => {
   };
 
   const showRoots = (tab === 'all' || tab === 'missing') && library.local.roots.length > 0;
+
+  const localBytes = localTracks.reduce((sum, t) => sum + (t.localFileMissing ? 0 : t.audioSpecs?.sizeBytes ?? 0), 0);
+  const downloadBytes = [...new Map(storage.downloads
+    .filter((task) => task.status === 'completed')
+    .map((task) => [task.track.id, task.totalBytes ?? task.receivedBytes])).values()]
+    .reduce((sum, value) => sum + value, 0);
+  const totalBytes = localBytes + downloadBytes + storage.cacheBytes;
+
+  const allSegments = [
+    { key: 'download', label: '下载', bytes: downloadBytes },
+    { key: 'cache', label: '缓存', bytes: storage.cacheBytes },
+    { key: 'local', label: '本地', bytes: localBytes },
+  ].filter((seg) => seg.bytes > 0);
+
+  const allSummary = (
+    <div className="local-cache-bar">
+      <StorageStat label="共占用" value={formatSize(totalBytes)} />
+      {allSegments.length > 1 && (
+        <>
+          <span className="local-sep" aria-hidden="true" />
+          <span className="local-legend">
+            {allSegments.map((seg) => (
+              <span key={seg.key} className="local-legend-item">
+                <i className={`local-legend-dot is-${seg.key}`} aria-hidden="true" />
+                {seg.label}<b>{formatSize(seg.bytes)}</b>
+              </span>
+            ))}
+          </span>
+        </>
+      )}
+    </div>
+  );
+
+  const downloadSummary = (
+    <div className="local-cache-bar">
+      <StorageStat label="已下载" value={formatSize(downloadBytes)} />
+    </div>
+  );
+
+  const cacheRatio = Math.min(1, storage.cacheBytes / Math.max(1, settings.cacheMaxGb * GIB));
+
+  const cacheSummary = (
+    <>
+      <StorageStat label="已缓存" value={formatSize(storage.cacheBytes)} suffix={`/ ${settings.cacheMaxGb} GB`} />
+      <span
+        className="local-meter"
+        role="meter"
+        aria-label="缓存占用"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(cacheRatio * 100)}
+      >
+        <i style={{ width: `${Math.max(cacheRatio * 100, storage.cacheBytes > 0 ? 4 : 0)}%` }} />
+      </span>
+      <button
+        type="button"
+        className="local-cache-clear"
+        disabled={storage.cacheBytes === 0}
+        onClick={() => ui.openModal({
+          kind: 'confirmLibraryAction', title: '清除全部音频缓存？', label: '确认清除',
+          description: '已缓存的音频文件会从磁盘移除，重新播放时可再次缓存。',
+          confirm: async () => { requireResult(await client.storage.clearCache()); return '已清除音频缓存'; },
+        })}
+      >
+        清除缓存
+      </button>
+    </>
+  );
 
   return (
     <div className="ps-page local-page">
@@ -254,27 +337,13 @@ export const LocalLibraryPage: React.FC = () => {
 
       {tab === 'cached' && (
         <>
-          <div className="route-row">
-            <span style={{ fontSize: 13, color: 'var(--text-2)' }}>
-              已缓存 <strong className="mono">{(storage.cacheBytes / GIB).toFixed(2)} GB</strong> /{' '}
-              <span className="mono">{settings.cacheMaxGb} GB</span> · {cachedTracks.length} 首
-            </span>
-            <button
-              type="button"
-              className="danger-btn"
-              disabled={storage.cacheBytes === 0}
-              onClick={() => ui.openModal({
-                kind: 'confirmLibraryAction', title: '清除全部音频缓存？', label: '确认清除',
-                description: '已缓存的音频文件会从磁盘移除，重新播放时可再次缓存。',
-                confirm: async () => { requireResult(await client.storage.clearCache()); return '已清除音频缓存'; },
-              })}
-            >
-              清除缓存
-            </button>
-          </div>
+          {cachedTracks.length === 0 && storage.cacheBytes > 0 && (
+            <div className="local-cache-bar">{cacheSummary}</div>
+          )}
           <TrackStream
             key="cached"
             tracks={cachedTracks}
+            toolbarLeading={<div className="local-cache-bar">{cacheSummary}</div>}
             localView="cached"
             batchRemoveLabel="批量清除缓存"
             onBatchRemove={clearCached}
@@ -287,6 +356,7 @@ export const LocalLibraryPage: React.FC = () => {
         <TrackStream
           key="downloaded"
           tracks={downloadedTracks}
+          toolbarLeading={downloadSummary}
           localView="downloaded"
           batchRemoveLabel="批量删除下载"
           onBatchRemove={removeDownloads}
@@ -452,6 +522,7 @@ export const LocalLibraryPage: React.FC = () => {
           <TrackStream
             key={tab}
             tracks={tab === 'missing' ? missingTracks : allTracks}
+            toolbarLeading={tab === 'all' ? allSummary : undefined}
             showSpecs
             emptyText="所有本地曲目的路径都有效，没有缺失文件。"
           />

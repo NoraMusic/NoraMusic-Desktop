@@ -4,7 +4,13 @@ import { useUI } from '../state/UIContext';
 import { PlaylistCard } from '../components/PlaylistCard';
 import { CloseIcon, PlusIcon } from '../components/Icons';
 
-type PlaylistScopeTab = 'all' | 'custom';
+type PlaylistSortMode = 'custom' | 'tracks' | 'name';
+
+const PLAYLIST_SORT_ITEMS: Array<{ value: PlaylistSortMode; label: string }> = [
+  { value: 'custom', label: '自定义顺序' },
+  { value: 'tracks', label: '按曲目数' },
+  { value: 'name', label: '按名称 A–Z' },
+];
 
 interface DragGhostState {
   id: string;
@@ -29,21 +35,18 @@ export const MyPlaylistsPage: React.FC = () => {
   const client = useDesktopClient();
   const library = useLibrarySnapshot();
   const ui = useUI();
-  const [tab, setTab] = useState<PlaylistScopeTab>('all');
   const [query, setQuery] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [sortMode, setSortMode] = useState<PlaylistSortMode>('custom');
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragGhost, setDragGhost] = useState<DragGhostState | null>(null);
   const [previewOrder, setPreviewOrder] = useState<string[] | null>(null);
   const previewRef = useRef<string[] | null>(null);
   const suppressClickRef = useRef(false);
   const activeCleanupRef = useRef<(() => void) | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => () => activeCleanupRef.current?.(), []);
-
-  const favList = useMemo(
-    () => library.playlists.find((p) => p.systemFavorites) ?? null,
-    [library.playlists]
-  );
 
   const customLists = useMemo(
     () => library.playlists.filter((p) => p.custom && !p.systemFavorites),
@@ -64,30 +67,27 @@ export const MyPlaylistsPage: React.FC = () => {
     return mapped;
   }, [customLists, previewOrder]);
 
-  const allLists = useMemo(
-    () => (favList ? [favList, ...orderedCustomLists] : orderedCustomLists),
-    [favList, orderedCustomLists]
-  );
-
   const customCount = customLists.length;
-  const canReorder = !query.trim() && customCount > 1;
-
-  const totalTracks = useMemo(
-    () => allLists.reduce((sum, p) => sum + (p.trackCount ?? 0), 0),
-    [allLists]
-  );
+  const canReorder = !query.trim() && sortMode === 'custom' && customCount > 1;
 
   const visibleLists = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return allLists.filter((p) => {
-      if (tab === 'custom' && p.systemFavorites) return false;
+    const filtered = orderedCustomLists.filter((p) => {
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
         (p.description || '').toLowerCase().includes(q)
       );
     });
-  }, [allLists, query, tab]);
+    if (sortMode === 'custom') return filtered;
+    return [...filtered].sort((a, b) => {
+      if (sortMode === 'tracks') return (b.trackCount ?? 0) - (a.trackCount ?? 0);
+      return a.name.localeCompare(b.name, 'zh-CN');
+    });
+  }, [orderedCustomLists, query, sortMode]);
+
+  const isSearchExpanded = searchOpen || query.length > 0;
+  const currentSortLabel = PLAYLIST_SORT_ITEMS.find((i) => i.value === sortMode)?.label ?? '自定义顺序';
 
   const startCardPointerDrag = (
     e: React.PointerEvent<HTMLDivElement>,
@@ -173,69 +173,125 @@ export const MyPlaylistsPage: React.FC = () => {
   return (
     <div className="my-playlists-page">
       <div className="mpl-toolbar">
-        <div className="mpl-tabs" role="tablist" aria-label="歌单筛选">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'all'}
-            className={`mpl-tab ${tab === 'all' ? 'active' : ''}`}
-            onClick={() => setTab('all')}
-          >
-            <span>全部歌单</span>
-            <span className="mpl-tab-count mono">{allLists.length}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'custom'}
-            className={`mpl-tab ${tab === 'custom' ? 'active' : ''}`}
-            onClick={() => setTab('custom')}
-          >
-            <span>自建歌单</span>
-            <span className="mpl-tab-count mono">{customCount}</span>
-          </button>
-          <span className="mpl-total-hint">
-            共 {totalTracks} 首曲目
-            {canReorder && <span className="mpl-reorder-hint"> · 拖动可调整顺序</span>}
-          </span>
+        <div className="mpl-heading">
+          <h1 className="mpl-title">歌单</h1>
+          <span className="mpl-heading-count mono">{customCount}</span>
         </div>
 
         <div className="mpl-actions">
-          <div className="recent-search-box">
+          <div className={`mpl-search-box ${isSearchExpanded ? 'is-open' : ''}`}>
+            {isSearchExpanded ? (
+              <>
+                <svg
+                  className="mpl-search-ic"
+                  width="13"
+                  height="13"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="M20 20l-3.5-3.5" />
+                </svg>
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  className="mpl-search-input"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  onBlur={() => {
+                    if (!query.trim()) setSearchOpen(false);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      setQuery('');
+                      setSearchOpen(false);
+                    }
+                  }}
+                  placeholder="筛选歌单..."
+                  aria-label="筛选歌单"
+                />
+                {query && (
+                  <button
+                    type="button"
+                    className="mpl-search-clear"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setQuery('');
+                      searchInputRef.current?.focus();
+                    }}
+                    aria-label="清空筛选"
+                  >
+                    <CloseIcon size={11} />
+                  </button>
+                )}
+              </>
+            ) : (
+              <button
+                type="button"
+                className="mpl-icon-btn"
+                onClick={() => {
+                  setSearchOpen(true);
+                  window.setTimeout(() => searchInputRef.current?.focus(), 0);
+                }}
+                title="筛选歌单"
+                aria-label="筛选歌单"
+              >
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="M20 20l-3.5-3.5" />
+                </svg>
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className={`mpl-icon-btn mpl-sort-btn ${sortMode !== 'custom' ? 'is-active' : ''}`}
+            title={`排序：${currentSortLabel}`}
+            aria-label={`排序：${currentSortLabel}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              ui.openSelectMenu(
+                e.currentTarget,
+                PLAYLIST_SORT_ITEMS,
+                sortMode,
+                (next) => setSortMode(next as PlaylistSortMode)
+              );
+            }}
+          >
             <svg
-              className="recent-search-ic"
-              width="13"
-              height="13"
+              width="14"
+              height="14"
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
-              strokeWidth="2"
+              strokeWidth="1.9"
               strokeLinecap="round"
               strokeLinejoin="round"
               aria-hidden="true"
             >
-              <circle cx="11" cy="11" r="7" />
-              <path d="M20 20l-3.5-3.5" />
+              <path d="M3 7h12" />
+              <path d="M3 12h9" />
+              <path d="M3 17h6" />
+              <path d="M18 6v12" />
+              <path d="M15 15l3 3 3-3" />
             </svg>
-            <input
-              type="text"
-              className="recent-search-input mpl-search-input"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="筛选歌单..."
-              aria-label="筛选歌单"
-            />
-            {query && (
-              <button
-                type="button"
-                className="recent-search-clear"
-                onClick={() => setQuery('')}
-                aria-label="清空筛选"
-              >
-                <CloseIcon size={11} />
-              </button>
-            )}
-          </div>
+          </button>
 
           <button
             type="button"
@@ -273,7 +329,7 @@ export const MyPlaylistsPage: React.FC = () => {
 
       {visibleLists.length === 0 ? (
         <div className="mpl-empty">
-          <p>{query ? `未找到与「${query}」匹配的歌单` : '还没有自建歌单'}</p>
+          <p>{query ? `未找到与「${query}」匹配的歌单` : '还没有歌单'}</p>
           <div className="mpl-empty-actions">
             {query ? (
               <button type="button" className="btn" onClick={() => setQuery('')}>

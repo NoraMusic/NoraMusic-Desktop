@@ -212,73 +212,6 @@ export const PlayerDock: React.FC = () => {
 
       <div className="player-dock-wrap">
         <footer className="player-dock lg-surface" aria-label="正在播放控制栏">
-          {/* Top-Edge Slim Interactive Progress Bar */}
-          <div
-            className={`pb-edge-scrub scrub-wrap ${!seekable ? 'unseekable' : ''}`}
-            data-active={draggingPct !== null ? 'true' : undefined}
-            title={
-              !seekable
-                ? player.unseekableReason || '当前音频时长未知或不支持随机定位'
-                : undefined
-            }
-            onPointerMove={(e) => {
-              if (!seekable) return;
-              const rect = e.currentTarget.getBoundingClientRect();
-              if (rect.width <= 0) return;
-              const pct = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
-              setHoverPct(pct);
-            }}
-            onPointerLeave={() => setHoverPct(null)}
-          >
-            <div className="scrub-track">
-              {hoverPct !== null && seekable && draggingPct === null && (
-                <div
-                  className="scrub-hover-fill"
-                  style={{ width: `${hoverPct.toFixed(2)}%` }}
-                />
-              )}
-              <div
-                id="pb-prog-fill"
-                className="scrub-fill"
-                style={{ width: `${displayPct.toFixed(2)}%` }}
-              />
-            </div>
-            <div
-              id="pb-prog-thumb"
-              className="scrub-thumb"
-              style={{ left: `${displayPct.toFixed(2)}%` }}
-            />
-            <input
-              id="pb-prog-range"
-              className="scrub-input"
-              type="range"
-              min={0}
-              max={100}
-              step={0.1}
-              value={Number(displayPct.toFixed(1))}
-              disabled={!seekable}
-              aria-label="播放进度"
-              onPointerDown={() => {
-                if (seekable) setDraggingPct(actualPct);
-              }}
-              onChange={(e) => {
-                if (!seekable) return;
-                const pct = Number(e.target.value);
-                if (draggingPct !== null) {
-                  setDraggingPct(pct);
-                } else {
-                  void handleCommitSeek(pct);
-                }
-              }}
-              onPointerUp={(e) => {
-                if (draggingPct !== null) {
-                  void handleCommitSeek(Number(e.currentTarget.value));
-                }
-              }}
-              onPointerCancel={() => setDraggingPct(null)}
-            />
-          </div>
-
           {/* Left: Track Identity + Quick Actions */}
           <div className="pb-track">
             <button
@@ -368,15 +301,8 @@ export const PlayerDock: React.FC = () => {
             </div>
           </div>
 
-          {/* Center: Single-Row Minimal Transport + Time Readout */}
+          {/* Center: Transport Controls + Inline Progress Bar */}
           <div className="pb-center">
-            <span
-              id="pb-cur"
-              className={`pb-time mono ${isPreviewingTime ? 'previewing' : ''}`}
-            >
-              {formatDurationMs(displayPosMs)}
-            </span>
-
             <div className="pb-transport">
               <button
                 type="button"
@@ -428,9 +354,84 @@ export const PlayerDock: React.FC = () => {
               </button>
             </div>
 
-            <span id="pb-dur" className="pb-time pb-time-end mono">
-              {formatDurationMs(durationMs)}
-            </span>
+            <div className="pb-progress-row">
+              <span
+                id="pb-cur"
+                className={`pb-time mono ${isPreviewingTime ? 'previewing' : ''}`}
+              >
+                {formatDurationMs(displayPosMs)}
+              </span>
+
+              <div
+                className={`pb-inline-scrub scrub-wrap ${!seekable ? 'unseekable' : ''}`}
+                data-active={draggingPct !== null ? 'true' : undefined}
+                title={
+                  !seekable
+                    ? player.unseekableReason || '当前音频时长未知或不支持随机定位'
+                    : undefined
+                }
+                onPointerMove={(e) => {
+                  if (!seekable) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  if (rect.width <= 0) return;
+                  const pct = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
+                  setHoverPct(pct);
+                }}
+                onPointerLeave={() => setHoverPct(null)}
+              >
+                <div className="scrub-track">
+                  {hoverPct !== null && seekable && draggingPct === null && (
+                    <div
+                      className="scrub-hover-fill"
+                      style={{ width: `${hoverPct.toFixed(2)}%` }}
+                    />
+                  )}
+                  <div
+                    id="pb-prog-fill"
+                    className="scrub-fill"
+                    style={{ width: `${displayPct.toFixed(2)}%` }}
+                  />
+                </div>
+                <div
+                  id="pb-prog-thumb"
+                  className="scrub-thumb"
+                  style={{ left: `${displayPct.toFixed(2)}%` }}
+                />
+                <input
+                  id="pb-prog-range"
+                  className="scrub-input"
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={0.1}
+                  value={Number(displayPct.toFixed(1))}
+                  disabled={!seekable}
+                  aria-label="播放进度"
+                  onPointerDown={() => {
+                    if (seekable) setDraggingPct(actualPct);
+                  }}
+                  onChange={(e) => {
+                    if (!seekable) return;
+                    const pct = Number(e.target.value);
+                    if (draggingPct !== null) {
+                      setDraggingPct(pct);
+                    } else {
+                      void handleCommitSeek(pct);
+                    }
+                  }}
+                  onPointerUp={(e) => {
+                    if (draggingPct !== null) {
+                      void handleCommitSeek(Number(e.currentTarget.value));
+                    }
+                  }}
+                  onPointerCancel={() => setDraggingPct(null)}
+                />
+              </div>
+
+              <span id="pb-dur" className="pb-time pb-time-end mono">
+                {formatDurationMs(durationMs)}
+              </span>
+            </div>
           </div>
 
           {/* Right: Utilities, Volume & Fullscreen */}
