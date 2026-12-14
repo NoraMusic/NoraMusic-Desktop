@@ -148,6 +148,7 @@ export async function smokePlugins(smoke: Smoke): Promise<void> {
   const lookup = await invoke<MusicSourceDTO>('sources:importFromUrl', { url: `${EXAMPLES}/lx/nora-sample-lookup.js` });
   const nextTrack = second.items.find(({ providerId }) => providerId === STUDIO)!;
   assert.deepEqual(lookup.pendingOrigins, []);
+  await invoke('sources:deactivate', { sourceId: source.id });
   await invoke('sources:activate', { sourceId: lookup.id });
   const lookupsBeforeApproval = network.lookupRequests;
   const denied = await expectError(call('player:playTrack', { key: nextTrack.key }), 'PLUGIN_PERMISSION_REQUIRED');
@@ -192,6 +193,7 @@ export async function smokePlugins(smoke: Smoke): Promise<void> {
   console.log('PASS an authenticated LX lookup requires API consent and plays across media origins without new consent');
 
   const refresh = await invoke<MusicSourceDTO>('sources:importFromUrl', { url: `${EXAMPLES}/lx/nora-sample-refresh.js` });
+  await invoke('sources:deactivate', { sourceId: lookup.id });
   await invoke('sources:activate', { sourceId: refresh.id });
   const offset = network.audioPaths.length;
   await invoke('player:playTrack', { key: track.key });
@@ -203,6 +205,7 @@ export async function smokePlugins(smoke: Smoke): Promise<void> {
   });
   assert.deepEqual(network.audioPaths.slice(offset, offset + 2).map((path) => path.split('/').at(-1)), ['tone-expired.wav', 'tone.wav']);
   console.log('PASS expired upstream URL triggers one LX refresh and playback recovers');
+  await invoke('sources:deactivate', { sourceId: refresh.id });
   await invoke('sources:activate', { sourceId: source.id });
   await verifyNonSeekablePlayback(smoke, track);
   await verifyPlaylistPlayback(smoke, playlist, nextTrack);
@@ -352,7 +355,7 @@ async function verifySourcePackages(
     assert.equal(pending?.pluginState, 'installedDisabled');
     assert.equal(pending?.originType, 'plugin');
     assert.equal(installedSnapshot.activeSourceId, null);
-    await expectError(call('sources:activate', { sourceId: id }), 'SOURCE_REQUIRED');
+    await expectError(call('sources:activate', { sourceId: id }), 'PLUGIN_PERMISSION_REQUIRED');
     await expectError(call('plugins:setEnabled', { pluginId: id, enabled: true }), 'PLUGIN_PERMISSION_REQUIRED');
     const grantedPermissionKeys = id === CERU_SOURCE_ID ? [SOURCE_PERMISSION, LOOKUP_PERMISSION] : [SOURCE_PERMISSION];
     await invoke('plugins:setEnabled', { pluginId: id, enabled: true, grantedPermissionKeys });
@@ -445,23 +448,22 @@ async function verifySourcePackages(
   await installSourceFixture(smoke, LUOXUE_SOURCE_ID, LX_IMPORT_FIXTURE_VERSION);
   const disabled = await read();
   assert.equal(disabled.sources.lxImporter?.state, 'installedDisabled');
-  assert.equal(disabled.sources.activeSourceId, null);
-  assert.deepEqual(disabled.sources.sources, []);
+  assert.deepEqual(disabled.sources.activeSourceIds, [CERU_SOURCE_ID]);
+  assert.deepEqual(disabled.sources.sources.map(({ id }) => id), [CERU_SOURCE_ID]);
   assert.deepEqual(installed(disabled.plugins, LUOXUE_SOURCE_ID).permissions, []);
   assert(installed(disabled.plugins, CERU_SOURCE_ID).installed);
-  await expectError(call('sources:activate', { sourceId: CERU_SOURCE_ID }), 'SOURCE_REQUIRED');
+  assert.deepEqual((await invoke<SourcesSnapshot>('sources:activate', { sourceId: CERU_SOURCE_ID })).activeSourceIds, [CERU_SOURCE_ID]);
   await expectError(call('sources:importFromUrl', { url: `${EXAMPLES}/lx/nora-sample-alternate.js` }), 'SOURCE_REQUIRED');
 
   const { renderer } = smoke;
-  await renderer.executeJavaScript(`document.querySelector('button[title="切换当前激活音源"]').click()`);
+  await renderer.executeJavaScript(`document.querySelector('button.sb-src-meta').click()`);
   await until(() => shows('洛雪音源插件未启用'), 'the disabled LX-only settings');
   const runnerPids = new Set(pluginRunnerPids());
   await clickButton('启用洛雪音源插件');
-  await until(() => shows('尚未导入洛雪音源'), 'the empty LX-only settings');
+  await until(() => shows('导入洛雪音源'), 'the enabled LX importer settings');
   assert(pluginRunnerPids().every((pid) => runnerPids.has(pid)), 'Enabling the import-only package must not start a plugin guest');
-  assert.deepEqual((await read()).sources.sources, []);
+  assert.deepEqual((await read()).sources.sources.map(({ id }) => id), [CERU_SOURCE_ID]);
   assert.equal((await read()).sources.lxImporter?.state, 'ready');
-  assert.equal(await shows('澜音协议'), false);
   assert.equal(await shows('Nora LX 示例音源'), false);
   await clickButton('导入洛雪音源');
   await until(() => shows('选择本地 .js 文件'), 'the local LX import dialog');
@@ -472,7 +474,7 @@ async function verifySourcePackages(
   await expectError(call('sources:activate', { sourceId: LUOXUE_SOURCE_ID }), 'SOURCE_REQUIRED');
   await expectError(call('sources:importFromUrl', { url: retiredUrl }), 'SOURCE_UNSUPPORTED_PLATFORM');
   await invoke('plugins:uninstallPlugin', { pluginId: CERU_SOURCE_ID });
-  console.log('PASS the LX-only package enables import without a guest, hides other protocols and the retired sample, and never supplies an active source');
+  console.log('PASS the LX importer starts without a guest, hides the retired sample and preserves the enabled Ceru source');
 
   function shows(text: string): Promise<boolean> {
     return renderer.executeJavaScript(`document.body.innerText.includes(${JSON.stringify(text)})`);
@@ -672,7 +674,9 @@ async function verifyLxSwitch(
   track: CatalogSearchState['items'][number],
   unusedSourceId: string,
 ) {
-  const active = await invoke<SourcesSnapshot>('sources:activate', { sourceId: oldSourceId });
+  await invoke('sources:activate', { sourceId: oldSourceId });
+  const active = await invoke<SourcesSnapshot>('sources:activate', { sourceId: newSourceId });
+  assert.deepEqual(active.activeSourceIds, [oldSourceId, newSourceId]);
   const started = network.lookupRequests;
   const cancelled = network.lookupCancellations;
   const offset = network.audioPaths.length;
@@ -687,7 +691,7 @@ async function verifyLxSwitch(
     assert.equal(afterRemoval.sourceEpoch, active.sourceEpoch);
     assert.equal(network.lookupRequests, started + 1);
     assert.equal(network.lookupCancellations, cancelled);
-    const switched = await invoke<SourcesSnapshot>('sources:activate', { sourceId: newSourceId });
+    const switched = await invoke<SourcesSnapshot>('sources:reorderActive', { sourceIds: [newSourceId, oldSourceId] });
     assert.equal(switched.activeSourceId, newSourceId);
     assert(switched.sourceEpoch > active.sourceEpoch);
     await pending;

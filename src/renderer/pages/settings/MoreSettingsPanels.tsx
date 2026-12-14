@@ -518,7 +518,7 @@ export const CloudSettingsPanel: React.FC = () => {
   const settings = useDesktopSettings();
   const supported = useCapabilities().cloudSync;
   const cloud = useCloud();
-  const sources = useSourcesSnapshot();
+  const { lxImporter } = useSourcesSnapshot();
   const nav = useNavigation();
   const ui = useUI();
   const [url, setUrl] = useState(settings.cloudServerUrl);
@@ -549,7 +549,7 @@ export const CloudSettingsPanel: React.FC = () => {
     } finally { setBusy(undefined); }
   };
   const importSubscription = async ({ kind, name, url }: CloudSubscription) => {
-    if (kind === 'source' && sources.lxImporter?.state !== 'ready') {
+    if (kind === 'source' && lxImporter?.state !== 'ready') {
       nav.openSettingsTab('sources');
       return;
     }
@@ -614,7 +614,7 @@ export const CloudSettingsPanel: React.FC = () => {
         </div>
         {subscription.installed ? <span className="set-row-sub">本机已添加</span>
           : <button type="button" className="btn" disabled={!!busy} onClick={() => void importSubscription(subscription)}>
-            {subscription.kind === 'source' && sources.lxImporter?.state !== 'ready' ? '配置音乐源' : '添加到本机'}
+            {subscription.kind === 'source' && lxImporter?.state !== 'ready' ? '配置音乐源' : '添加到本机'}
           </button>}
       </div>)}</div>
     </section>}

@@ -10,6 +10,7 @@ import {
   useWindowState,
 } from '../client';
 import { useNavigation } from '../state/NavigationContext';
+import { permissionSource, sourcePermissionModal } from '../state/sourceSelection';
 import { useUI } from '../state/UIContext';
 import {
   ExpandIcon,
@@ -59,7 +60,7 @@ export const PlayerDock: React.FC = () => {
   const position = usePlaybackPosition();
   const queue = useQueueSnapshot();
   const library = useLibrarySnapshot();
-  const { sources } = useSourcesSnapshot();
+  const sources = useSourcesSnapshot();
   const winState = useWindowState();
   const canUnlockLyrics = winState.isElectron && winState.desktopLyricLocked;
   const nav = useNavigation();
@@ -76,9 +77,7 @@ export const PlayerDock: React.FC = () => {
   }, [player.playId]);
 
   const track = player.track;
-  const permissionSource = player.error?.action === 'grantPermission'
-    ? sources.find((source) => source.id === player.error?.targetId && source.pendingOrigins.length > 0)
-    : undefined;
+  const sourceToAuthorize = permissionSource(sources, player.error, track);
   const isPlaying = player.status === 'playing';
   const isBusy =
     player.status === 'resolving' || player.status === 'loading' || player.status === 'buffering';
@@ -173,18 +172,18 @@ export const PlayerDock: React.FC = () => {
             <span className="ellipsis">{player.error.message}</span>
           </div>
           <div className="err-actions">
-            {permissionSource && (
+            {sourceToAuthorize && (
               <button
                 type="button"
                 className="btn primary"
-                onClick={() => ui.openModal({ kind: 'sourcePermission', sourceId: permissionSource.id })}
+                onClick={() => ui.openModal(sourcePermissionModal(sourceToAuthorize))}
               >
-                确认音源域名
+                {sourceToAuthorize.originType === 'plugin' ? '确认音源权限' : '确认音源域名'}
               </button>
             )}
             {player.error.action === 'chooseSource' && (
               <button type="button" className="btn primary" onClick={handleErrorAction}>
-                选择 / 导入音源
+                管理音源
               </button>
             )}
             {player.error.action === 'pickLocalFile' && (

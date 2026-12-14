@@ -126,6 +126,7 @@ export function createEmptyBootstrapSnapshot(role: WindowRole = 'main'): HostBoo
     },
     sources: {
       sources: [],
+      activeSourceIds: [],
       activeSourceId: null,
       sourceEpoch: 0,
       protocolMatrix: {

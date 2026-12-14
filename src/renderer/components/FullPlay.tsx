@@ -13,6 +13,7 @@ import {
   useWindowState,
 } from '../client';
 import { useNavigation } from '../state/NavigationContext';
+import { permissionSource, sourcePermissionModal } from '../state/sourceSelection';
 import { FP_EQ_PRESETS, fpEqToProEq, proEqToFpEq } from '../../shared/audioSettings';
 import { useUI } from '../state/UIContext';
 import {
@@ -86,7 +87,7 @@ export const FullPlay: React.FC = () => {
   const position = usePlaybackPosition();
   const lyrics = useLyricsTimeline();
   const library = useLibrarySnapshot();
-  const { sources } = useSourcesSnapshot();
+  const sources = useSourcesSnapshot();
   const winState = useWindowState();
   const nav = useNavigation();
   const fpEqVals = proEqToFpEq(settings.proEqVals);
@@ -97,9 +98,7 @@ export const FullPlay: React.FC = () => {
     void client.settings.patch({ proEqOn: true, proEqVals, proEqPreset: '自定义', fpEqPreset: '' });
   };
   const ui = useUI();
-  const permissionSource = player.error?.action === 'grantPermission'
-    ? sources.find((source) => source.id === player.error?.targetId && source.pendingOrigins.length > 0)
-    : undefined;
+  const sourceToAuthorize = permissionSource(sources, player.error, player.track);
 
   const [volOpen, setVolOpen] = useState(false);
   const [eqOpen, setEqOpen] = useState(false);
@@ -736,13 +735,13 @@ export const FullPlay: React.FC = () => {
               <strong>播放受阻</strong>
               <div>{player.error.message}</div>
               <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
-                {permissionSource && (
+                {sourceToAuthorize && (
                   <button
                     type="button"
                     className="btn primary"
-                    onClick={() => ui.openModal({ kind: 'sourcePermission', sourceId: permissionSource.id })}
+                    onClick={() => ui.openModal(sourcePermissionModal(sourceToAuthorize))}
                   >
-                    确认音源域名
+                    {sourceToAuthorize.originType === 'plugin' ? '确认音源权限' : '确认音源域名'}
                   </button>
                 )}
                 {player.error.action === 'chooseSource' && (

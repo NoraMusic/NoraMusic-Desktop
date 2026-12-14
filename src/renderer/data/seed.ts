@@ -867,7 +867,7 @@ export function buildSeedBundle(): SeedBundle {
     },
   ];
 
-  // Sources: V1 supports LX musicUrl single active source; Ceru protocol is marked planned per protocol matrix
+  // Preview sources for LX musicUrl and the planned Ceru v2 protocol.
   const sources: MusicSourceDTO[] = [
     {
       id: 's_lx_main',

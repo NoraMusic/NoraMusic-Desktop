@@ -197,7 +197,8 @@ export interface DesktopClient {
     importFromFile(input?: { fileName?: string; content?: string }): Promise<Result<MusicSourceDTO>>;
     approveOrigins(input: { sourceId: string; origins: string[] }): Promise<Result<SourcesSnapshot>>;
     activate(input: { sourceId: string }): Promise<Result<SourcesSnapshot>>;
-    deactivate(): Promise<Result<SourcesSnapshot>>;
+    deactivate(input?: { sourceId?: string }): Promise<Result<SourcesSnapshot>>;
+    reorderActive(input: { sourceIds: string[] }): Promise<Result<SourcesSnapshot>>;
     testSource(input: { sourceId: string }): Promise<Result<MusicSourceDTO>>;
     testAllSources(): Promise<Result<SourcesSnapshot>>;
     removeSource(input: { sourceId: string }): Promise<Result<SourcesSnapshot>>;

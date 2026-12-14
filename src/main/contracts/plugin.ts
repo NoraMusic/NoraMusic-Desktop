@@ -8,11 +8,7 @@ export type HostPluginDTO = Omit<PluginDTO, 'kind'> & { kind: HostPluginKind };
 export type HostPluginsSnapshot = Omit<PluginsSnapshot, 'plugins' | 'store'> & { plugins: HostPluginDTO[]; store?: HostPluginDTO[] };
 export type HostPluginImportPreflight = Omit<PluginImportPreflight, 'plugin'> & { plugin?: HostPluginDTO };
 
-export type HostMusicSourceDTO = Omit<MusicSourceDTO, 'originType'> & {
-  originType: MusicSourceDTO['originType'] | 'plugin';
-  pluginId?: string;
-  pluginState?: HostPluginDTO['state'];
-};
+export type HostMusicSourceDTO = MusicSourceDTO;
 
 export interface SourceInstallHint {
   action: 'openPlugins';
@@ -22,8 +18,7 @@ export interface SourceInstallHint {
   message: string;
 }
 
-export type HostSourcesSnapshot = Omit<SourcesSnapshot, 'sources' | 'protocolMatrix'> & {
-  sources: HostMusicSourceDTO[];
+export type HostSourcesSnapshot = Omit<SourcesSnapshot, 'protocolMatrix'> & {
   protocolMatrix: { lxV2: 'supported'; ceruV3: 'resolveOnly' };
   installHint?: SourceInstallHint;
 };

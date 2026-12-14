@@ -121,7 +121,7 @@ export async function smokeOfficialStore(
     await verifyOfficialUpdates(preview);
 
     for (const sourceId of sources) {
-      const selected = await invoke<SourcesSnapshot>('sources:activate', { sourceId });
+      const selected = await prioritizeSource(sourceId);
       assert.equal(selected.activeSourceId, sourceId);
       assert.equal(selected.sources.find(({ id }) => id === sourceId)?.originType, 'plugin');
       for (const pluginId of catalogs) await playSample(pluginId);
@@ -144,8 +144,16 @@ export async function smokeOfficialStore(
     }),
   }));
 
+  async function prioritizeSource(sourceId: string) {
+    const enabled = await invoke<SourcesSnapshot>('sources:activate', { sourceId });
+    if (enabled.activeSourceId === sourceId) return enabled;
+    const sourceIds = [sourceId, ...enabled.activeSourceIds.filter((id) => id !== sourceId)];
+    return await invoke<SourcesSnapshot>('sources:reorderActive', { sourceIds });
+  }
+
   async function verifyLxImporterUpdate(network: OfficialStoreFixtureNetwork) {
     const source = await invoke<MusicSourceDTO>('sources:importFromUrl', { url: `${EXAMPLES}/lx/nora-sample-lookup.js` });
+    await invoke('sources:deactivate');
     await invoke('sources:activate', { sourceId: source.id });
     const sample = result.items.find(({ providerId }) => providerId === STUDIO);
     assert(sample);
@@ -162,8 +170,9 @@ export async function smokeOfficialStore(
     const { sources: after } = await read();
     assert.equal(after.lxImporter?.state, 'ready');
     assert.equal(after.activeSourceId, source.id);
-    assert.deepEqual(after.sources.map(({ id }) => id), [source.id]);
-    assert.deepEqual(after.sources[0].approvedOrigins, [SOURCE_HOST]);
+    assert.deepEqual(after.activeSourceIds, [source.id]);
+    assert(after.sources.some(({ id }) => id === CERU_SOURCE_ID));
+    assert.deepEqual(after.sources.find(({ id }) => id === source.id)?.approvedOrigins, [SOURCE_HOST]);
     for (const pluginId of catalogs) await playSample(pluginId);
     console.log('PASS a signed update converts the legacy LX resolver to the importer and preserves the selected user script and its grants');
   }
@@ -203,7 +212,7 @@ export async function smokeOfficialStore(
     ] as const) {
       const current = officialPlugin(candidates, pluginId);
       assert(current.hasUpdate);
-      await invoke('sources:activate', { sourceId: pluginId });
+      await prioritizeSource(pluginId);
       const playing = await startSample(STUDIO);
       const before = await read();
       assert.equal(before.sources.activeSourceId, pluginId);
@@ -240,7 +249,7 @@ export async function smokeOfficialStore(
       let playing: Awaited<ReturnType<typeof startSample>> | undefined;
       const seekTarget = 3000;
       if (sources.includes(pluginId)) {
-        await invoke('sources:activate', { sourceId: pluginId });
+        await prioritizeSource(pluginId);
         playing = await startSample(STUDIO);
         const { player } = await read();
         await invoke('player:seek', { playId: player.playId, positionMs: seekTarget });
@@ -256,7 +265,7 @@ export async function smokeOfficialStore(
       assert.equal(updated.state, 'ready');
       const afterUpdate = (await read()).sources;
       assert.equal(afterUpdate.activeSourceId, before.activeSourceId);
-      assert.equal(afterUpdate.sourceEpoch, before.sourceEpoch + Number(pluginId === before.activeSourceId));
+      assert.equal(afterUpdate.sourceEpoch, before.sourceEpoch + Number(before.activeSourceIds.includes(pluginId)));
       if (playing) await resumed(playing, offset, 'tone-alternate.wav');
 
       const rollbackOffset = network.audioPaths.length;
@@ -266,7 +275,7 @@ export async function smokeOfficialStore(
       assert.equal(restored.state, 'ready');
       const afterRollback = (await read()).sources;
       assert.equal(afterRollback.activeSourceId, before.activeSourceId);
-      assert.equal(afterRollback.sourceEpoch, afterUpdate.sourceEpoch + Number(pluginId === before.activeSourceId));
+      assert.equal(afterRollback.sourceEpoch, afterUpdate.sourceEpoch + Number(before.activeSourceIds.includes(pluginId)));
       if (playing) {
         await resumed(playing, rollbackOffset, 'tone.wav');
         await invoke('player:pause');

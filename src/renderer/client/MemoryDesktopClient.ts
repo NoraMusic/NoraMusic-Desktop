@@ -58,6 +58,8 @@ interface PersistedState {
   mode?: PlayMode;
   volume?: number;
   muted?: boolean;
+  sources?: MusicSourceDTO[];
+  activeSourceIds?: string[];
   activeSourceId?: string | null;
 }
 
@@ -119,7 +121,7 @@ export class MemoryDesktopClient implements DesktopClient {
   private pluginsList: PluginDTO[] = [];
   private repos = [] as PluginsSnapshot['repos'];
   private sourcesList: MusicSourceDTO[] = [];
-  private activeSourceId: string | null = 's_lx_main';
+  private activeSourceIds = ['s_lx_main'];
   private sourceEpoch = 1;
   private localRoots = [] as LibrarySnapshot['local']['roots'];
   private scanJob: LibrarySnapshot['local']['scanJob'] = null;
@@ -129,6 +131,7 @@ export class MemoryDesktopClient implements DesktopClient {
   private windowState: WindowStateSnapshot;
 
   private playerSnapshot: PlayerSnapshot;
+  private playingSourceId?: string;
   private positionSeq = 0;
   private queueRevision = 1;
   private currentQueueItem: QueueItem | null = null;
@@ -205,12 +208,15 @@ export class MemoryDesktopClient implements DesktopClient {
         ? [...nonCustom.slice(0, favIdx + 1), ...orderedCustom, ...nonCustom.slice(favIdx + 1)]
         : [...orderedCustom, ...nonCustom];
     }
-    if (persisted && 'activeSourceId' in persisted) {
-      this.activeSourceId = persisted.activeSourceId ?? null;
-      this.sourcesList.forEach((s) => {
-        s.active = s.id === this.activeSourceId;
-      });
+    if (Array.isArray(persisted?.sources)) this.sourcesList = persisted.sources;
+    if (Array.isArray(persisted?.activeSourceIds)) {
+      this.activeSourceIds = persisted.activeSourceIds;
+    } else if (persisted && 'activeSourceId' in persisted) {
+      this.activeSourceIds = persisted.activeSourceId ? [persisted.activeSourceId] : [];
     }
+    this.activeSourceIds = [...new Set(this.activeSourceIds)].filter((id) =>
+      this.sourcesList.some((source) => source.id === id && source.supportedInV1));
+    for (const source of this.sourcesList) source.active = this.activeSourceIds.includes(source.id);
 
     // Pick initial track (restored paused per spec: 启动恢复当前曲目和最近位置，状态为暂停)
     const defaultTrack =
@@ -291,7 +297,8 @@ export class MemoryDesktopClient implements DesktopClient {
         mode: this.playerSnapshot.mode,
         volume: this.playerSnapshot.volume,
         muted: this.playerSnapshot.muted,
-        activeSourceId: this.activeSourceId,
+        sources: this.sourcesList,
+        activeSourceIds: this.activeSourceIds,
       };
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
@@ -369,7 +376,8 @@ export class MemoryDesktopClient implements DesktopClient {
         platforms: [...s.platforms],
         qualities: [...s.qualities],
       })),
-      activeSourceId: this.activeSourceId,
+      activeSourceIds: [...this.activeSourceIds],
+      activeSourceId: this.activeSourceIds[0] ?? null,
       sourceEpoch: this.sourceEpoch,
       lxImporter: { pluginId: 's_lx_main', state: 'ready', importOnly: false },
       protocolMatrix: {
@@ -488,6 +496,7 @@ export class MemoryDesktopClient implements DesktopClient {
     opts: { keepQueue?: boolean; fromHistory?: boolean } = {}
   ): Promise<Result<PlayerSnapshot>> {
     this.stopPlaybackTimer();
+    this.playingSourceId = undefined;
     const prevTrack = this.playerSnapshot.track;
     const playId = uid('play');
 
@@ -549,15 +558,8 @@ export class MemoryDesktopClient implements DesktopClient {
       return ok(snap);
     }
 
-    // Remote track: requires active LX source supporting track platform
-    const activeSource = this.sourcesList.find((s) => s.active && s.supportedInV1);
-    if (!activeSource) {
-      const error: DesktopError = {
-        code: 'SOURCE_REQUIRED',
-        message: '尚未激活可用的 LX 播放音源，请先导入或激活音源后再播放线上曲目（本地音乐不受影响）',
-        retryable: false,
-        action: 'chooseSource',
-      };
+    const resolved = this.resolvePreviewTrack(track);
+    if (!resolved.ok) {
       this.commitPlayer({
         playId,
         track,
@@ -566,58 +568,12 @@ export class MemoryDesktopClient implements DesktopClient {
         durationMs: track.durationMs,
         seekable: false,
         quality: null,
-        error,
+        error: resolved.error,
       });
-      return fail(error);
+      return resolved;
     }
 
-    if (activeSource.handshakeStatus === 'needsPermission') {
-      const error: DesktopError = {
-        code: 'PLUGIN_PERMISSION_REQUIRED',
-        message: `当前音源「${activeSource.name}」尚有未确认的网络域，请前往音乐源设置确认权限`,
-        retryable: true,
-        action: 'chooseSource',
-        targetId: activeSource.id,
-      };
-      this.commitPlayer({
-        playId,
-        track,
-        status: 'error',
-        positionMs: 0,
-        durationMs: track.durationMs,
-        seekable: false,
-        quality: null,
-        error,
-      });
-      return fail(error);
-    }
-
-    if (!activeSource.platforms.includes(track.key.platform)) {
-      const error: DesktopError = {
-        code: 'SOURCE_UNSUPPORTED_PLATFORM',
-        message: `当前音源「${activeSource.short}」不支持 ${track.providerName || track.key.platform} 平台曲目解析，可切换其他 LX 音源`,
-        retryable: false,
-        action: 'chooseSource',
-      };
-      this.commitPlayer({
-        playId,
-        track,
-        status: 'error',
-        positionMs: 0,
-        durationMs: track.durationMs,
-        seekable: false,
-        quality: null,
-        error,
-      });
-      return fail(error);
-    }
-
-    const negotiatedQuality = pickNegotiatedQuality(
-      this.settingsState.prefQuality,
-      track.qualities,
-      activeSource.qualities
-    );
-
+    this.playingSourceId = resolved.data.sourceId;
     const seekable = track.seekableHint !== false;
     const snap = this.commitPlayer({
       playId,
@@ -627,12 +583,72 @@ export class MemoryDesktopClient implements DesktopClient {
       durationMs: track.durationMs,
       seekable,
       unseekableReason: seekable ? undefined : track.unseekableReason || '当前流媒体不支持 Range 随机定位',
-      quality: negotiatedQuality || '320k',
+      quality: resolved.data.quality,
       error: null,
     });
     this.recordPlayHistory(playId, track);
     this.startPlaybackTimer();
     return ok(snap);
+  }
+
+  private resolvePreviewTrack(track: TrackSummary): Result<{ sourceId: string; quality: Quality }> {
+    if (track.key.kind !== 'remote') {
+      return fail({ code: 'SOURCE_MISSING_BINDING', message: '曲目缺少在线标识。', retryable: false });
+    }
+    if (!this.activeSourceIds.length) {
+      return fail({ code: 'SOURCE_REQUIRED', message: '请先启用一个音乐源。', retryable: true, action: 'chooseSource' });
+    }
+    const { platform } = track.key;
+    let blocked: DesktopError | undefined;
+    let lastFailure: DesktopError | undefined;
+    for (const id of this.activeSourceIds) {
+      const source = this.sourcesList.find((s) => s.id === id);
+      if (!source?.supportedInV1 || !source.platforms.includes(platform)) continue;
+      if (source.pendingOrigins.length || source.handshakeStatus === 'needsPermission') {
+        blocked ??= {
+          code: 'PLUGIN_PERMISSION_REQUIRED', message: `「${source.name}」尚有未确认的网络域。`,
+          retryable: true, action: 'grantPermission', targetId: id,
+        };
+        continue;
+      }
+      const quality = pickNegotiatedQuality(this.settingsState.prefQuality, track.qualities, source.qualities);
+      if (quality && source.handshakeStatus !== 'failed') return ok({ sourceId: id, quality });
+      lastFailure = {
+        code: 'SOURCE_RESOLVE_FAILED', message: `「${source.name}」无法为此曲目提供可用的音频。`,
+        retryable: true, action: 'chooseSource', targetId: id,
+      };
+    }
+    return fail(lastFailure ?? blocked ?? {
+      code: 'SOURCE_UNSUPPORTED_PLATFORM', message: `已启用的音源不支持此曲目的平台（${platform}）。`,
+      retryable: true, action: 'chooseSource',
+    });
+  }
+
+  private changeSourceOrder(ids: string[]): SourcesSnapshot {
+    if (ids.length === this.activeSourceIds.length && ids.every((id, i) => id === this.activeSourceIds[i])) {
+      return this.buildSourcesSnapshot();
+    }
+    this.activeSourceIds = [...ids];
+    this.sourceEpoch += 1;
+    for (const source of this.sourcesList) source.active = ids.includes(source.id);
+    if (this.playingSourceId && !ids.includes(this.playingSourceId)) {
+      this.playingSourceId = undefined;
+      const { track, status } = this.playerSnapshot;
+      if (track?.key.kind === 'remote' && status === 'playing') {
+        const fallback = this.resolvePreviewTrack(track);
+        if (fallback.ok) {
+          this.playingSourceId = fallback.data.sourceId;
+          this.commitPlayer({ quality: fallback.data.quality });
+        } else {
+          this.stopPlaybackTimer();
+          this.commitPlayer({ status: ids.length ? 'error' : 'paused', seekable: false, error: ids.length ? fallback.error : null });
+        }
+      }
+    }
+    const snap = this.buildSourcesSnapshot();
+    this.emit('sources.changed', snap);
+    this.savePersisted();
+    return snap;
   }
 
   private getActiveCatalogPlugins(): PluginDTO[] {
@@ -750,14 +766,18 @@ export class MemoryDesktopClient implements DesktopClient {
       if (this.playerSnapshot.status === 'error' || this.playerSnapshot.status === 'ended') {
         return this.playTrackInternal(track, { keepQueue: true });
       }
-      // If paused from initial restore or normal pause, check local missing / source validity
-      if (track.key.kind === 'remote') {
-        const activeSource = this.sourcesList.find((s) => s.active && s.supportedInV1);
-        if (!activeSource) {
-          return this.playTrackInternal(track, { keepQueue: true });
+      let { quality, seekable } = this.playerSnapshot;
+      if (track.key.kind === 'remote' && !this.playingSourceId) {
+        const resolved = this.resolvePreviewTrack(track);
+        if (!resolved.ok) {
+          this.commitPlayer({ status: 'error', error: resolved.error, seekable: false });
+          return resolved;
         }
+        this.playingSourceId = resolved.data.sourceId;
+        quality = resolved.data.quality;
+        seekable = track.seekableHint !== false;
       }
-      const snap = this.commitPlayer({ status: 'playing', error: null });
+      const snap = this.commitPlayer({ status: 'playing', error: null, quality, seekable });
       if (snap.playId) this.recordPlayHistory(snap.playId, track);
       this.startPlaybackTimer();
       return ok(snap);
@@ -1870,6 +1890,7 @@ export class MemoryDesktopClient implements DesktopClient {
       };
       this.sourcesList.push(src);
       this.emit('sources.changed', this.buildSourcesSnapshot());
+      this.savePersisted();
       return ok({ ...src });
     },
     importFromFile: async ({ fileName } = {}) => {
@@ -1896,6 +1917,7 @@ export class MemoryDesktopClient implements DesktopClient {
       };
       this.sourcesList.push(src);
       this.emit('sources.changed', this.buildSourcesSnapshot());
+      this.savePersisted();
       return ok({ ...src });
     },
     approveOrigins: async ({ sourceId, origins }) => {
@@ -1914,11 +1936,13 @@ export class MemoryDesktopClient implements DesktopClient {
       }
       const snap = this.buildSourcesSnapshot();
       this.emit('sources.changed', snap);
+      this.savePersisted();
       return ok(snap);
     },
     activate: async ({ sourceId }) => {
       const target = this.sourcesList.find((s) => s.id === sourceId);
       if (!target) return fail({ code: 'UNKNOWN', message: '音源不存在', retryable: false });
+      if (target.active) return ok(this.buildSourcesSnapshot());
       if (!target.supportedInV1) {
         return fail({
           code: 'SOURCE_UNSUPPORTED_PLATFORM',
@@ -1935,40 +1959,18 @@ export class MemoryDesktopClient implements DesktopClient {
           targetId: target.id,
         });
       }
-      this.sourcesList.forEach((s) => {
-        s.active = s.id === sourceId;
-      });
-      this.activeSourceId = sourceId;
-      this.sourceEpoch += 1;
       target.handshakeStatus = 'ready';
-      const snap = this.buildSourcesSnapshot();
-      this.emit('sources.changed', snap);
-      this.savePersisted();
-      return ok(snap);
+      return ok(this.changeSourceOrder([...this.activeSourceIds, sourceId]));
     },
-    deactivate: async () => {
-      this.sourcesList.forEach((s) => {
-        s.active = false;
-      });
-      this.activeSourceId = null;
-      this.sourceEpoch += 1;
-      // If currently playing a remote track, stop it cleanly per spec
-      if (this.playerSnapshot.track?.key.kind === 'remote' && this.playerSnapshot.status === 'playing') {
-        this.stopPlaybackTimer();
-        this.commitPlayer({
-          status: 'paused',
-          error: {
-            code: 'SOURCE_REQUIRED',
-            message: '当前在线音源已停用，已停止在线音频流（本地音乐仍可正常播放）',
-            retryable: false,
-            action: 'chooseSource',
-          },
-        });
+    deactivate: async ({ sourceId } = {}) =>
+      ok(this.changeSourceOrder(sourceId === undefined ? [] : this.activeSourceIds.filter((id) => id !== sourceId))),
+    reorderActive: async ({ sourceIds }) => {
+      const order = new Set(sourceIds);
+      if (order.size !== sourceIds.length || order.size !== this.activeSourceIds.length
+        || !this.activeSourceIds.every((id) => order.has(id))) {
+        return fail({ code: 'UNKNOWN', message: '已启用音源列表已变化，请重试排序。', retryable: true });
       }
-      const snap = this.buildSourcesSnapshot();
-      this.emit('sources.changed', snap);
-      this.savePersisted();
-      return ok(snap);
+      return ok(this.changeSourceOrder(sourceIds));
     },
     testSource: async ({ sourceId }) => {
       const target = this.sourcesList.find((s) => s.id === sourceId);
@@ -1994,6 +1996,7 @@ export class MemoryDesktopClient implements DesktopClient {
         };
       }
       this.emit('sources.changed', this.buildSourcesSnapshot());
+      this.savePersisted();
       return ok({ ...target });
     },
     testAllSources: async () => {
@@ -2009,10 +2012,7 @@ export class MemoryDesktopClient implements DesktopClient {
       if (!target) return fail({ code: 'UNKNOWN', message: '音源不存在', retryable: false });
       const wasActive = target.active;
       this.sourcesList = this.sourcesList.filter((s) => s.id !== sourceId);
-      if (wasActive) {
-        this.activeSourceId = null;
-        this.sourceEpoch += 1;
-      }
+      if (wasActive) return ok(this.changeSourceOrder(this.activeSourceIds.filter((id) => id !== sourceId)));
       const snap = this.buildSourcesSnapshot();
       this.emit('sources.changed', snap);
       this.savePersisted();
@@ -2114,7 +2114,8 @@ export class MemoryDesktopClient implements DesktopClient {
       const report = {
         exportedAt: new Date().toISOString(),
         adapter: 'MemoryDesktopClient',
-        activeSourceId: this.activeSourceId,
+        activeSourceIds: [...this.activeSourceIds],
+        activeSourceId: this.activeSourceIds[0] ?? null,
         sourceEpoch: this.sourceEpoch,
         playerStatus: this.playerSnapshot.status,
         installedPlugins: this.pluginsList

@@ -19,7 +19,7 @@ export type ResolveRemote = (
 
 export interface SourceChange {
   selectionChanged: boolean;
-  revokedSourceId?: string;
+  revokedSourceIds?: readonly string[];
   unavailable?: boolean;
 }
 
@@ -446,8 +446,8 @@ export class PlaybackCoordinator {
     }
   }
 
-  sourceChanged({ selectionChanged, revokedSourceId, unavailable }: SourceChange): void {
-    const revoked = revokedSourceId !== undefined && this.sourceId === revokedSourceId;
+  sourceChanged({ selectionChanged, revokedSourceIds, unavailable }: SourceChange): void {
+    const revoked = this.sourceId !== undefined && revokedSourceIds?.includes(this.sourceId);
     const pending = selectionChanged && this.pending && this.current?.track.key.kind === 'remote';
     const roomTarget = this.following;
     if (roomTarget && (revoked || pending || selectionChanged && !this.mediaUrl)) {
@@ -568,6 +568,10 @@ export class PlaybackCoordinator {
       return this.player;
     } catch (error) {
       if (pending.signal.aborted || generation !== this.generation) throw new DOMException('Cancelled', 'AbortError');
+      if (error instanceof HostError && error.code === 'MEDIA_EXPIRED' && !this.retryUsed && !refresh && track.key.kind === 'remote') {
+        this.retryUsed = true;
+        return this.loadCurrent(position, true);
+      }
       this.wantsPlay = false;
       this.patch({ status: 'error', error: errorResult(error) });
       throw error;

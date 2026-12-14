@@ -1,13 +1,22 @@
+import { mkdtempDisposable } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { trackKeyToId, type TrackKey } from '../../shared';
+import { trackKeyToId, type Quality, type TrackKey, type TrackSummary } from '../../shared';
 import { CatalogService } from '../catalog/catalogService';
 import { applyCloudCollections } from '../cloud/applyCloudCollections';
 import { parseSnapshot, projectLibrary } from '../cloud/cloudEntities';
+import type { HostMusicSourceDTO } from '../contracts/plugin';
 import { LibraryService, NO_ARTWORK } from '../library/libraryService';
+import { MediaBroker } from '../playback/mediaBroker';
+import { PlaybackCoordinator } from '../playback/playbackCoordinator';
 import { LxService } from '../plugin/lxService';
 import type { NmpPlaybackSourceDeclaration } from '../plugin/manifest';
 import { NetworkBroker } from '../plugin/network';
+import type { GuestTransportFactory } from '../plugin/runnerClient';
 import { sourceTrackRequest } from '../plugin/sourcePackage';
+import { createEmptyBootstrapSnapshot } from '../runtime/defaultSnapshot';
+import { HostError } from '../runtime/hostError';
 import { remoteTestStorage } from './testStorage';
 
 const cleanup: Array<() => Promise<void>> = [];
@@ -15,44 +24,67 @@ afterEach(async () => { for (const close of cleanup.splice(0)) await close(); })
 
 const hash = '0123456789ABCDEF0123456789ABCDEF';
 const highHash = 'ABCDEF0123456789ABCDEF0123456789';
+const primary = 'fixture-lx';
 
-async function fixture() {
+function audioResponse() {
+  return new Response('ID3fixture', { status: 206, headers: { 'Content-Type': 'audio/mpeg' } });
+}
+
+function onlineTrack(platform: string, trackId = '12345'): TrackSummary {
+  const key = { kind: 'remote', platform, trackId } as const;
+  return { key, id: trackKeyToId(key), title: 'Fixture song', artists: ['Fixture artist'],
+    artistText: 'Fixture artist', durationMs: null, artwork: NO_ARTWORK };
+}
+
+function pluginSource(id: string, platforms: string[], protocol: 'lx' | 'ceru' = 'lx'): HostMusicSourceDTO {
+  return {
+    id, name: id, short: id, version: '1.0.0', author: 'Fixture', description: '',
+    protocol, supportedInV1: true, originType: 'plugin', scriptDigest: 'same-fixture-digest', pluginState: 'ready',
+    active: false, handshakeStatus: 'ready', approvedOrigins: [], pendingOrigins: [], platforms, qualities: ['320k', '128k'],
+  };
+}
+
+async function fixture(extraSources: HostMusicSourceDTO[] = []) {
   const { storage } = remoteTestStorage();
   const library = new LibraryService(storage, '/unused', () => {});
   const catalog = new CatalogService(library);
-  const sourceId = 'fixture-lx';
-  const platforms: NmpPlaybackSourceDeclaration['platforms'] = { kg: ['320k', '128k'], tx: ['128k'] };
-  const declaration: NmpPlaybackSourceDeclaration = { protocol: 'lx', platforms, mediaPermission: 'media' };
+  const sources = [pluginSource(primary, ['kg', 'tx']), ...extraSources];
+  const declaration = (id: string): NmpPlaybackSourceDeclaration => {
+    const source = sources.find((item) => item.id === id)!;
+    const platforms = Object.fromEntries(source.platforms.map((platform) => [platform, source.qualities]));
+    return source.protocol === 'lx' ? { protocol: 'lx', platforms, mediaPermission: 'media' }
+      : { protocol: 'ceru-v3', platforms, mediaPermission: 'media', providerId: id };
+  };
   const musicInfo = vi.fn();
-  const plugin = new LxService({
+  const preflight = vi.fn((id: string, track: TrackSummary, quality: Quality, binding?: Record<string, unknown>) => {
+    sourceTrackRequest(declaration(id), id, track, quality, binding);
+  });
+  const open = vi.fn(async (_id: string) => audioResponse());
+  const resolve = vi.fn(async (id: string, track: TrackSummary, preferred: Quality, binding: Record<string, unknown> | undefined, _signal: AbortSignal) => {
+    const request = sourceTrackRequest(declaration(id), id, track, preferred, binding);
+    musicInfo(request.musicInfo);
+    return { quality: request.choices[0], media: { kind: 'remote' as const, sourceId: id, open: async () => open(id) } };
+  });
+  const activeChanged = vi.fn();
+  const createService = () => new LxService({
     root: '/unused', storage, library, catalog, network: new NetworkBroker(),
     transport: () => { throw new Error('Unexpected script runner'); },
     plugins: {
       lxImporter: () => undefined,
-      playbackSources: () => [{
-        id: sourceId, name: 'Fixture LX', short: 'LX', version: '1.0.0', author: 'Fixture', description: '',
-        protocol: 'lx', supportedInV1: true, originType: 'plugin', scriptDigest: 'fixture', pluginState: 'ready',
-        active: false, handshakeStatus: 'ready', approvedOrigins: [], pendingOrigins: [],
-        platforms: Object.keys(platforms), qualities: ['320k', '128k'],
-      }],
+      playbackSources: () => sources,
       preparePlaybackSource: async () => {},
-      preflightPlaybackSource: (id, track, quality, binding) => {
-        sourceTrackRequest(declaration, id, track, quality, binding);
-      },
-      resolvePlaybackSource: async (id, track, preferred, binding) => {
-        const request = sourceTrackRequest(declaration, id, track, preferred, binding);
-        musicInfo(request.musicInfo);
-        return { quality: request.choices[0], media: { kind: 'remote', sourceId, open: async () => new Response('fixture') } };
-      },
+      preflightPlaybackSource: preflight,
+      resolvePlaybackSource: resolve,
       testPlaybackSource: async () => undefined,
       uninstallPlugin: async () => ({ plugins: [], repos: [] }),
     },
-    changed: () => {}, activeChanged: () => {},
+    changed: () => {}, activeChanged,
   });
-  await storage.write([{ namespace: 'lxActive', id: 'active', value: { id: sourceId } }]);
+  await storage.write([{ namespace: 'lxActive', id: 'active', value: { id: primary } }]);
+  const plugin = createService();
   await plugin.restore();
   cleanup.push(() => plugin.close());
-  return { library, catalog, plugin, musicInfo };
+  return { storage, library, catalog, plugin, musicInfo, preflight, resolve, open, createService, activeChanged, sources };
 }
 
 it('plays an old synced Kugou favorite and uses the mobile hashes when they arrive', async () => {
@@ -103,4 +135,220 @@ it('recovers QQ metadata from the same platform and exact song ID', async () => 
   expect(search).toHaveBeenCalledOnce();
   expect(musicInfo).toHaveBeenLastCalledWith(expect.objectContaining({ songId: 42, strMediaMid: 'fixture-media-mid' }));
   expect(library.remoteTrack(key)?.sourceBindingProviderId).toBe('test.qq');
+});
+
+it('routes by platform and skips unapproved sources, including during download preflight', async () => {
+  const standby = pluginSource('standby', ['wy'], 'ceru');
+  const blocked = pluginSource('blocked', ['wy'], 'ceru');
+  const { plugin, resolve, preflight } = await fixture([blocked, standby]);
+  await plugin.activate({ sourceId: blocked.id });
+  await plugin.activate({ sourceId: standby.id });
+  blocked.pendingOrigins = ['https://needs-approval.example'];
+  const track = onlineTrack('wy');
+  expect(plugin.list().activeSourceIds).toEqual([primary, blocked.id, standby.id]);
+  expect(plugin.list().sources.filter((source) => source.active)).toHaveLength(3);
+  await plugin.preflightDownload(track, '128k', false);
+  expect(preflight.mock.calls.map(([id]) => id)).toEqual([standby.id]);
+  expect(resolve).not.toHaveBeenCalled();
+  expect((await plugin.resolve(track, '128k', new AbortController().signal)).media.sourceId).toBe(standby.id);
+  expect(resolve.mock.calls.map(([id]) => id)).toEqual([standby.id]);
+  await expect(plugin.resolve(onlineTrack('mg'), '128k', new AbortController().signal))
+    .rejects.toMatchObject({ code: 'SOURCE_UNSUPPORTED_PLATFORM' });
+  await plugin.deactivate({ sourceId: standby.id });
+  await expect(plugin.preflightDownload(track, '128k', false))
+    .rejects.toMatchObject({ code: 'PLUGIN_PERMISSION_REQUIRED', targetId: blocked.id });
+});
+
+it('recovers an LX binding once when a bad media response needs a fallback and reports the last failure', async () => {
+  const standby = pluginSource('standby', ['tx']);
+  const { plugin, catalog, resolve, open } = await fixture([standby]);
+  await plugin.activate({ sourceId: standby.id });
+  const recover = vi.spyOn(catalog, 'recoverLxBinding').mockResolvedValue({ strMediaMid: 'other-id' });
+  const track = onlineTrack('tx', '0039MnYb0qxYhV');
+  open.mockImplementation(async (id) => id === primary
+    ? new Response('Not audio', { headers: { 'Content-Type': 'text/html' } }) : audioResponse());
+  await plugin.preflightDownload(track, '128k', true);
+  expect(resolve.mock.calls.map(([id]) => id)).toEqual([primary, standby.id]);
+  expect(resolve.mock.calls.every(([, , , binding]) => binding?.strMediaMid === 'other-id')).toBe(true);
+  expect(recover).toHaveBeenCalledOnce();
+
+  open.mockImplementation(async (id) => new Response(null, { status: id === primary ? 503 : 404 }));
+  await expect(plugin.resolve(track, '128k', new AbortController().signal, true))
+    .rejects.toMatchObject({ code: 'SOURCE_RESOLVE_FAILED', targetId: standby.id, message: expect.stringContaining('404') });
+});
+
+it('refreshes an expired URL once when playback has no fallback source', async () => {
+  const { plugin, storage, library, open, resolve } = await fixture();
+  const track = onlineTrack('kg', hash);
+  await library.rememberRemote([{ track }]);
+  const playback = new PlaybackCoordinator({
+    storage, library, media: new MediaBroker(), send: () => {}, changed: () => {}, position: () => {},
+    preferred: () => '128k', initial: createEmptyBootstrapSnapshot().player,
+  });
+  cleanup.push(() => playback.close());
+  playback.setResolver(plugin.resolve);
+  open.mockResolvedValueOnce(new Response(null, { status: 403 }));
+  expect(await playback.playTrack(track.key, true)).toMatchObject({ status: 'loading', error: null });
+  expect(resolve).toHaveBeenCalledTimes(2);
+
+  resolve.mockClear();
+  open.mockImplementation(async () => new Response(null, { status: 403 }));
+  const another = onlineTrack('kg', highHash);
+  await library.rememberRemote([{ track: another }]);
+  await expect(playback.playTrack(another.key, true)).rejects.toMatchObject({ code: 'MEDIA_EXPIRED' });
+  expect(resolve).toHaveBeenCalledTimes(2);
+});
+
+it('passes a resolver error through to fallback and keeps cache entries specific to the source and version', async () => {
+  const standby = pluginSource('standby', ['kg']);
+  const { plugin, resolve, activeChanged } = await fixture([standby]);
+  const track = onlineTrack('kg', hash);
+  const signal = new AbortController().signal;
+  await plugin.activate({ sourceId: standby.id });
+  resolve.mockRejectedValueOnce(new HostError('SOURCE_RESOLVE_FAILED', '曲目暂不可用。', true));
+  expect((await plugin.resolve(track, '128k', signal)).media.sourceId).toBe(standby.id);
+  expect((await plugin.resolve(track, '128k', signal)).media.sourceId).toBe(primary);
+  expect(resolve.mock.calls.map(([id]) => id)).toEqual([primary, standby.id, primary]);
+
+  await plugin.reorderActive({ sourceIds: [standby.id, primary] });
+  const carried = await plugin.resolve(track, '128k', signal);
+  expect(carried.media.sourceId).toBe(standby.id);
+  expect(resolve).toHaveBeenCalledTimes(3);
+  await plugin.deactivate({ sourceId: primary });
+  expect(activeChanged).toHaveBeenLastCalledWith(expect.objectContaining({ revokedSourceIds: [primary], unavailable: false }));
+  expect((await plugin.resolve(track, '128k', signal)).media).toBe(carried.media);
+  standby.scriptDigest = 'updated-version';
+  plugin.pluginInvalidated(standby.id, true);
+  expect(plugin.list().activeSourceIds).toEqual([standby.id]);
+  await expect(carried.media.open({ method: 'GET', signal })).rejects.toMatchObject({ name: 'AbortError' });
+  await plugin.resolve(track, '128k', signal);
+  expect(resolve).toHaveBeenCalledTimes(4);
+});
+
+it('migrates the legacy ID and restores the usable sources in the saved order', async () => {
+  const backup = pluginSource('backup', ['wy'], 'ceru');
+  const unavailable = pluginSource('removed', ['wy'], 'ceru');
+  const { plugin, storage, createService } = await fixture([backup, unavailable]);
+  expect(plugin.list().activeSourceIds).toEqual([primary]);
+  expect(await storage.read('lxActive')).toEqual([{ ids: [primary] }]);
+  await plugin.activate({ sourceId: backup.id });
+  await plugin.activate({ sourceId: unavailable.id });
+  await plugin.reorderActive({ sourceIds: [backup.id, unavailable.id, primary] });
+  await plugin.close();
+  unavailable.pluginState = 'installedDisabled';
+  const restored = createService();
+  cleanup.push(() => restored.close());
+  await restored.restore();
+  expect(restored.list()).toMatchObject({ activeSourceIds: [backup.id, primary], activeSourceId: backup.id });
+  expect(await storage.read('lxActive')).toEqual([{ ids: [backup.id, primary] }]);
+  restored.pluginInvalidated(backup.id, false);
+  expect(restored.list().activeSourceIds).toEqual([primary]);
+  await vi.waitFor(async () => expect(await storage.read('lxActive')).toEqual([{ ids: [primary] }]));
+});
+
+it('discards a late result and stops the old fallback sequence when sources are reordered', async () => {
+  const backup = pluginSource('backup', ['kg']);
+  const { plugin, resolve } = await fixture([backup]);
+  await plugin.activate({ sourceId: backup.id });
+  let reportStarted!: (signal: AbortSignal) => void;
+  const started = new Promise<AbortSignal>((done) => { reportStarted = done; });
+  let finishResolve!: (result: Awaited<ReturnType<typeof resolve>>) => void;
+  const late = new Promise<Awaited<ReturnType<typeof resolve>>>((done) => { finishResolve = done; });
+  resolve.mockImplementationOnce(async (_id, _track, _quality, _binding, signal) => {
+    reportStarted(signal);
+    return late;
+  });
+  const track = onlineTrack('kg', hash);
+  const pending = plugin.resolve(track, '128k', new AbortController().signal);
+  const expectCancelled = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  const oldSignal = await started;
+  await plugin.reorderActive({ sourceIds: [backup.id, primary] });
+  expect(oldSignal.aborted).toBe(true);
+  const openLateMedia = vi.fn(async () => audioResponse());
+  finishResolve({ quality: '128k', media: { kind: 'remote', sourceId: primary, open: openLateMedia } });
+  await expectCancelled;
+  expect(openLateMedia).not.toHaveBeenCalled();
+  expect(resolve).toHaveBeenCalledOnce();
+  expect((await plugin.resolve(track, '128k', new AbortController().signal)).media.sourceId).toBe(backup.id);
+});
+
+it('isolates script runners and revokes playback only when the actual source is removed', async () => {
+  const temp = await mkdtempDisposable(join(tmpdir(), 'nora-lx-'));
+  const { storage } = remoteTestStorage();
+  const library = new LibraryService(storage, temp.path, () => {});
+  const media = new MediaBroker();
+  const send = vi.fn();
+  const playback = new PlaybackCoordinator({
+    storage, library, media, send, changed: () => {}, position: () => {}, preferred: () => '128k',
+    initial: createEmptyBootstrapSnapshot().player,
+  });
+  const runners = new Map<string, { kill: ReturnType<typeof vi.fn>; requests: ReturnType<typeof vi.fn> }>();
+  const transport: GuestTransportFactory = () => {
+    let receive: (message: unknown) => void;
+    let name: string;
+    const kill = vi.fn();
+    const requests = vi.fn();
+    return {
+      onExit: () => {}, onMessage: (listener) => { receive = listener; }, kill,
+      post: (raw) => {
+        const { type, info, id, session, wire } = raw as { type: string; info: string; id: number; session: string; wire: number };
+        let reply: unknown;
+        if (type === 'load') {
+          name = JSON.parse(info).name;
+          runners.set(name, { kill, requests });
+          reply = { sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } };
+        } else {
+          requests();
+          reply = name === 'first' ? '' : `https://${name}.example/track.mp3`;
+        }
+        queueMicrotask(() => receive({ type: 'result', id, session, wire, encoded: JSON.stringify(reply) }));
+      },
+    };
+  };
+  const network = new NetworkBroker();
+  vi.spyOn(network, 'request').mockImplementation(async ({ url, authorize }) => {
+    authorize(new URL(url).origin);
+    return audioResponse();
+  });
+  const service = new LxService({
+    root: temp.path, storage, library, network, transport,
+    plugins: {
+      lxImporter: () => ({ pluginId: 'importer', importOnly: true, state: 'ready' }),
+      playbackSources: () => [pluginSource('extra-plugin', ['kg'], 'ceru')], preparePlaybackSource: async () => {},
+      preflightPlaybackSource: () => {}, resolvePlaybackSource: async () => { throw new Error('Unexpected plugin resolver'); },
+      testPlaybackSource: async () => undefined, uninstallPlugin: async () => ({ plugins: [], repos: [] }),
+    },
+    changed: () => {},
+    activeChanged: (change) => {
+      for (const id of change.revokedSourceIds ?? []) media.revokeSource(id);
+      playback.sourceChanged(change);
+    },
+  });
+  cleanup.push(async () => { await playback.close(); await service.close(); await temp.remove(); });
+  playback.setResolver(service.resolve);
+  const script = (name: string) => Buffer.from(`/* @name ${name}\n*/\nlx.on('request', () => '');`);
+  const first = await service.importVerified('first.js', script('first'));
+  const backup = await service.importVerified('backup.js', script('backup'));
+  await Promise.all([service.activate({ sourceId: first.id }), service.activate({ sourceId: backup.id })]);
+  await service.activate({ sourceId: 'extra-plugin' });
+  await service.reorderActive({ sourceIds: [first.id, backup.id, 'extra-plugin'] });
+  const track = onlineTrack('wy');
+  await library.rememberRemote([{ track }]);
+  await playback.playTrack(track.key, true);
+  expect(runners.get('first')?.requests).toHaveBeenCalledOnce();
+  expect(runners.get('backup')?.requests).toHaveBeenCalledOnce();
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: 'load' }));
+
+  await service.deactivate({ sourceId: first.id });
+  expect(runners.get('first')?.kill).toHaveBeenCalledOnce();
+  expect(runners.get('backup')?.kill).not.toHaveBeenCalled();
+  expect(send.mock.calls.some(([command]) => command.type === 'unload')).toBe(false);
+  const signal = new AbortController().signal;
+  expect((await service.resolve(track, '128k', signal)).media.sourceId).toBe(backup.id);
+  expect(runners.get('backup')?.requests).toHaveBeenCalledOnce();
+  await service.deactivate({ sourceId: 'extra-plugin' });
+  await service.removeSource({ sourceId: backup.id });
+  expect(runners.get('backup')?.kill).toHaveBeenCalledOnce();
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'unload' }));
+  expect(playback.snapshot().status).toBe('paused');
 });

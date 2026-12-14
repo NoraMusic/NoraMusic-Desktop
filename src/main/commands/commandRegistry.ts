@@ -63,7 +63,8 @@ export interface SourceCommandService {
   importVerified(fileName: string, bytes: Buffer): Promise<unknown>;
   approveOrigins(input: { sourceId: string; origins: string[] }): Promise<unknown>;
   activate(input: { sourceId: string }): Promise<unknown>;
-  deactivate(): Promise<unknown>;
+  deactivate(input?: { sourceId?: string }): Promise<unknown>;
+  reorderActive(input: { sourceIds: string[] }): Promise<unknown>;
   testSource(input: { sourceId: string }): Promise<unknown>;
   testAllSources(): Promise<unknown>;
   removeSource(input: { sourceId: string }): Promise<unknown>;
@@ -638,8 +639,15 @@ export class CommandRegistry {
     this.register('sources:activate', async (payload) => this.sources
       ? { ok: true, data: await this.sources.activate({ sourceId: text(record(payload).sourceId) }) }
       : fail('Source host is not available'));
-    this.register('sources:deactivate', async () => this.sources
-      ? { ok: true, data: await this.sources.deactivate() }
+    this.register('sources:deactivate', async (payload) => {
+      if (!this.sources) return fail('Source host is not available');
+      const { sourceId } = record(payload ?? {});
+      return { ok: true, data: await this.sources.deactivate({ sourceId: sourceId === undefined ? undefined : text(sourceId) }) };
+    });
+    this.register('sources:reorderActive', async (payload) => this.sources
+      ? { ok: true, data: await this.sources.reorderActive({
+        sourceIds: requiredStringArray(record(payload).sourceIds, 256),
+      }) }
       : fail('Source host is not available'));
     this.register('sources:testSource', async (payload) => this.sources
       ? { ok: true, data: await this.sources.testSource({ sourceId: text(record(payload).sourceId) }) }

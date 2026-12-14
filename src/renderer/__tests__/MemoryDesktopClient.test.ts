@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryDesktopClient } from '../client/MemoryDesktopClient';
 
 describe('MemoryDesktopClient (DesktopClient contract)', () => {
@@ -6,6 +6,7 @@ describe('MemoryDesktopClient (DesktopClient contract)', () => {
 
   afterEach(() => {
     client?.dispose();
+    vi.unstubAllGlobals();
   });
 
   it('bootstraps in paused state and plays local files even when online source is deactivated', async () => {
@@ -156,7 +157,7 @@ describe('MemoryDesktopClient (DesktopClient contract)', () => {
     }
   });
 
-  it('enforces single-active LX source and requires origin approval before activating imported source', async () => {
+  it('adds an authorized source to the enabled list and supports reordering and targeted deactivation', async () => {
     client = new MemoryDesktopClient({ persist: false });
     const imported = await client.sources.importFromUrl({
       url: 'https://sources.example.com/lx-v2.js',
@@ -175,11 +176,58 @@ describe('MemoryDesktopClient (DesktopClient contract)', () => {
     });
 
     const actOk = await client.sources.activate({ sourceId: imported.data.id });
-    expect(actOk.ok).toBe(true);
-    if (actOk.ok) {
-      const activeSources = actOk.data.sources.filter((s) => s.active);
-      expect(activeSources).toHaveLength(1);
-      expect(activeSources[0].id).toBe(imported.data.id);
-    }
+    if (!actOk.ok) throw new Error(actOk.error.message);
+    expect(actOk.data.sources.filter((s) => s.active).map((s) => s.id)).toEqual(['s_lx_main', imported.data.id]);
+    expect(actOk.data.activeSourceIds).toEqual(['s_lx_main', imported.data.id]);
+    expect(await client.sources.activate({ sourceId: imported.data.id })).toEqual(actOk);
+    expect(await client.sources.reorderActive({ sourceIds: ['s_lx_main', 's_lx_main'] })).toMatchObject({ ok: false });
+    expect(await client.sources.reorderActive({ sourceIds: [imported.data.id, 's_lx_main'] })).toMatchObject({
+      ok: true, data: { activeSourceId: imported.data.id, activeSourceIds: [imported.data.id, 's_lx_main'] },
+    });
+    expect(await client.sources.deactivate({ sourceId: imported.data.id })).toMatchObject({
+      ok: true, data: { activeSourceId: 's_lx_main', activeSourceIds: ['s_lx_main'] },
+    });
+  });
+
+  it('plays through a lower priority source when the preferred one does not cover the platform', async () => {
+    client = new MemoryDesktopClient({ persist: false });
+    const boot = await client.app.bootstrap();
+    if (!boot.ok) throw new Error(boot.error.message);
+    const backup = boot.data.sources.sources.find(({ id }) => id === 's_lx_bak')!;
+    await client.sources.approveOrigins({ sourceId: backup.id, origins: backup.pendingOrigins });
+    await client.sources.activate({ sourceId: backup.id });
+    await client.sources.reorderActive({ sourceIds: [backup.id, 's_lx_main'] });
+    const tx = boot.data.queue.upcoming.find(({ track }) => track.key.kind === 'remote' && track.key.platform === 'tx')!;
+    const playing = await client.player.playTrack({ key: tx.track.key });
+    if (!playing.ok) throw new Error(playing.error.message);
+    expect(playing.data.status).toBe('playing');
+    await client.sources.deactivate({ sourceId: backup.id });
+    expect(await client.app.bootstrap()).toMatchObject({ ok: true, data: { player: playing.data } });
+    await client.sources.deactivate();
+    expect(await client.app.bootstrap()).toMatchObject({ ok: true, data: { player: { status: 'paused' } } });
+  });
+
+  it('reads the old preview selection and restores imported sources in their new priority order', async () => {
+    const stored = new Map([['noramusic.desktop.v1.state', JSON.stringify({ activeSourceId: 's_lx_main' })]]);
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => stored.set(key, value),
+    });
+    client = new MemoryDesktopClient();
+    expect(await client.sources.list()).toMatchObject({
+      ok: true, data: { activeSourceIds: ['s_lx_main'], activeSourceId: 's_lx_main' },
+    });
+    const imported = await client.sources.importFromFile({ fileName: 'backup.js' });
+    if (!imported.ok) throw new Error(imported.error.message);
+    const { id, pendingOrigins } = imported.data;
+    await client.sources.approveOrigins({ sourceId: id, origins: pendingOrigins });
+    await client.sources.activate({ sourceId: id });
+    await client.sources.reorderActive({ sourceIds: [id, 's_lx_main'] });
+    client.dispose();
+    client = new MemoryDesktopClient();
+    expect(await client.sources.list()).toMatchObject({
+      ok: true, data: { activeSourceIds: [id, 's_lx_main'], activeSourceId: id,
+        sources: expect.arrayContaining([expect.objectContaining({ id, active: true })]) },
+    });
   });
 });

@@ -7,6 +7,7 @@ import {
   useSourcesSnapshot,
 } from '../client';
 import { useNavigation } from '../state/NavigationContext';
+import { enabledSources, needsSourcePermission } from '../state/sourceSelection';
 import { useUI } from '../state/UIContext';
 import { ChevRightIcon, GearIcon, PlusIcon } from './Icons';
 import { getImportedPlaylistMeta } from './playlistSourceMeta';
@@ -38,13 +39,13 @@ function getSourceStatus(source?: MusicSourceDTO): {
   if (!source) {
     return {
       health: 'idle',
-      label: '未激活音源',
+      label: '未启用音源',
       subtitle: '点击前往音源设置',
-      title: '切换或管理当前音源',
+      title: '管理音乐源',
     };
   }
   const label = formatSourceLabel(source.short || source.name);
-  if (source.pendingOrigins.length > 0 || source.handshakeStatus === 'needsPermission') {
+  if (needsSourcePermission(source)) {
     return {
       health: 'warning',
       label,
@@ -63,8 +64,22 @@ function getSourceStatus(source?: MusicSourceDTO): {
   return {
     health: 'live',
     label,
-    subtitle: '运行正常 · 点击切换',
-    title: `${source.name}（运行正常，点击切换音源）`,
+    subtitle: '运行正常 · 点击管理',
+    title: `${source.name}（运行正常，点击前往管理）`,
+  };
+}
+
+function getSourcesStatus(sources: MusicSourceDTO[]): ReturnType<typeof getSourceStatus> {
+  if (sources.length < 2) return getSourceStatus(sources[0]);
+  const statuses = sources.map(getSourceStatus);
+  const pending = statuses.filter(({ health }) => health === 'warning').length;
+  const failed = statuses.filter(({ health }) => health === 'error').length;
+  const issues = [pending ? `${pending} 个待授权` : '', failed ? `${failed} 个异常` : ''].filter(Boolean);
+  return {
+    health: failed === sources.length ? 'error' : issues.length ? 'warning' : 'live',
+    label: `已启用 ${sources.length} 个音源`,
+    subtitle: issues.length ? issues.join(' · ') : '运行正常 · 点击管理',
+    title: statuses.map(({ title }) => title).join('\n'),
   };
 }
 
@@ -79,8 +94,7 @@ export const Sidebar: React.FC = () => {
   const storage = useStorage();
   const together = useTogether();
 
-  const activeSource = sourcesSnap.sources.find((s) => s.active && s.supportedInV1);
-  const sourceStatus = getSourceStatus(activeSource);
+  const sourceStatus = getSourcesStatus(enabledSources(sourcesSnap));
   const updateCount = pluginsSnap.plugins.filter((p) => p.installed && p.hasUpdate).length;
   const activeDownloads = storage.downloads.filter(({ status }) => status === 'queued' || status === 'downloading').length;
   const customPlaylists = useMemo(

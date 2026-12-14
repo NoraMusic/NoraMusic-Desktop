@@ -1,12 +1,13 @@
 import type { DesktopError, TrackSummary } from '../../shared';
 import { useDesktopClient, useLibrarySnapshot, usePluginsSnapshot, useSourcesSnapshot, useWindowState } from '../client';
 import { useNavigation } from './NavigationContext';
+import { permissionSource, sourcePermissionModal } from './sourceSelection';
 import { useUI } from './UIContext';
 
 export function useTrackActions() {
   const client = useDesktopClient();
   const { platform } = useWindowState();
-  const { sources, activeSourceId } = useSourcesSnapshot();
+  const sources = useSourcesSnapshot();
   const { plugins } = usePluginsSnapshot();
   const library = useLibrarySnapshot();
   const nav = useNavigation();
@@ -35,11 +36,12 @@ export function useTrackActions() {
         nav.openSettingsTab('plugins', 'store', 'source');
         break;
       case 'grantPermission': {
-        const target = error.targetId ?? activeSourceId;
+        const source = permissionSource(sources, error, track);
+        const target = error.targetId;
         if (target && plugins.some((plugin) => plugin.id === target && plugin.installed)) {
           ui.openModal({ kind: 'pluginPermission', pluginId: target, mode: 'enable' });
-        } else if (target && sources.some((source) => source.id === target)) {
-          ui.openModal({ kind: 'sourcePermission', sourceId: target });
+        } else if (source) {
+          ui.openModal(sourcePermissionModal(source));
         } else {
           nav.openSettingsTab('sources');
         }

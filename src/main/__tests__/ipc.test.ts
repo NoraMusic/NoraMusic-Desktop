@@ -113,6 +113,16 @@ it('restricts legacy preference migration and native playlist import to the main
   }
 });
 
+it('limits source priority changes to valid lists from the main window', () => {
+  const input = { sourceIds: ['com.example.backup', 'primary-source'] };
+  expect(validateIpcRequest('sources:reorderActive', input, trusted).ok).toBe(true);
+  expect(validateIpcRequest('sources:reorderActive', input, { ...trusted, role: 'mini' }).ok).toBe(false);
+  expect(validateIpcRequest('sources:reorderActive', { sourceIds: ['one', 'one'] }, trusted).ok).toBe(false);
+  expect(validateIpcRequest('sources:deactivate', { sourceId: 'com.example.backup' }, trusted).ok).toBe(true);
+  expect(validateIpcRequest('sources:deactivate', undefined, trusted).ok).toBe(true);
+  expect(validateIpcRequest('sources:deactivate', { id: 'com.example.backup' }, trusted).ok).toBe(false);
+});
+
 it('bounds playlist, batch, and authorized-root operations to the main window and rejects path injection', () => {
   const keys = [{ kind: 'local', fileId: 'file-1' }];
   const catalogPlaylist = 'catalog-playlist:qs:7340000000000000000';

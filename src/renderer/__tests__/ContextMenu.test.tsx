@@ -168,13 +168,28 @@ describe('track and playlist context menus', () => {
     await openTrack(track);
     fireEvent.click(screen.getByRole('menuitem', { name: '下载音频' }));
     const option = screen.getByRole('menuitem', { name: /Hi-Res 母带/ });
-    expect(option).toHaveTextContent('未选用音源');
+    expect(option).toHaveTextContent('未启用音源');
     fireEvent.click(option);
     expect(await screen.findByText('尚未安装音乐源插件。')).toBeVisible();
     expect(download).toHaveBeenCalledWith({ key: track.key, quality: 'flac24bit' });
     expect(screen.getByRole('tab', { name: '插件商店' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getAllByRole('button', { name: '音乐源' }).some((button) => button.matches('.src-pill.active'))).toBe(true);
     expect(screen.queryByText(/加入下载队列/)).not.toBeInTheDocument();
+  });
+
+  it('shows downloadable qualities from a lower priority source that supports the track platform', async () => {
+    const client = createClient();
+    const track = await favoriteTrack(client, 'p_cat_qq');
+    const backup = 's_lx_bak';
+    await client.sources.approveOrigins({ sourceId: backup, origins: ['https://mirror.open-lx.example'] });
+    await client.sources.activate({ sourceId: backup });
+    await client.sources.reorderActive({ sourceIds: [backup, 's_lx_main'] });
+    render(<App client={client} />);
+    await screen.findByRole('heading', { name: '为你精选' });
+    await showFavorites();
+    await openTrack(track);
+    fireEvent.click(screen.getByRole('menuitem', { name: '下载音频' }));
+    expect(screen.getByRole('menuitem', { name: /128k 标准/ })).toHaveTextContent(/~[\d.]+ MB|可下载/);
   });
 
   it('wires downloaded and cached rows through the track menu and opens the tasks tab from the badge', async () => {

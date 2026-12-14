@@ -7,6 +7,7 @@ import { useStorage } from '../client/useStorage';
 import { useTogether } from '../client/useTogether';
 import { roomCanManage } from '../../shared/together';
 import { useNavigation } from '../state/NavigationContext';
+import { enabledSources, needsSourcePermission } from '../state/sourceSelection';
 import { useTrackActions } from '../state/useTrackActions';
 import { useUI, type ContextMenuState } from '../state/UIContext';
 import { requireResult } from './LibraryDialogs';
@@ -37,7 +38,7 @@ type QualityVisualState = 'ready' | 'active' | 'done' | 'muted';
 
 function describeQuality(
   track: TrackSummary,
-  source: MusicSourceDTO | undefined,
+  sources: MusicSourceDTO[],
   tasks: DownloadTask[],
   quality: Quality
 ): { text: string; state: QualityVisualState } {
@@ -51,11 +52,14 @@ function describeQuality(
   }
   const complete = completedDownload(tasks, quality);
   if (complete) return { text: complete.quality === quality ? '已下载' : '已下载 · 降级', state: 'done' };
-  if (!source?.supportedInV1) return { text: '未选用音源', state: 'muted' };
-  if (source.handshakeStatus === 'needsPermission') return { text: '待授权', state: 'muted' };
-  if (!source.platforms.includes(track.key.kind === 'remote' ? track.key.platform : '')) return { text: '平台不可用', state: 'muted' };
+  if (!sources.length) return { text: '未启用音源', state: 'muted' };
+  const platform = track.key.kind === 'remote' ? track.key.platform : '';
+  const supported = sources.filter((source) => source.supportedInV1 && source.platforms.includes(platform));
+  if (!supported.length) return { text: '平台不可用', state: 'muted' };
+  const authorized = supported.filter((source) => !needsSourcePermission(source));
+  if (!authorized.length) return { text: '待授权', state: 'muted' };
   const available = QUALITY_ORDER.filter((item) => (!track.qualities?.length || track.qualities.includes(item))
-    && (!source.qualities.length || source.qualities.includes(item)));
+    && authorized.some((source) => source.qualities.includes(item)));
   if (available.includes(quality)) return { text: estimateQualitySize(track.durationMs, quality), state: 'ready' };
   if (available.some((item) => QUALITY_ORDER.indexOf(item) < QUALITY_ORDER.indexOf(quality))) return { text: '可能降级', state: 'muted' };
   return { text: '不可用', state: 'muted' };
@@ -109,7 +113,7 @@ function OpenMenu({ ctx }: { ctx: MenuState }) {
   const settings = useDesktopSettings();
   const storage = useStorage();
   const together = useTogether();
-  const { sources } = useSourcesSnapshot();
+  const sources = enabledSources(useSourcesSnapshot());
   const nav = useNavigation();
   const ui = useUI();
   const { relocate, reportError, revealLabel } = useTrackActions();
@@ -346,7 +350,6 @@ function OpenMenu({ ctx }: { ctx: MenuState }) {
     const artists = [...new Set((track.artists.length ? track.artists : [track.artistText]).map((artist) => artist.trim()).filter(Boolean))];
     const tasks = storage.downloads.filter((task) => task.track.id === track.id);
     const completed = tasks.filter((task) => task.status === 'completed');
-    const source = sources.find((candidate) => candidate.active);
     const setFavorite = async () => {
       const result = await client.library.setFavorite({ key: track.key, favorite: !isFavorite });
       if (!result.ok) reportError(result.error, track);
@@ -395,7 +398,7 @@ function OpenMenu({ ctx }: { ctx: MenuState }) {
             {QUALITY_CHOICES.map((choice) => {
               const active = activeDownload(tasks, choice.value);
               const downloaded = active ? undefined : completedDownload(tasks, choice.value);
-              const status = describeQuality(track, source, tasks, choice.value);
+              const status = describeQuality(track, sources, tasks, choice.value);
               const actual = QUALITY_CHOICES.find((value) => value.value === downloaded?.quality)?.label;
               const title = active ? '查看下载任务' : downloaded ? `${revealLabel} · ${actual}` : `${choice.label} · ${status.text}`;
               const tierCls = choice.value === 'flac24bit' ? ' master' : choice.value === 'flac' ? ' lossless' : '';

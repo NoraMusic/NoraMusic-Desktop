@@ -191,10 +191,10 @@ export class DesktopHost {
       root: join(dataDir, 'sources'), storage: this.storage, library: this.library, catalog: this.catalog, transport, network: this.network, plugins: this.plugins,
       changed: (sources) => { this.runtime.updateSnapshot({ sources }); this.cloud?.subscriptionsChanged(); },
       activeChanged: (change) => {
-        if (change.revokedSourceId) {
-          this.media.revokeSource(change.revokedSourceId);
-          this.storageManager?.cache.revokeSource(change.revokedSourceId);
-          this.storageManager?.downloads.revokeSource(change.revokedSourceId);
+        for (const id of change.revokedSourceIds ?? []) {
+          this.media.revokeSource(id);
+          this.storageManager?.cache.revokeSource(id);
+          this.storageManager?.downloads.revokeSource(id);
         }
         this.playback.sourceChanged(change);
       },
@@ -817,7 +817,8 @@ export class DesktopHost {
         exportedAt, appVersion: app.getVersion(), electron: process.versions.electron,
         platform: process.platform, arch: process.arch, playerStatus: player.status,
         playerError: player.error?.code, localRoots: library.local.roots.length,
-        localTracks: library.local.tracks.length, activeSourceId: sources.activeSourceId, sourceEpoch: sources.sourceEpoch,
+        localTracks: library.local.tracks.length, activeSourceIds: sources.activeSourceIds,
+        activeSourceId: sources.activeSourceId, sourceEpoch: sources.sourceEpoch,
         installedPlugins: plugins.plugins.filter((plugin) => plugin.installed)
           .map(({ id, version, state, lastError }) => ({ id, version, state, error: lastError?.code, traceId: lastError?.traceId })),
       }, null, 2),

@@ -13,6 +13,35 @@ describe('NoraMusic Desktop Frontend (F01 / F02 / F03)', () => {
     vi.unstubAllGlobals();
   });
 
+  it('enables multiple sources in settings, reorders them, and supports both ways of disabling them', async () => {
+    client = new MemoryDesktopClient({ persist: false });
+    render(<App client={client} />);
+    fireEvent.click(await screen.findByRole('button', { name: /LX 主源/ }));
+    const primary = await screen.findByRole('switch', { name: /启用音源：LX 聚合主源/ });
+    const backup = screen.getByRole('switch', { name: '启用音源：LX 公益备用源' });
+    expect(primary).toBeChecked();
+    expect(backup).not.toBeChecked();
+
+    fireEvent.click(backup);
+    fireEvent.click(await screen.findByRole('button', { name: '确认域并启用音源' }));
+    const priority = await screen.findByRole('list', { name: '已启用音源优先级' });
+    expect(within(priority).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      expect.stringContaining('LX 聚合主源'), expect.stringContaining('LX 公益备用源'),
+    ]);
+    expect(screen.getByRole('button', { name: /已启用 2 个音源.*运行正常/ })).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', { name: '上移音源：LX 公益备用源' }));
+    await waitFor(() => expect(within(priority).getAllByRole('listitem')[0]).toHaveTextContent('LX 公益备用源'));
+    fireEvent.click(primary);
+    await waitFor(() => expect(primary).not.toBeChecked());
+    expect(backup).toBeChecked();
+    expect(screen.queryByRole('list', { name: '已启用音源优先级' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '全部停用' }));
+    expect(await screen.findByText('尚未启用在线播放音源')).toBeVisible();
+    expect(backup).not.toBeChecked();
+  });
+
   it('lets a plugin load a visible feed, navigate a custom page and choice, and append a cursor page', async () => {
     client = new MemoryDesktopClient({ persist: false });
     const observe = new Map<Element, IntersectionObserverCallback>();

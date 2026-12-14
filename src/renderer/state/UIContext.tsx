@@ -78,7 +78,7 @@ export type ModalState =
   | { kind: 'trackInfo'; track: TrackSummary }
   | { kind: 'confirmLibraryAction'; title: string; description: string; label: string; confirm: () => Promise<string>; onSuccess?: () => void }
   | { kind: 'pluginDetail'; pluginId: string }
-  | { kind: 'pluginPermission'; pluginId: string; mode: 'enable' | 'update' }
+  | { kind: 'pluginPermission'; pluginId: string; mode: 'enable' | 'update'; activateSourceAfter?: string }
   | { kind: 'pluginImportPreflight'; preflight: PluginImportPreflight }
   | { kind: 'addRepo' }
   | { kind: 'importSource'; initialMode: 'url' | 'file' }

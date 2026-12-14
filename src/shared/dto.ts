@@ -469,9 +469,12 @@ export interface MusicSourceDTO {
   version: string;
   author: string;
   description: string;
-  originType: 'file' | 'url' | 'builtin';
+  originType: 'file' | 'url' | 'builtin' | 'plugin';
   sourceUrl?: string;
   scriptDigest: string;
+  pluginId?: string;
+  pluginState?: PluginRunState;
+  /** Whether the user has enabled this source. */
   active: boolean;
   handshakeStatus: 'untested' | 'ready' | 'needsPermission' | 'failed';
   pendingOrigins: string[];
@@ -483,12 +486,15 @@ export interface MusicSourceDTO {
 
 export interface SourcesSnapshot {
   sources: MusicSourceDTO[];
+  /** Enabled sources in descending playback priority. */
+  activeSourceIds: string[];
+  /** The first enabled source, retained for older readers. */
   activeSourceId: string | null;
   sourceEpoch: number;
   lxImporter?: { pluginId: string; state: PluginRunState; importOnly: boolean };
   protocolMatrix: {
     lxV2: 'supported';
-    ceruV3: 'planned';
+    ceruV3: 'planned' | 'resolveOnly';
   };
 }
 

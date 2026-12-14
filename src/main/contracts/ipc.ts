@@ -107,6 +107,7 @@ export const IPC_CHANNELS = [
   'sources:approveOrigins',
   'sources:activate',
   'sources:deactivate',
+  'sources:reorderActive',
   'sources:testSource',
   'sources:testAllSources',
   'sources:removeSource',
@@ -250,6 +251,17 @@ function validatePayload(channel: IpcChannel, payload: unknown): Result<void> {
     }
     case 'together:dispatch':
       if (!roomAction(payload)) return error('UNKNOWN', '房间操作的参数无效。');
+      break;
+    case 'sources:deactivate':
+      if (payload !== undefined && !fields(payload, ['sourceId'], (v) => v.sourceId === undefined || isBoundedString(v.sourceId, 128))) {
+        return error('UNKNOWN', '音乐源标识无效。');
+      }
+      break;
+    case 'sources:reorderActive':
+      if (!hasOnlyFields(payload, ['sourceIds'], (v) => Array.isArray(v.sourceIds) && v.sourceIds.length <= 256
+        && v.sourceIds.every((id) => isBoundedString(id, 128)) && new Set(v.sourceIds).size === v.sourceIds.length)) {
+        return error('UNKNOWN', '音乐源优先级列表无效。');
+      }
       break;
     case 'queue:enqueueBatch':
       if (!fields(payload, ['keys', 'commandId'], (v) => keyBatch(v.keys) && (v.commandId === undefined || isOpaqueId(v.commandId)))) return badLibraryInput();

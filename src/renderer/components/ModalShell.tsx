@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import type { MusicSourceDTO, MusicSourceTestResult } from '../../shared';
 import {
   useDesktopClient, useDesktopSettings,
   usePlayerSnapshot,
@@ -6,12 +7,85 @@ import {
   useSourcesSnapshot,
 } from '../client';
 import { useNavigation } from '../state/NavigationContext';
+import { sourcePermissionModal } from '../state/sourceSelection';
 import { useUI } from '../state/UIContext';
 import { AiAssistant } from './AiAssistant';
 import { CloudAccountDialog } from './CloudAccountDialog';
-import { CloseIcon } from './Icons';
+import { CheckIcon, CloseIcon, PingIcon } from './Icons';
 import { ExternalPlaylistImportPanel } from './ExternalPlaylistImportPanel';
 import { BatchDownloadDialog, BatchPlaylistDialog, ConfirmLibraryDialog, PlaylistEditDialog, TrackInfoDialog } from './LibraryDialogs';
+
+const SOURCE_DETAIL_PLATFORM_LABELS: Record<string, string> = {
+  wy: '网易云',
+  tx: 'QQ',
+  kg: '酷狗',
+  kw: '酷我',
+  mg: '咪咕',
+  qs: '汽水',
+};
+
+const SOURCE_DETAIL_QUALITY_LABELS: Record<string, string> = {
+  flac24bit: 'Hi-Res',
+  flac: 'FLAC',
+  '320k': '320k',
+  '128k': '128k',
+};
+
+const formatSourceVersion = (version?: string): string => {
+  const trimmed = version?.trim();
+  if (!trimmed) return '';
+  return /^v/i.test(trimmed) ? `v${trimmed.slice(1)}` : `v${trimmed}`;
+};
+
+const formatSourcePlatform = (platform: string): string =>
+  SOURCE_DETAIL_PLATFORM_LABELS[platform.toLowerCase()] ?? platform.toUpperCase();
+
+const formatSourceQuality = (quality: string): string =>
+  SOURCE_DETAIL_QUALITY_LABELS[quality] ?? quality;
+
+const formatHandshakeStatus = (status: MusicSourceDTO['handshakeStatus']): { label: string; tone: 'ok' | 'warn' | 'err' | 'muted' } => {
+  switch (status) {
+    case 'ready':
+      return { label: '已就绪', tone: 'ok' };
+    case 'needsPermission':
+      return { label: '待授权域', tone: 'warn' };
+    case 'failed':
+      return { label: '连接异常', tone: 'err' };
+    default:
+      return { label: '未测试', tone: 'muted' };
+  }
+};
+
+const formatOriginType = (originType: MusicSourceDTO['originType']): string => {
+  switch (originType) {
+    case 'file':
+      return '本地文件导入';
+    case 'url':
+      return 'HTTPS 链接导入';
+    case 'plugin':
+      return '插件音源';
+    case 'builtin':
+      return '内置音源';
+    default:
+      return String(originType);
+  }
+};
+
+const formatLocalTime = (iso?: string): string => {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+};
+
+const getDetailLatencyTone = (lastTest?: MusicSourceTestResult): 'fast' | 'mid' | 'slow' | 'error' => {
+  if (!lastTest) return 'mid';
+  if (lastTest.status === 'failed') return 'error';
+  if (lastTest.latencyMs <= 600) return 'fast';
+  if (lastTest.latencyMs <= 1500) return 'mid';
+  return 'slow';
+};
 
 export const ModalShell: React.FC = () => {
   const client = useDesktopClient();
@@ -35,6 +109,8 @@ export const ModalShell: React.FC = () => {
   const [srcError, setSrcError] = useState('');
   const [clearPluginData, setClearPluginData] = useState(false);
   const [eqPresetName, setEqPresetName] = useState('');
+  const [detailTesting, setDetailTesting] = useState(false);
+  const [digestCopied, setDigestCopied] = useState(false);
 
   const modal = ui.modal;
 
@@ -56,6 +132,10 @@ export const ModalShell: React.FC = () => {
     }
     if (modal.kind === 'pluginDetail') {
       setClearPluginData(false);
+    }
+    if (modal.kind === 'sourceDetail') {
+      setDetailTesting(false);
+      setDigestCopied(false);
     }
     if (modal.kind === 'saveEqPreset') setEqPresetName('');
   }, [modal]);
@@ -298,6 +378,14 @@ export const ModalShell: React.FC = () => {
               grantedPermissionKeys: p.permissions.map((g) => g.key),
             });
             if (res.ok) {
+              if (modal.activateSourceAfter) {
+                const activated = await client.sources.activate({ sourceId: modal.activateSourceAfter });
+                if (!activated.ok) {
+                  ui.closeModal();
+                  ui.showToast(activated.error.message);
+                  return;
+                }
+              }
               ui.closeModal();
               ui.showToast(`已授权并启用「${p.name}」`);
             } else {
@@ -897,14 +985,14 @@ export const ModalShell: React.FC = () => {
                       if (actRes.error.action !== 'grantPermission') ui.closeModal();
                       return;
                     }
-                    ui.showToast(`已授权并选用「${src.name}」`);
+                    ui.showToast(`已授权并启用「${src.name}」`);
                   } else {
                     ui.showToast(`已确认「${src.name}」网络域授权`);
                   }
                   ui.closeModal();
                 }}
               >
-                {modal.activateAfter ? '确认域并激活音源' : '确认域授权'}
+                {modal.activateAfter ? '确认域并启用音源' : '确认域授权'}
               </button>
             </div>
           </>
@@ -914,53 +1002,201 @@ export const ModalShell: React.FC = () => {
       case 'sourceDetail': {
         const src = sourcesSnap.sources.find((s) => s.id === modal.sourceId);
         if (!src) return null;
+        const priority = sourcesSnap.activeSourceIds.indexOf(src.id) + 1;
+        const versionText = formatSourceVersion(src.version);
+        const handshake = formatHandshakeStatus(src.handshakeStatus);
+        const pingTone = src.lastTest ? getDetailLatencyTone(src.lastTest) : undefined;
+        const handleCopyDigest = async () => {
+          try {
+            await navigator.clipboard.writeText(src.scriptDigest);
+            setDigestCopied(true);
+            ui.showToast('已复制脚本摘要');
+            window.setTimeout(() => setDigestCopied(false), 1800);
+          } catch {
+            ui.showToast('复制失败，请手动选择复制');
+          }
+        };
+        const handleTestDetailSource = async () => {
+          if (detailTesting) return;
+          setDetailTesting(true);
+          try {
+            const res = await client.sources.testSource({ sourceId: src.id });
+            if (res.ok && res.data.lastTest) {
+              ui.showToast(`${src.short || src.name}：${res.data.lastTest.message}`);
+            } else if (!res.ok) {
+              ui.showToast(res.error.message);
+            }
+          } finally {
+            setDetailTesting(false);
+          }
+        };
         return (
           <>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <h3 style={{ margin: 0, fontSize: 16 }}>{src.name}</h3>
+            <div className="src-detail-head">
+              <div className="src-detail-title-wrap">
+                <span className={`src-eng-badge ${src.protocol === 'lx' ? 'lx' : 'ceru'}`} aria-hidden="true">
+                  {src.protocol === 'lx' ? 'LX' : '澜音'}
+                </span>
+                <div className="src-detail-title-col">
+                  <h3 className="src-detail-title">{src.name}</h3>
+                  <div className="src-detail-badges">
+                    <span className={`src-detail-pill ${priority ? 'active' : 'muted'}`}>
+                      {priority ? `已启用 · 优先级 ${priority}` : '未启用'}
+                    </span>
+                    <span className="mini-tag">
+                      {src.protocol.toUpperCase()}
+                      {versionText ? ` · ${versionText}` : ''}
+                    </span>
+                    <span className={`src-detail-pill ${handshake.tone}`}>
+                      <span className="src-live-dot" />
+                      {handshake.label}
+                    </span>
+                  </div>
+                </div>
+              </div>
               <button type="button" className="ic-btn" onClick={ui.closeModal} aria-label="关闭弹窗">
                 <CloseIcon size={14} />
               </button>
             </div>
-            <p style={{ margin: '8px 0 12px', fontSize: 12.5, color: 'var(--text-2)' }}>
-              {src.description}
-            </p>
-            <div className="perm-box">
-              <div style={{ fontSize: 12 }}>
-                协议：<strong>{src.protocol.toUpperCase()}</strong> · 版本：
-                <span className="mono">v{src.version}</span> · 握手状态：{src.handshakeStatus}
+
+            {src.description && (
+              <p className="src-detail-desc">{src.description}</p>
+            )}
+
+            <div className="src-detail-card">
+              <div className="src-detail-row">
+                <span className="src-detail-label">支持音质</span>
+                <div className="src-chip-row">
+                  {src.qualities.map((q) => (
+                    <span key={q} className={`src-q-tag ${q === 'flac24bit' ? 'hi' : ''}`}>
+                      {formatSourceQuality(q)}
+                    </span>
+                  ))}
+                </div>
               </div>
-              <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-3)' }}>
-                摘要：{src.scriptDigest}
+
+              <div className="src-detail-row">
+                <span className="src-detail-label">支持平台</span>
+                <div className="src-chip-row">
+                  {src.platforms.map((pl) => (
+                    <span
+                      key={pl}
+                      className="src-platform-pill"
+                      title={`${formatSourcePlatform(pl)} (${pl})`}
+                    >
+                      {formatSourcePlatform(pl)}
+                    </span>
+                  ))}
+                </div>
               </div>
-              <div style={{ fontSize: 12 }}>
-                支持平台：{src.platforms.join(' / ')} · 音质：{src.qualities.join(' / ')}
+
+              <div className="src-detail-meta-grid">
+                <div className="src-detail-meta-item">
+                  <span className="src-detail-label">来源方式</span>
+                  <span className="src-detail-val">{formatOriginType(src.originType)}</span>
+                </div>
+                {src.author && (
+                  <div className="src-detail-meta-item">
+                    <span className="src-detail-label">作者</span>
+                    <span className="src-detail-val">{src.author}</span>
+                  </div>
+                )}
               </div>
-              {src.lastTest && (
-                <div style={{ fontSize: 12, color: 'var(--text-2)' }}>
-                  最近测试：{src.lastTest.message}（{src.lastTest.testedAt}）
+
+              {src.sourceUrl && (
+                <div className="src-detail-row">
+                  <span className="src-detail-label">脚本链接</span>
+                  <div className="src-detail-code mono">{src.sourceUrl}</div>
+                </div>
+              )}
+
+              {(src.approvedOrigins.length > 0 || src.pendingOrigins.length > 0) && (
+                <div className="src-detail-row">
+                  <span className="src-detail-label">授权域名</span>
+                  <div className="src-chip-row">
+                    {src.approvedOrigins.map((origin) => (
+                      <span key={`ok-${origin}`} className="src-detail-origin mono">
+                        {origin}
+                      </span>
+                    ))}
+                    {src.pendingOrigins.map((origin) => (
+                      <span key={`pending-${origin}`} className="src-detail-origin pending mono">
+                        待确认 · {origin}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="src-detail-row">
+                <div className="src-detail-row-top">
+                  <span className="src-detail-label">脚本摘要 (SHA-256)</span>
+                  <button
+                    type="button"
+                    className="src-detail-copy-btn"
+                    onClick={() => void handleCopyDigest()}
+                  >
+                    {digestCopied ? (
+                      <>
+                        <CheckIcon size={11} />
+                        <span>已复制</span>
+                      </>
+                    ) : (
+                      <span>复制</span>
+                    )}
+                  </button>
+                </div>
+                <div className="src-detail-code mono">{src.scriptDigest}</div>
+              </div>
+
+              {src.lastTest && pingTone && (
+                <div className="src-detail-probe">
+                  <div className="src-detail-probe-top">
+                    <span className="src-detail-label">最近测试</span>
+                    <span className={`src-ping ${pingTone} mono`}>
+                      {src.lastTest.status === 'failed' ? '异常' : `${src.lastTest.latencyMs}ms`}
+                    </span>
+                  </div>
+                  <div className={`src-detail-probe-msg ${pingTone === 'error' ? 'error' : ''}`}>
+                    {src.lastTest.message}
+                  </div>
+                  {src.lastTest.testedAt && (
+                    <div className="src-detail-probe-time mono">
+                      {formatLocalTime(src.lastTest.testedAt)}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
-              {src.pendingOrigins.length > 0 && (
-                <button
-                  type="button"
-                  className="btn primary"
-                  onClick={() =>
-                    ui.openModal({
-                      kind: 'sourcePermission',
-                      sourceId: src.id,
-                      activateAfter: false,
-                    })
-                  }
-                >
-                  确认待授权域
+
+            <div className="src-detail-foot">
+              <div className="src-detail-foot-l">
+                {src.supportedInV1 && (
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={detailTesting}
+                    onClick={() => void handleTestDetailSource()}
+                  >
+                    <PingIcon size={13} />
+                    <span>{detailTesting ? '测试中…' : '测试音源'}</span>
+                  </button>
+                )}
+              </div>
+              <div className="src-detail-foot-r">
+                {src.pendingOrigins.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={() => ui.openModal(sourcePermissionModal(src))}
+                  >
+                    {src.originType === 'plugin' ? '确认插件权限' : '确认待授权域'}
+                  </button>
+                )}
+                <button type="button" className="btn" onClick={ui.closeModal}>
+                  关闭
                 </button>
-              )}
-              <button type="button" className="btn" onClick={ui.closeModal}>
-                关闭
-              </button>
+              </div>
             </div>
           </>
         );
@@ -1045,7 +1281,7 @@ export const ModalShell: React.FC = () => {
     >
       <div
         id="modal-body"
-        className="modal-card lg-surface"
+        className={`modal-card lg-surface${modal.kind === 'sourceDetail' ? ' modal-card--source-detail' : ''}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby={['editPlaylist', 'batchPlaylist', 'batchDownload', 'confirmLibraryAction', 'trackInfo'].includes(modal.kind)

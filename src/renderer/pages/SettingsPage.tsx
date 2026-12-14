@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import type { DesktopSettings, PluginKind, Quality } from '../../shared';
+import type { DesktopSettings, MusicSourceDTO, MusicSourceTestResult, PluginKind, Quality, Result, SourcesSnapshot } from '../../shared';
 import {
   useDesktopClient,
   useDesktopSettings,
@@ -20,6 +20,7 @@ import {
 import { BACKGROUND_PRESETS } from '../../shared/settings';
 import { usePlayerSnapshot } from '../client';
 import { useUI } from '../state/UIContext';
+import { enabledSources, sourcePermissionModal } from '../state/sourceSelection';
 import { AudioSettingsPanel } from './settings/AudioSettingsPanel';
 import {
   AiSettingsPanel,
@@ -64,6 +65,42 @@ const QUALITY_OPTIONS: Array<{ value: Quality; label: string; desc: string }> = 
   { value: '128k', label: '128k', desc: '标准流畅' },
 ];
 
+const SOURCE_PLATFORM_LABELS: Record<string, string> = {
+  wy: '网易云',
+  tx: 'QQ',
+  kg: '酷狗',
+  kw: '酷我',
+  mg: '咪咕',
+  qs: '汽水',
+};
+
+const SOURCE_QUALITY_LABELS: Record<string, string> = {
+  flac24bit: 'Hi-Res',
+  flac: 'FLAC',
+  '320k': '320k',
+  '128k': '128k',
+};
+
+const formatSourceVersion = (version?: string): string => {
+  const trimmed = version?.trim();
+  if (!trimmed) return '';
+  return /^v/i.test(trimmed) ? `v${trimmed.slice(1)}` : `v${trimmed}`;
+};
+
+const formatSourcePlatform = (platform: string): string =>
+  SOURCE_PLATFORM_LABELS[platform.toLowerCase()] ?? platform.toUpperCase();
+
+const formatSourceQuality = (quality: string): string =>
+  SOURCE_QUALITY_LABELS[quality] ?? quality;
+
+const getLatencyTone = (lastTest?: MusicSourceTestResult): 'fast' | 'mid' | 'slow' | 'error' => {
+  if (!lastTest) return 'mid';
+  if (lastTest.status === 'failed') return 'error';
+  if (lastTest.latencyMs <= 600) return 'fast';
+  if (lastTest.latencyMs <= 1500) return 'mid';
+  return 'slow';
+};
+
 export const SettingsPage: React.FC = () => {
   const client = useDesktopClient();
   const settings = useDesktopSettings();
@@ -77,6 +114,8 @@ export const SettingsPage: React.FC = () => {
   const ui = useUI();
 
   const [testingAllSources, setTestingAllSources] = useState(false);
+  const [testingSourceId, setTestingSourceId] = useState<string | null>(null);
+  const [changingSources, setChangingSources] = useState(false);
   const [syncingOfficialStore, setSyncingOfficialStore] = useState(false);
   const [pluginActionId, setPluginActionId] = useState<string>();
   const { pluginCategory, pluginQuery, setPluginCategory, setPluginQuery } = nav;
@@ -1092,22 +1131,27 @@ export const SettingsPage: React.FC = () => {
   };
 
   const renderSourcesPanel = () => {
-    const { lxImporter, sources } = sourcesSnap;
-    const activeSrc = sources.find((s) => s.active);
+    const { lxImporter, sources, activeSourceIds } = sourcesSnap;
+    const active = enabledSources(sourcesSnap);
+    const activeSrc = active.length === 1 ? active[0] : undefined;
+    const highestQuality = QUALITY_OPTIONS.find(({ value }) => active.some((s) => s.qualities.includes(value)))?.value;
+    const platforms = [...new Set(active.flatMap((s) => s.platforms))];
     const canImport = lxImporter?.state === 'ready';
-    const importOnly = lxImporter?.importOnly === true;
+    const onlyLxScripts = lxImporter?.importOnly && sources.every((s) => s.originType !== 'plugin');
 
-    if (importOnly && !canImport) {
-      return (
+    const importerNotice = lxImporter?.importOnly && !canImport ? (
         <section aria-label="洛雪音源">
           <div className="set-sec-head">
             <span className="set-group-title">洛雪音源</span>
           </div>
-          <div className="plug-empty">
+          <div className="plug-empty src-empty">
+            <div className="src-empty-icon" aria-hidden="true">
+              <SignalIcon size={22} />
+            </div>
             <strong className="set-row-title">
               {lxImporter.state === 'installedDisabled' ? '洛雪音源插件未启用' : '洛雪音源插件暂不可用'}
             </strong>
-            <div>启用插件后，可以导入自己的洛雪自定义音源。</div>
+            <div className="src-empty-desc">启用插件后，可以导入并管理自己的洛雪自定义音源。</div>
             {lxImporter.state === 'installedDisabled' ? (
               <button
                 type="button"
@@ -1126,23 +1170,23 @@ export const SettingsPage: React.FC = () => {
             )}
           </div>
         </section>
-      );
-    }
+    ) : null;
 
     if (!canImport && sources.length === 0) {
-      return (
+      return importerNotice ?? (
         <section>
           <div className="set-sec-head">
             <span className="set-group-title">音乐源管理</span>
-            <span style={{ fontSize: 11.5, color: 'var(--text-3)' }}>
+            <span className="src-sec-hint">
               安装插件后启用在线音源管理；本地资料库随时可用
             </span>
           </div>
-          <div className="plug-empty">
-            <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-1)' }}>
-              尚未安装音乐源插件
+          <div className="plug-empty src-empty">
+            <div className="src-empty-icon" aria-hidden="true">
+              <SignalIcon size={22} />
             </div>
-            <div>
+            <div className="src-empty-title">尚未安装音乐源插件</div>
+            <div className="src-empty-desc">
               前往插件中心安装音乐源插件，即可在此处管理在线播放音源。
             </div>
             <button
@@ -1157,18 +1201,50 @@ export const SettingsPage: React.FC = () => {
       );
     }
 
-    const handleActivateSource = async (sourceId: string) => {
-      const res = await client.sources.activate({ sourceId });
-      if (res.ok) {
-        const s = res.data.sources.find((x) => x.id === sourceId);
-        ui.showToast(`已选用「${s?.name ?? ''}」`);
-      } else if (res.error.action === 'grantPermission') {
-        ui.openModal({ kind: 'sourcePermission', sourceId, activateAfter: true });
-      } else if (res.error.action === 'openPlugins') {
-        nav.openSettingsTab('plugins', 'installed');
-        ui.showToast(res.error.message);
-      } else {
-        ui.showToast(res.error.message);
+    const changeSources = async (
+      apply: () => Promise<Result<SourcesSnapshot>>, message?: string, enabling?: MusicSourceDTO,
+    ) => {
+      if (changingSources) return;
+      setChangingSources(true);
+      try {
+        const result = await apply();
+        if (result.ok) {
+          if (message) ui.showToast(message);
+        } else if (enabling && result.error.action === 'grantPermission') {
+          ui.openModal(sourcePermissionModal(enabling, true));
+        } else {
+          if (result.error.action === 'openPlugins') nav.openSettingsTab('plugins', 'installed');
+          if (result.error.code !== 'CANCELLED') ui.showToast(result.error.message);
+        }
+      } finally {
+        setChangingSources(false);
+      }
+    };
+
+    const toggleSource = (source: MusicSourceDTO) => source.active
+      ? changeSources(() => client.sources.deactivate({ sourceId: source.id }), `已停用「${source.name}」`)
+      : changeSources(() => client.sources.activate({ sourceId: source.id }), `已启用「${source.name}」`, source);
+
+    const moveSource = (index: number, direction: -1 | 1) => {
+      const sourceIds = [...activeSourceIds];
+      const target = index + direction;
+      if (!sourceIds[index] || target < 0 || target >= sourceIds.length) return;
+      [sourceIds[index], sourceIds[target]] = [sourceIds[target], sourceIds[index]];
+      return changeSources(() => client.sources.reorderActive({ sourceIds }));
+    };
+
+    const handleTestSource = async (source: (typeof sources)[number]) => {
+      if (testingSourceId === source.id || testingAllSources) return;
+      setTestingSourceId(source.id);
+      try {
+        const res = await client.sources.testSource({ sourceId: source.id });
+        if (res.ok && res.data.lastTest) {
+          ui.showToast(`${source.short || source.name}：${res.data.lastTest.message}`);
+        } else if (!res.ok) {
+          ui.showToast(res.error.message);
+        }
+      } finally {
+        setTestingSourceId((prev) => (prev === source.id ? null : prev));
       }
     };
 
@@ -1179,56 +1255,25 @@ export const SettingsPage: React.FC = () => {
         onClick={() => ui.openModal({ kind: 'importSource', initialMode: 'file' })}
       >
         <PlusIcon size={13} />
-        {importOnly ? '导入洛雪音源' : '导入 LX 脚本'}
+        {lxImporter?.importOnly ? '导入洛雪音源' : '导入 LX 脚本'}
       </button>
     );
+
+    const activeVersion = activeSrc ? formatSourceVersion(activeSrc.version) : '';
+    const activeTone = activeSrc?.lastTest ? getLatencyTone(activeSrc.lastTest) : undefined;
+    const isTestingActive = Boolean(activeSrc && (testingSourceId === activeSrc.id || testingAllSources));
 
     return (
       <>
         <section>
-          <div className="set-sec-head">
-            <span className="set-group-title">{importOnly ? '洛雪音源' : '当前在线播放音源'}</span>
-          </div>
-
-          {activeSrc ? (
-            <div className="src-hero">
-              <div className="src-hero-l">
-                <div className="src-hero-icon">
-                  <SignalIcon size={20} />
-                </div>
-                <div className="src-hero-meta">
-                  <div className="src-hero-title-row">
-                    <span className="src-hero-name">{activeSrc.name}</span>
-                    {activeSrc.lastTest && (
-                      <span
-                        className={`src-live-pill ${activeSrc.lastTest.latencyMs > 70 ? 'slow' : ''}`}
-                      >
-                        <span className="src-live-dot" />
-                        <span className="mono">{activeSrc.lastTest.latencyMs}ms</span>
-                      </span>
-                    )}
-                    <span className="mini-tag">
-                      {activeSrc.protocol.toUpperCase()} · v{activeSrc.version}
-                    </span>
-                  </div>
-                  <div className="src-hero-sub">
-                    <span>音质：{activeSrc.qualities.join(' / ')}</span>
-                    <span>·</span>
-                    <span>平台：{activeSrc.platforms.join(' / ')}</span>
-                    {activeSrc.lastTest && (
-                      <>
-                        <span>·</span>
-                        <span>{activeSrc.lastTest.message}</span>
-                      </>
-                    )}
-                  </div>
-                </div>
-              </div>
-              <div className="src-hero-acts">
-                {sources.length > 1 && <button
+          <div className="set-sec-head src-sec-head">
+            <span className="set-group-title">已启用音源</span>
+            <div className="src-sec-acts">
+              {sources.length > 1 && (
+                <button
                   type="button"
                   className="btn"
-                  disabled={testingAllSources}
+                  disabled={testingAllSources || testingSourceId !== null}
                   onClick={async () => {
                     setTestingAllSources(true);
                     try {
@@ -1241,157 +1286,320 @@ export const SettingsPage: React.FC = () => {
                 >
                   <PingIcon size={13} />
                   <span>{testingAllSources ? '测试中…' : '全部测试'}</span>
-                </button>}
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={async () => {
-                    const result = await client.sources.deactivate();
-                    ui.showToast(result.ok ? '已停用当前音源' : result.error.message);
-                  }}
-                >
-                  停用
                 </button>
-                {canImport && importButton}
+              )}
+              {canImport && importButton}
+            </div>
+          </div>
+
+          {activeSrc ? (
+            <div className="src-hero">
+              <div className="src-hero-top">
+                <div className="src-hero-l">
+                  <div className="src-hero-icon" aria-hidden="true">
+                    <SignalIcon size={20} />
+                  </div>
+                  <div className="src-hero-meta">
+                    <div className="src-hero-title-row">
+                      <span className="src-hero-name">{activeSrc.name}</span>
+                      <span className="src-hero-status">
+                        <span className="src-live-dot" />
+                        运行中
+                      </span>
+                      <span className="mini-tag">
+                        {activeSrc.protocol.toUpperCase()}
+                        {activeVersion ? ` · ${activeVersion}` : ''}
+                      </span>
+                      {activeSrc.lastTest && activeTone && (
+                        <span className={`src-live-pill ${activeTone}`}>
+                          <span className="src-live-dot" />
+                          <span className="mono">
+                            {activeSrc.lastTest.status === 'failed'
+                              ? '探测异常'
+                              : `${activeSrc.lastTest.latencyMs}ms`}
+                          </span>
+                        </span>
+                      )}
+                    </div>
+                    {activeSrc.description && (
+                      <div className="src-hero-desc">{activeSrc.description}</div>
+                    )}
+                  </div>
+                </div>
+                <div className="src-hero-acts">
+                  {activeSrc.supportedInV1 && (
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={isTestingActive}
+                      onClick={() => void handleTestSource(activeSrc)}
+                    >
+                      <PingIcon size={13} />
+                      <span>{isTestingActive ? '测试中…' : '测试'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => ui.openModal({ kind: 'sourceDetail', sourceId: activeSrc.id })}
+                  >
+                    <GearIcon size={13} />
+                    <span>详情</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn src-stop-btn"
+                    disabled={changingSources}
+                    onClick={() => void changeSources(() => client.sources.deactivate(), '已停用全部音源')}
+                  >
+                    全部停用
+                  </button>
+                </div>
+              </div>
+
+              <div className="src-hero-grid">
+                <div className="src-hero-cell">
+                  <span className="src-hero-label">支持音质</span>
+                  <div className="src-chip-row">
+                    {activeSrc.qualities.map((q) => (
+                      <span key={q} className={`src-q-tag ${q === 'flac24bit' ? 'hi' : ''}`}>
+                        {formatSourceQuality(q)}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+                <div className="src-hero-cell">
+                  <span className="src-hero-label">支持平台</span>
+                  <div className="src-chip-row">
+                    {activeSrc.platforms.map((pl) => (
+                      <span
+                        key={pl}
+                        className="src-platform-pill"
+                        title={`${formatSourcePlatform(pl)} (${pl})`}
+                      >
+                        {formatSourcePlatform(pl)}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+                {activeSrc.lastTest && (
+                  <div className="src-hero-cell src-hero-cell-status">
+                    <span className="src-hero-label">最近探测</span>
+                    <span
+                      className={`src-hero-probe ${activeTone === 'error' ? 'error' : ''}`}
+                      title={activeSrc.lastTest.message}
+                    >
+                      {activeSrc.lastTest.message}
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : active.length > 1 ? (
+            <div className="src-hero">
+              <div className="src-hero-top">
+                <div className="src-hero-l">
+                  <div className="src-hero-icon" aria-hidden="true"><SignalIcon size={20} /></div>
+                  <div className="src-hero-meta">
+                    <span className="src-hero-name">已启用 {active.length} 个音源</span>
+                    <span className="src-sec-hint">按优先级尝试，失败时自动使用下一音源</span>
+                  </div>
+                </div>
+                <button type="button" className="btn src-stop-btn" disabled={changingSources}
+                  onClick={() => void changeSources(() => client.sources.deactivate(), '已停用全部音源')}>
+                  全部停用
+                </button>
+              </div>
+              <ol className="src-chip-row src-priority-list" aria-label="已启用音源优先级">
+                {active.map((source, index) => (
+                  <li key={source.id} className="src-priority-chip" title={source.name}>
+                    <span className="mono" aria-hidden="true">{index + 1}</span>
+                    <span className="ellipsis">{source.name}</span>
+                  </li>
+                ))}
+              </ol>
+              <div className="src-hero-grid">
+                <div className="src-hero-cell">
+                  <span className="src-hero-label">最高音质</span>
+                  <div className="src-chip-row">
+                    <span className={`src-q-tag ${highestQuality === 'flac24bit' ? 'hi' : ''}`}>
+                      {highestQuality ? formatSourceQuality(highestQuality) : '未声明'}
+                    </span>
+                  </div>
+                </div>
+                <div className="src-hero-cell">
+                  <span className="src-hero-label">支持平台</span>
+                  <div className="src-chip-row">
+                    {platforms.map((platform) => (
+                      <span className="src-platform-pill" key={platform}>{formatSourcePlatform(platform)}</span>
+                    ))}
+                  </div>
+                </div>
               </div>
             </div>
           ) : (
-            <div className="plug-empty">
-              <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-1)' }}>
-                {importOnly && !sources.length ? '尚未导入洛雪音源' : '尚未选用在线播放音源'}
+            <div className="plug-empty src-empty">
+              <div className="src-empty-icon" aria-hidden="true">
+                <SignalIcon size={22} />
               </div>
-              <div>
-                {importOnly && !sources.length
-                  ? '导入本地 .js 文件或粘贴 HTTPS 脚本链接。'
-                  : '请从下方列表选用音源。'}
+              <div className="src-empty-title">
+                {onlyLxScripts && !sources.length ? '尚未导入洛雪音源' : '尚未启用在线播放音源'}
               </div>
-              {canImport && importButton}
+              <div className="src-empty-desc">
+                {onlyLxScripts && !sources.length
+                  ? '导入本地 .js 文件或粘贴 HTTPS 脚本链接，即可开始在线播放。'
+                  : '打开下方的音源开关即可启用。'}
+              </div>
             </div>
           )}
         </section>
 
-        {sources.length > 0 && <section>
-          <div className="set-sec-head">
-            <span className="set-group-title">{importOnly ? '已导入的洛雪音源' : '可管理的音源'}</span>
-          </div>
-
-          <div className="set-card">
-            {sources.map((s) => (
-              <div key={s.id} className={`src-row ${s.active ? 'active' : ''}`}>
-                <button
-                  type="button"
-                  className="src-row-l src-row-select"
-                  aria-label={`选用音源：${s.name}`}
-                  aria-pressed={s.active}
-                  onClick={() => { if (!s.active) void handleActivateSource(s.id); }}
-                >
-                  <span className={`radio-dot ${s.active ? 'on' : ''}`} aria-hidden="true" />
-                  <span className={`src-eng-badge ${s.protocol === 'lx' ? 'lx' : 'ceru'}`} aria-hidden="true">
-                    {s.protocol === 'lx' ? 'LX' : '澜音'}
-                  </span>
-                  <span className="src-row-info">
-                    <span className="src-row-head">
-                      <span className="set-row-title">{s.name}</span>
-                      {s.active && <span className="src-active-tag">使用中</span>}
-                      {!s.supportedInV1 && <span className="roadmap-pill">后续规划</span>}
-                      {s.pendingOrigins.length > 0 && (
-                        <span className="local-missing-badge">待确认域</span>
-                      )}
-                      <span className="mono" style={{ fontSize: 11, color: 'var(--text-3)' }}>
-                        v{s.version}
-                      </span>
-                    </span>
-                    {s.description && <span className="src-row-desc">{s.description}</span>}
-                    <span className="src-row-tags">
-                      {s.qualities.map((q) => (
-                        <span key={q} className={`src-q-tag ${q === 'flac24bit' ? 'hi' : ''}`}>
-                          {q}
-                        </span>
-                      ))}
-                      {s.platforms.map((pl) => (
-                        <span key={pl} className="mini-tag" style={{ fontSize: 10.5, padding: '1px 6px' }}>
-                          {pl}
-                        </span>
-                      ))}
-                      {s.lastTest && (
-                        <span style={{ fontSize: 11, color: 'var(--text-3)' }}>
-                          · {s.lastTest.message}
-                        </span>
-                      )}
-                    </span>
-                  </span>
-                </button>
-
-                <div className="src-row-r">
-                  {s.lastTest && (
-                    <span
-                      className={`src-ping ${s.lastTest.latencyMs <= 50 ? 'fast' : 'mid'} mono`}
-                    >
-                      {s.lastTest.latencyMs}ms
-                    </span>
-                  )}
-                  <div className="src-row-acts">
-                    {s.pendingOrigins.length > 0 && (
-                      <button
-                        type="button"
-                        className="btn"
-                        style={{ padding: '4px 9px', fontSize: 11.5 }}
-                        onClick={() =>
-                          ui.openModal({
-                            kind: 'sourcePermission',
-                            sourceId: s.id,
-                            activateAfter: false,
-                          })
-                        }
-                      >
-                        确认域
-                      </button>
-                    )}
-                    {s.supportedInV1 && (
-                      <button
-                        type="button"
-                        className="src-ic-btn"
-                        title="测试此音源握手与解址"
-                        aria-label={`测试音源：${s.name}`}
-                        onClick={async () => {
-                          const res = await client.sources.testSource({ sourceId: s.id });
-                          if (res.ok && res.data.lastTest) {
-                            ui.showToast(`${s.short}：${res.data.lastTest.message}`);
-                          } else if (!res.ok) ui.showToast(res.error.message);
-                        }}
-                      >
-                        <PingIcon size={13} />
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="src-ic-btn"
-                      title="音源详情与授权域"
-                      aria-label={`音源详情：${s.name}`}
-                      onClick={() => ui.openModal({ kind: 'sourceDetail', sourceId: s.id })}
-                    >
-                      <GearIcon size={13} />
-                    </button>
-                    {s.originType !== 'builtin' && (
-                      <button
-                        type="button"
-                        className="src-ic-btn danger"
-                        title="移除此音源"
-                        aria-label={`移除音源：${s.name}`}
-                        onClick={async () => {
-                          const result = await client.sources.removeSource({ sourceId: s.id });
-                          ui.showToast(result.ok ? `已移除「${s.name}」` : result.error.message);
-                        }}
-                      >
-                        <TrashIcon size={13} />
-                      </button>
-                    )}
-                  </div>
-                </div>
+        {importerNotice}
+        {sources.length > 0 && (
+          <section>
+            <div className="set-sec-head">
+              <div className="src-sec-title-wrap">
+                <span className="set-group-title">{onlyLxScripts ? '已导入的洛雪音源' : '可管理的音源'}</span>
+                <span className="src-count-pill mono">{sources.length}</span>
               </div>
-            ))}
-          </div>
-        </section>}
+              <span className="src-sec-hint">可同时启用多个音源</span>
+            </div>
+
+            <div className="set-card src-list-card">
+              {[...active, ...sources.filter((s) => !s.active)].map((s) => {
+                const versionText = formatSourceVersion(s.version);
+                const pingTone = s.lastTest ? getLatencyTone(s.lastTest) : undefined;
+                const isTestingThis = testingSourceId !== null || testingAllSources;
+                const priority = activeSourceIds.indexOf(s.id);
+
+                return (
+                  <div key={s.id} className={`src-row ${s.active ? 'active' : ''}`}>
+                    <div className="src-row-l">
+                      <button type="button" role="switch" className={`switch src-enable-switch ${s.active ? 'on' : ''}`}
+                        aria-label={`启用音源：${s.name}`} aria-checked={s.active} disabled={changingSources || !s.supportedInV1}
+                        onClick={() => void toggleSource(s)} />
+                      <span className={`src-eng-badge ${s.protocol === 'lx' ? 'lx' : 'ceru'}`} aria-hidden="true">
+                        {s.protocol === 'lx' ? 'LX' : '澜音'}
+                      </span>
+                      <span className="src-row-info">
+                        <span className="src-row-head">
+                          <span className="set-row-title">{s.name}</span>
+                          {s.active && <span className="src-active-tag">优先级 {priority + 1}</span>}
+                          {!s.supportedInV1 && <span className="roadmap-pill">后续规划</span>}
+                          {s.pendingOrigins.length > 0 && (
+                            <span className="local-missing-badge">待确认域</span>
+                          )}
+                          {versionText && (
+                            <span className="src-ver-tag mono">{versionText}</span>
+                          )}
+                        </span>
+                        {s.description && <span className="src-row-desc">{s.description}</span>}
+                        <span className="src-row-tags">
+                          <span className="src-tag-group">
+                            {s.qualities.map((q) => (
+                              <span key={q} className={`src-q-tag ${q === 'flac24bit' ? 'hi' : ''}`}>
+                                {formatSourceQuality(q)}
+                              </span>
+                            ))}
+                          </span>
+                          {s.qualities.length > 0 && s.platforms.length > 0 && (
+                            <span className="src-tag-divider" aria-hidden="true" />
+                          )}
+                          <span className="src-tag-group">
+                            {s.platforms.map((pl) => (
+                              <span
+                                key={pl}
+                                className="src-platform-pill"
+                                title={`${formatSourcePlatform(pl)} (${pl})`}
+                              >
+                                {formatSourcePlatform(pl)}
+                              </span>
+                            ))}
+                          </span>
+                        </span>
+                        {s.lastTest && (
+                          <span
+                            className={`src-row-probe ${pingTone === 'error' ? 'error' : ''}`}
+                            title={s.lastTest.message}
+                          >
+                            {s.lastTest.message}
+                          </span>
+                        )}
+                      </span>
+                    </div>
+
+                    <div className="src-row-r">
+                      {s.lastTest && pingTone && (
+                        <span className={`src-ping ${pingTone} mono`}>
+                          {s.lastTest.status === 'failed' ? '异常' : `${s.lastTest.latencyMs}ms`}
+                        </span>
+                      )}
+                      <div className="src-row-acts">
+                        {s.active && active.length > 1 && (
+                          <div className="src-order-buttons" role="group" aria-label={`${s.name}的优先级`}>
+                            <button type="button" className="src-ic-btn src-order-up"
+                              title="提高优先级" aria-label={`上移音源：${s.name}`}
+                              disabled={changingSources || priority === 0} onClick={() => void moveSource(priority, -1)}>
+                              <ChevDownIcon />
+                            </button>
+                            <button type="button" className="src-ic-btn"
+                              title="降低优先级" aria-label={`下移音源：${s.name}`}
+                              disabled={changingSources || priority === activeSourceIds.length - 1} onClick={() => void moveSource(priority, 1)}>
+                              <ChevDownIcon />
+                            </button>
+                          </div>
+                        )}
+                        {s.pendingOrigins.length > 0 && (
+                          <button
+                            type="button"
+                            className="btn"
+                            style={{ padding: '4px 9px', fontSize: 11.5 }}
+                            onClick={() => ui.openModal(sourcePermissionModal(s))}
+                          >
+                            {s.originType === 'plugin' ? '确认权限' : '确认域'}
+                          </button>
+                        )}
+                        {s.supportedInV1 && (
+                          <button
+                            type="button"
+                            className={`src-ic-btn ${isTestingThis ? 'busy' : ''}`}
+                            disabled={isTestingThis}
+                            title={testingSourceId === s.id || testingAllSources ? '正在测试音源…' : '测试此音源握手与解址'}
+                            aria-label={`测试音源：${s.name}`}
+                            onClick={() => void handleTestSource(s)}
+                          >
+                            <PingIcon size={13} />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="src-ic-btn"
+                          title="音源详情与授权域"
+                          aria-label={`音源详情：${s.name}`}
+                          onClick={() => ui.openModal({ kind: 'sourceDetail', sourceId: s.id })}
+                        >
+                          <GearIcon size={13} />
+                        </button>
+                        {s.originType !== 'builtin' && (
+                          <button
+                            type="button"
+                            className="src-ic-btn danger"
+                            title="移除此音源"
+                            aria-label={`移除音源：${s.name}`}
+                            disabled={changingSources}
+                            onClick={() => void changeSources(() => client.sources.removeSource({ sourceId: s.id }), `已移除「${s.name}」`)}
+                          >
+                            <TrashIcon size={13} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
       </>
     );
   };
