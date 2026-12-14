@@ -9,7 +9,7 @@ import { applyCloudCollections } from './applyCloudCollections';
 import { CloudApi, CloudHttpError, CLOUD_ROUTES, badCloudResponse, cloudBase, object, parseAccount, parseTokens, type CloudAvatarImage, type SessionTokens } from './cloudApi';
 import {
   chunks, cloudSubscriptions, cloudTrack, entityKey, isSubscription, isVersion, keyHash, legacyRows, parseSnapshot, planSync, projectLibrary, same, v2Operations,
-  type Baseline, type EntityMap, type Pending, type Row,
+  type Baseline, type EntityMap, type Pending, type RecentRoomData, type Row,
 } from './cloudEntities';
 
 interface SignedIn { account: CloudAccount; tokens: SessionTokens; instance: string; base: string }
@@ -18,6 +18,11 @@ interface SyncDocument {
   partition: string; lastSyncedAt: string | null; baseline: Baseline[]; pending: Pending[];
   inheritedKeys?: string[];
   recentHistory?: HistoryRecord[];
+  recentRooms?: RecentRoomData[];
+}
+interface RecentRoomsBridge {
+  read: () => RecentRoomData[];
+  apply: (rooms: readonly RecentRoomData[]) => void;
 }
 interface SyncOptions { playlists: boolean; subscriptions: boolean }
 const NAMESPACE = 'cloud-sync';
@@ -40,12 +45,18 @@ export class CloudSyncService {
   private failures = 0;
   private options: SyncOptions;
   private subscriptionDigest = '';
+  private recentRoomsBridge?: RecentRoomsBridge;
 
   constructor(private readonly api: CloudApi, private readonly settings: SettingsService, private readonly credentials: CredentialStore,
     private readonly storage: DesktopStorage, private readonly library: LibraryService,
     private readonly localSubscriptions: () => Array<Omit<CloudSubscription, 'installed'>>,
     private readonly publish: (state: CloudState) => void) {
     this.options = this.syncOptions();
+  }
+
+  setRecentRoomsBridge(bridge: RecentRoomsBridge): void {
+    this.recentRoomsBridge = bridge;
+    this.publishRecentRooms();
   }
 
   snapshot(): CloudState { return structuredClone(this.state); }
@@ -226,6 +237,7 @@ export class CloudSyncService {
     this.syncAbort?.abort();
     this.cancelTimer();
     this.publishRecentHistory();
+    this.publishRecentRooms();
     this.publishSubscriptions();
     this.update({ phase: 'idle', error: null });
     this.schedule(250, true);
@@ -283,6 +295,12 @@ export class CloudSyncService {
       const recentHistory = scope.playlists ? recentTracks.map(({ item: { track }, playedAtMs }) => ({
         playId: `cloud-recent:${track.id}:${playedAtMs}`, trackId: track.id, playedAtMs,
       })) : doc.recentHistory;
+      const recentRooms = scope.playlists
+        ? [...final.values()]
+          .flatMap((row) => row.type === 'room-recent' && row.value ? [row.value] : [])
+          .sort((a, b) => b.lastSeenAtMs - a.lastSeenAtMs)
+          .slice(0, 20)
+        : doc.recentRooms;
       this.addLegacyTombstones(final, baseline, scope);
       // A legacy delete may remove a playlist added in this very snapshot and missing from the old baseline.
       for (const { entity, baseVersion } of plan) {
@@ -302,7 +320,7 @@ export class CloudSyncService {
           return final.get(key)?.value ? !same(initial.get(key), current.get(key)) : current.has(key);
         });
         const changes = applyCloudCollections(this.library, initial, current, visible, baseline, (mirror) => {
-          updated = { ...doc, lastSyncedAt: new Date().toISOString(), baseline: mirror, pending: withheld, inheritedKeys: stillInherited, recentHistory };
+          updated = { ...doc, lastSyncedAt: new Date().toISOString(), baseline: mirror, pending: withheld, inheritedKeys: stillInherited, recentHistory, recentRooms };
           return this.entry(updated);
         });
         changes.tracks.push(...recentTracks.map(({ item }) => item));
@@ -310,6 +328,7 @@ export class CloudSyncService {
       });
       this.document = updated;
       this.publishRecentHistory();
+      this.publishRecentRooms();
       signal.throwIfAborted();
       this.failures = 0;
       this.update({ phase: 'synced', lastSyncedAt: updated.lastSyncedAt, pendingCount: withheld.length, entityCount: summary.entityCount });
@@ -377,6 +396,11 @@ export class CloudSyncService {
 
   private localEntities(options: SyncOptions): EntityMap {
     const entries = options.playlists ? projectLibrary(this.library) : new Map();
+    if (options.playlists && this.recentRoomsBridge) {
+      for (const room of this.recentRoomsBridge.read()) {
+        entries.set(`room-recent/${room.roomId}`, { type: 'room-recent', id: room.roomId, value: room });
+      }
+    }
     if (options.subscriptions) for (const subscription of cloudSubscriptions(this.localSubscriptions())) entries.set(entityKey(subscription), subscription);
     return entries;
   }
@@ -394,6 +418,10 @@ export class CloudSyncService {
 
   private publishRecentHistory(): void {
     this.library.setCloudHistory((this.options.playlists && this.document?.recentHistory) || []);
+  }
+
+  private publishRecentRooms(): void {
+    this.recentRoomsBridge?.apply((this.options.playlists && this.document?.recentRooms) || []);
   }
 
   private async refreshAccount(signedIn: SignedIn, signal: AbortSignal): Promise<void> {
@@ -472,6 +500,7 @@ export class CloudSyncService {
     this.avatarImage = undefined;
     this.document = undefined;
     this.publishRecentHistory();
+    this.publishRecentRooms();
     this.update({ ...EMPTY_CLOUD_STATE, connection: this.state.connection, connectionError: this.state.connectionError });
   }
 
@@ -537,6 +566,7 @@ export class CloudSyncService {
     }
     this.document = document;
     this.publishRecentHistory();
+    this.publishRecentRooms();
     this.update({ pendingCount: document.pending.length, lastSyncedAt: document.lastSyncedAt });
     this.publishSubscriptions();
   }

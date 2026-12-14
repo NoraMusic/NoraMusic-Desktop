@@ -84,6 +84,7 @@ export class TogetherService {
   private cloudIdentity: string | null = null;
   private closed = false;
   private recent: RecentRoom[] = [];
+  private cloudRecent: RecentRoom[] = [];
   private recentWrites: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: Options) {}
@@ -97,7 +98,34 @@ export class TogetherService {
       && Number.isSafeInteger(row.joinedAtMs) && (row.type === 'multi' || row.type === 'duo'))
       .map(({ roomId, name, joinedAtMs, type }) => ({ roomId, name, joinedAtMs, type }))
       .sort((a, b) => b.joinedAtMs - a.joinedAtMs).slice(0, 20);
-    this.update({ recent: this.recent });
+    this.update({ recent: this.mergedRecent() });
+  }
+
+  localRecentRooms(): Array<{ roomId: string; name: string; lastSeenAtMs: number }> {
+    return this.recent.map(({ roomId, name, joinedAtMs }) => ({ roomId, name, lastSeenAtMs: joinedAtMs }));
+  }
+
+  setCloudRecentRooms(rooms: readonly { roomId: string; name: string; lastSeenAtMs: number }[]): void {
+    const next: RecentRoom[] = rooms
+      .filter((row) => ROOM_ID.test(row.roomId) && row.name.trim() && Number.isFinite(row.lastSeenAtMs) && row.lastSeenAtMs > 0)
+      .map(({ roomId, name, lastSeenAtMs }) => ({ roomId, name, type: 'multi', joinedAtMs: lastSeenAtMs }));
+    if (next.length === this.cloudRecent.length
+      && next.every((item, idx) => item.roomId === this.cloudRecent[idx].roomId && item.joinedAtMs === this.cloudRecent[idx].joinedAtMs && item.name === this.cloudRecent[idx].name)) {
+      return;
+    }
+    this.cloudRecent = next;
+    this.update({ recent: this.mergedRecent() });
+  }
+
+  private mergedRecent(): RecentRoom[] {
+    const byId = new Map<string, RecentRoom>();
+    for (const row of [...this.recent, ...this.cloudRecent]) {
+      const existing = byId.get(row.roomId);
+      if (!existing || row.joinedAtMs > existing.joinedAtMs) {
+        byId.set(row.roomId, existing ? { ...row, type: existing.type } : row);
+      }
+    }
+    return [...byId.values()].sort((a, b) => b.joinedAtMs - a.joinedAtMs).slice(0, 20);
   }
 
   cloudChanged(identity: string | null): void {
@@ -626,7 +654,8 @@ export class TogetherService {
     const entry = { roomId, name, type, joinedAtMs: Date.now() };
     const rows = [entry, ...this.recent.filter((row) => row.roomId !== roomId)];
     this.recent = rows.slice(0, 20);
-    this.update({ recent: this.recent });
+    this.update({ recent: this.mergedRecent() });
+    this.options.cloud.collectionsChanged();
     this.recentWrites = this.recentWrites.then(() => this.options.storage.write([
       { namespace: RECENT_ROOMS, id: roomId, value: entry },
       ...rows.slice(20).map(({ roomId: id }) => ({ namespace: RECENT_ROOMS, id })),
@@ -634,7 +663,7 @@ export class TogetherService {
   }
 
   private reset(error: string | null = null): void {
-    this.update({ ...EMPTY_TOGETHER_STATE, recent: this.recent, error });
+    this.update({ ...EMPTY_TOGETHER_STATE, recent: this.mergedRecent(), error });
   }
 
   private update(patch: Partial<TogetherState>): void {

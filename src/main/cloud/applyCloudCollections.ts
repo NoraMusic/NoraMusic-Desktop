@@ -17,7 +17,7 @@ export function applyCloudCollections(library: LibraryService, start: EntityMap,
   for (const [key, row] of remote) {
     const before = start.get(key);
     const latest = current.get(key);
-    if (isSubscription(row.type)) {
+    if (isSubscription(row.type) || row.type === 'recent' || row.type === 'room-recent') {
       mirror.push({ row, local: before });
       continue;
     }

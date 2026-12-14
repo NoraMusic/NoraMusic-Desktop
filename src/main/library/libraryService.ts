@@ -613,7 +613,11 @@ export class LibraryService {
       await this.storage.write(entries);
       this.history.set(playId, value);
       if (entries[1]) this.history.delete(entries[1].id);
-      this.changed();
+      if (track.key.kind === 'remote' && !['demo', 'local'].includes(track.key.platform)) {
+        this.collectionsChanged();
+      } else {
+        this.changed();
+      }
     });
   }
 
@@ -640,8 +644,23 @@ export class LibraryService {
     this.changed();
   }
 
-  cloudCollections(): Pick<LibrarySnapshot, 'favoriteTrackIds' | 'playlists'> & { playlistOrder: PlaylistOrderRecord } {
+  cloudCollections(): Pick<LibrarySnapshot, 'favoriteTrackIds' | 'playlists'> & {
+    playlistOrder: PlaylistOrderRecord;
+    recentHistory: HistoryRecord[];
+  } {
     const ordered = this.orderedPlaylists();
+    const latestByTrack = new Map<string, HistoryRecord>();
+    for (const record of this.history.values()) {
+      const dismissedUntil = this.dismissed.get(record.trackId) ?? 0;
+      if (record.playedAtMs <= dismissedUntil) continue;
+      const existing = latestByTrack.get(record.trackId);
+      if (!existing || record.playedAtMs > existing.playedAtMs) {
+        latestByTrack.set(record.trackId, record);
+      }
+    }
+    const recentHistory = [...latestByTrack.values()]
+      .sort((a, b) => b.playedAtMs - a.playedAtMs)
+      .slice(0, RECENT_HISTORY_LIMIT);
     return {
       favoriteTrackIds: [...this.favorites],
       playlists: ordered,
@@ -649,6 +668,7 @@ export class LibraryService {
         ids: ordered.map((playlist) => playlist.id),
         updatedAtMs: this.playlistOrder.updatedAtMs,
       },
+      recentHistory,
     };
   }
 

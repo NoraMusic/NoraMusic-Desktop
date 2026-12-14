@@ -209,6 +209,10 @@ export class DesktopHost {
       cloud: this.cloud, network: this.network, storage: this.storage, library: this.library, playback: this.playback,
       publish: (state) => this.runtime.publish('together.changed', state),
     });
+    this.cloud.setRecentRoomsBridge({
+      read: () => this.together.localRecentRooms(),
+      apply: (rooms) => this.together.setCloudRecentRooms(rooms),
+    });
     this.playback.setRoomControls({ active: () => this.together.active(), submit: (intent) => this.together.control(intent) });
     this.playback.setResolver(this.sources.resolve);
     const updateStorage = () => this.storageManager.publish();

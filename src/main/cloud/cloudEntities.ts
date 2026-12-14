@@ -13,7 +13,8 @@ export interface TrackSnapshot {
   coverUrl?: string;
   lxBinding?: Record<string, unknown>;
 }
-interface RecentSnapshot { track: TrackSnapshot; playedAtMs: number }
+export interface RecentSnapshot { track: TrackSnapshot; playedAtMs: number }
+export interface RecentRoomData { roomId: string; name: string; lastSeenAtMs: number }
 export interface RemotePlaylist {
   title: string; description: string; tracks: TrackSnapshot[];
   origins?: string[]; platform?: string; coverUrl?: string; createdAtMs?: number;
@@ -22,6 +23,8 @@ export interface PlaylistOrderData { ids: string[]; updatedAtMs: number }
 export interface SubscriptionData { name: string; url: string }
 export type Entity =
   | { type: 'favorite'; id: string; value: { track: TrackSnapshot } | null }
+  | { type: 'recent'; id: string; value: RecentSnapshot | null }
+  | { type: 'room-recent'; id: string; value: RecentRoomData | null }
   | { type: 'library-playlist' | 'legacy-playlist'; id: string; value: RemotePlaylist | null }
   | { type: 'playlist-order'; id: 'default'; value: PlaylistOrderData | null }
   | { type: 'plugin-subscription' | 'source-subscription'; id: string; value: SubscriptionData | null };
@@ -42,10 +45,16 @@ export const isSubscription = (type: Entity['type']) => type === 'plugin-subscri
 export function projectLibrary(library: LibraryService): EntityMap {
   const result: EntityMap = new Map();
   const save = (entity: Entity) => result.set(entityKey(entity), entity);
-  const { favoriteTrackIds, playlists, playlistOrder } = library.cloudCollections();
+  const { favoriteTrackIds, playlists, playlistOrder, recentHistory } = library.cloudCollections();
   for (const id of favoriteTrackIds) {
-    const track = projectTrack(library.trackById(id));
+    const track = projectLibraryTrack(library, id);
     if (track && Buffer.byteLength(track.key) <= 128) save({ type: 'favorite', id: track.key, value: { track } });
+  }
+  for (const entry of recentHistory) {
+    const track = projectLibraryTrack(library, entry.trackId);
+    if (track && Buffer.byteLength(track.key) <= 128 && Number.isFinite(entry.playedAtMs) && entry.playedAtMs > 0) {
+      save({ type: 'recent', id: track.key, value: { track, playedAtMs: entry.playedAtMs } });
+    }
   }
   const syncableIds: string[] = [];
   for (const playlist of playlists) {
@@ -53,9 +62,16 @@ export function projectLibrary(library: LibraryService): EntityMap {
     const id = legacy ? playlist.id.slice('cloud-v1-'.length) : playlist.id;
     if (legacy ? !CAP_ID.test(id) : !isLibraryPlaylistId(id)) continue;
     syncableIds.push(playlist.id);
-    const tracks = uniqueTracks(playlist.trackIds.flatMap((id) => projectTrack(library.trackById(id)) ?? []));
+    const tracks = uniqueTracks(playlist.trackIds.flatMap((id) => projectLibraryTrack(library, id) ?? []));
+    const stored = library.cloudPlaylist(playlist.id);
+    const platform = stored?.cloudArtworkPlatform && PLATFORM.test(stored.cloudArtworkPlatform)
+      ? stored.cloudArtworkPlatform
+      : undefined;
+    const coverUrl = cloudCoverUrl(stored?.cloudArtworkUrl ?? tracks[0]?.coverUrl);
     save({ type: legacy ? 'legacy-playlist' : 'library-playlist', id, value: {
       title: truncateBytes(playlist.name, 256) || '未命名歌单', description: truncateBytes(playlist.description ?? '', 2048),
+      ...(platform && { platform, origins: ['imported'] }),
+      ...(coverUrl && { coverUrl }),
       ...(typeof playlist.createdAtMs === 'number' && Number.isSafeInteger(playlist.createdAtMs) && playlist.createdAtMs > 0
         ? { createdAtMs: playlist.createdAtMs }
         : {}),
@@ -89,7 +105,17 @@ function publicSubscriptionUrl(input: unknown): string | undefined {
   } catch { return; }
 }
 
-export function projectTrack(track: TrackSummary | undefined): TrackSnapshot | undefined {
+function projectLibraryTrack(library: LibraryService, id: string): TrackSnapshot | undefined {
+  const remote = library.remoteTrackById(id);
+  const coverUrl = cloudCoverUrl(
+    (remote?.artworkSource && !remote.artworkSource.lookup ? remote.artworkSource.url : undefined)
+    ?? remote?.cloudArtworkUrl
+    ?? (remote?.track.artwork.kind === 'remote' ? remote.track.artwork.url : undefined),
+  );
+  return projectTrack(library.trackById(id), coverUrl);
+}
+
+export function projectTrack(track: TrackSummary | undefined, coverUrl?: string): TrackSnapshot | undefined {
   if (track?.key.kind !== 'remote' || !PLATFORM.test(track.key.platform) || ['demo', 'local'].includes(track.key.platform)) return;
   const { trackId, platform } = track.key;
   if (!trackId.trim() || /[\x00\r\n]/.test(trackId) || Buffer.byteLength(trackId) > 512) return;
@@ -97,10 +123,12 @@ export function projectTrack(track: TrackSummary | undefined): TrackSnapshot | u
   try { key = `${platform}:${encodeURIComponent(trackId)}`; } catch { return; }
   if (key.length > 600) return;
   const artistNames = track.artists.slice(0, 20).flatMap((name) => truncateBytes(name, 128) || []);
+  const resolvedCover = cloudCoverUrl(coverUrl ?? (track.artwork.kind === 'remote' ? track.artwork.url : undefined));
   return {
     schemaVersion: 1, key, title: truncateBytes(track.title, 256) || '未知曲目', artistNames: artistNames.length ? artistNames : ['未知歌手'],
     ...(track.album && { albumTitle: truncateBytes(track.album, 256) }),
     ...(validDuration(track.durationMs) && { durationMs: track.durationMs }),
+    ...(resolvedCover && { coverUrl: resolvedCover }),
   };
 }
 
@@ -147,7 +175,7 @@ export function cloudTrack(snapshot: TrackSnapshot): RemoteTrack {
   };
 }
 
-const TYPES = new Set(['favorite', 'library-playlist', 'playlist-order', 'plugin-subscription', 'source-subscription']);
+const TYPES = new Set(['favorite', 'room-recent', 'library-playlist', 'playlist-order', 'plugin-subscription', 'source-subscription']);
 export function parseSnapshot(raw: unknown): { cursor: number; rows: EntityMap<Row>; recents: RecentSnapshot[] } {
   const snapshot = object(raw);
   if (!snapshot || snapshot.schemaVersion !== 1 || !isVersion(snapshot.cursor) || !Array.isArray(snapshot.entities) || !Array.isArray(snapshot.tombstones)) throw badCloudResponse();
@@ -168,12 +196,19 @@ export function parseSnapshot(raw: unknown): { cursor: number; rows: EntityMap<R
         if (typeof entityId !== 'string' || !isVersion(version) || (recentRows.get(entityId)?.version ?? -1) > version) continue;
         if (deleted) {
           recentRows.set(entityId, { version, value: null });
+          if (remoteKey(entityId) && Buffer.byteLength(entityId) <= 128) {
+            rows.set(`recent/${entityId}`, { type: 'recent', id: entityId, value: null, version });
+          }
         } else {
           const payload = object(row.payload);
           const track = parseTrack(payload?.track);
           const playedAtMs = typeof payload?.playedAt === 'string' ? Date.parse(payload.playedAt) : NaN;
           if (track?.key === entityId && Number.isFinite(playedAtMs) && playedAtMs > 0) {
-            recentRows.set(entityId, { version, value: { track, playedAtMs } });
+            const value = { track, playedAtMs };
+            recentRows.set(entityId, { version, value });
+            if (Buffer.byteLength(entityId) <= 128) {
+              rows.set(`recent/${entityId}`, { type: 'recent', id: entityId, value, version });
+            }
           }
         }
         continue;
@@ -187,7 +222,6 @@ export function parseSnapshot(raw: unknown): { cursor: number; rows: EntityMap<R
       if ((rows.get(key)?.version ?? -1) <= row.version) rows.set(key, { ...entity, version: row.version });
     }
   }
-  // The desktop only reads recent plays. Keep them out of the collections outbox.
   const recents = [...recentRows.values()].flatMap(({ value }) => value ?? [])
     .sort((a, b) => b.playedAtMs - a.playedAtMs).slice(0, RECENT_HISTORY_LIMIT);
   return { cursor: snapshot.cursor, rows, recents };
@@ -201,6 +235,14 @@ function parseEntity(type: Entity['type'], id: string, raw: unknown, deleted: bo
     const track = parseTrack(payload?.track ?? payload?.trackSnapshot, lxBindings);
     if (!track || track.key !== id) throw badCloudResponse();
     return { type, id, value: { track } };
+  }
+  if (type === 'room-recent') {
+    if (!CAP_ID.test(id)) return;
+    if (deleted) return { type, id, value: null };
+    const name = typeof payload?.name === 'string' ? truncateBytes(payload.name, 120) : '';
+    const lastSeenAtMs = typeof payload?.lastSeenAt === 'string' ? Date.parse(payload.lastSeenAt) : NaN;
+    if (!name || !Number.isFinite(lastSeenAtMs) || lastSeenAtMs <= 0) return;
+    return { type, id, value: { roomId: id, name, lastSeenAtMs } };
   }
   if (type === 'library-playlist') {
     if (!isLibraryPlaylistId(id)) return;
@@ -273,23 +315,45 @@ export function planSync(local: EntityMap, remote: EntityMap<Row>, baseline: Ent
     if (!identity) continue;
     const serverVersion = inCloud?.version ?? 0;
     if (!onDevice?.value && !inCloud?.value) continue;
+    // Recent plays and recent rooms are capped locally; missing from local history is not an explicit cloud delete.
+    if ((identity.type === 'recent' || identity.type === 'room-recent') && !onDevice?.value) continue;
+    const backfillRecentCover = onDevice?.type === 'recent' && onDevice.value && inCloud?.type === 'recent' && inCloud.value
+      && Boolean(onDevice.value.track.coverUrl && !inCloud.value.track.coverUrl);
+    const backfillFavoriteCover = onDevice?.type === 'favorite' && onDevice.value && inCloud?.type === 'favorite' && inCloud.value
+      && Boolean(onDevice.value.track.coverUrl && !inCloud.value.track.coverUrl);
+    const backfillPlaylistCover = onDevice?.type === 'library-playlist' && onDevice.value && inCloud?.type === 'library-playlist' && inCloud.value
+      && hasMissingPlaylistCover(onDevice.value, inCloud.value);
+    if (onDevice?.type === 'recent' && onDevice.value && inCloud?.type === 'recent' && inCloud.value
+      && onDevice.value.playedAtMs <= inCloud.value.playedAtMs && !backfillRecentCover) continue;
+    if (onDevice?.type === 'room-recent' && onDevice.value && inCloud?.type === 'room-recent' && inCloud.value
+      && onDevice.value.lastSeenAtMs <= inCloud.value.lastSeenAtMs) continue;
     if (inCloud && !inCloud.value && (!previous || previous.row.version !== serverVersion || previous.row.value)) continue;
     if (identity.type === 'legacy-playlist' && !inCloud?.value) continue;
     if (previous?.row.value && !inCloud && !retry) continue;
-    const changed = !same(onDevice, anchor);
+    const backfillCover = backfillRecentCover || backfillFavoriteCover || backfillPlaylistCover;
+    const changed = !same(onDevice, anchor) || backfillCover;
     // Retry only the same logical operation against the same version. A lost response
     // followed by a newer cloud revision is reconciled against the new snapshot.
     if (retry && !changed && serverVersion === retry.baseVersion) { plan.push(retry); continue; }
     if (!changed && !retry) continue;
     let desired: Entity = onDevice ?? { ...identity, value: null };
+    if (desired.type === 'recent' && desired.value && inCloud?.type === 'recent' && inCloud.value) {
+      desired = { ...desired, value: { ...desired.value, playedAtMs: Math.max(desired.value.playedAtMs, inCloud.value.playedAtMs) } };
+    }
     if (onDevice?.value && inCloud?.value && (onDevice.type === 'library-playlist' || onDevice.type === 'legacy-playlist') && inCloud.type === onDevice.type) {
       const known = retry && same(retry.entity, inCloud) ? retry.local : previous?.local;
       const base = known?.type === identity.type ? known.value as RemotePlaylist | null : null;
       desired = { ...onDevice, value: mergePlaylist(base, onDevice.value, inCloud.value as RemotePlaylist) };
     }
-    if (!same(desired, inCloud)) plan.push({ id: randomUUID(), baseVersion: serverVersion, entity: desired, local: onDevice });
+    if (!same(desired, inCloud) || backfillCover) plan.push({ id: randomUUID(), baseVersion: serverVersion, entity: desired, local: onDevice });
   }
   return plan;
+}
+
+function hasMissingPlaylistCover(local: RemotePlaylist, remote: RemotePlaylist): boolean {
+  if (local.coverUrl && !remote.coverUrl) return true;
+  const remoteCovers = new Map(remote.tracks.map(({ key, coverUrl }) => [key, coverUrl]));
+  return local.tracks.some(({ key, coverUrl }) => Boolean(coverUrl && remoteCovers.has(key) && !remoteCovers.get(key)));
 }
 
 function mergePlaylist(base: RemotePlaylist | null, local: RemotePlaylist, remote: RemotePlaylist): RemotePlaylist {
@@ -300,12 +364,14 @@ function mergePlaylist(base: RemotePlaylist | null, local: RemotePlaylist, remot
   const keptRemote = remote.tracks.filter(({ key }) => localKeys.has(key) || !baseKeys.has(key));
   const localChanged = base && JSON.stringify(base.tracks.map(({ key }) => key)) !== JSON.stringify(local.tracks.map(({ key }) => key));
   const remoteCovers = new Map(keptRemote.map(({ key, coverUrl }) => [key, coverUrl]));
+  const localCovers = new Map(keptLocal.map(({ key, coverUrl }) => [key, coverUrl]));
   return {
     ...remote,
+    coverUrl: remote.coverUrl ?? local.coverUrl,
     title: !base || base.title === local.title ? remote.title : local.title,
     description: !base || base.description === local.description ? remote.description : local.description,
     tracks: uniqueTracks(localChanged ? [...keptLocal, ...keptRemote] : [...keptRemote, ...keptLocal]).map((track) => {
-      const coverUrl = remoteCovers.get(track.key);
+      const coverUrl = track.coverUrl ?? remoteCovers.get(track.key) ?? localCovers.get(track.key);
       return coverUrl ? { ...track, coverUrl } : track;
     }),
   };
@@ -315,6 +381,8 @@ export function same(a: Entity | undefined, b: Entity | undefined): boolean { re
 function signature(entity: Entity | undefined): string | undefined {
   if (!entity?.value) return;
   if (entity.type === 'favorite') return entity.id;
+  if (entity.type === 'recent') return `${entity.id}@${entity.value.playedAtMs}|${entity.value.track.coverUrl ?? ''}`;
+  if (entity.type === 'room-recent') return `${entity.id}@${entity.value.lastSeenAtMs}|${entity.value.name}`;
   if (entity.type === 'playlist-order') return JSON.stringify(entity.value.ids);
   if ('tracks' in entity.value) return JSON.stringify([entity.value.title, entity.value.description, entity.value.tracks.map(({ key }) => key)]);
   return JSON.stringify(entity.value);
@@ -326,6 +394,11 @@ export function v2Operations(pending: Pending[]): Record<string, unknown>[] {
     if (entity.type === 'favorite' && entity.value) {
       const { lxBinding: _binding, ...track } = entity.value.track;
       payload = { track };
+    } else if (entity.type === 'recent' && entity.value) {
+      const { lxBinding: _binding, ...track } = entity.value.track;
+      payload = { track, playedAt: new Date(entity.value.playedAtMs).toISOString() };
+    } else if (entity.type === 'room-recent' && entity.value) {
+      payload = { roomId: entity.value.roomId, name: entity.value.name, lastSeenAt: new Date(entity.value.lastSeenAtMs).toISOString() };
     } else if (entity.type === 'library-playlist' && entity.value) {
       const { title, description, origins = ['local'], platform, coverUrl, createdAtMs, tracks } = entity.value;
       payload = { id: entity.id, title, description, origins, ...(platform && { platform }), ...(coverUrl && { coverUrl }),

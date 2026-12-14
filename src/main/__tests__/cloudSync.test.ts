@@ -269,7 +269,10 @@ describe('NoraMusic cloud adapter', () => {
   it('merges mobile recents with desktop plays by their original time and removes cloud tombstones', async () => {
     const backend = await startBackend();
     const { service, library } = await host();
-    await library.rememberRemote([{ track: song }]);
+    await library.rememberRemote([{
+      track: song,
+      artworkSource: { url: 'https://covers.example.com/song.jpg', lookup: false, provider: 'catalog.example' },
+    }]);
     await library.played('desktop-play', song);
     const [desktopPlay] = library.snapshot().recentHistory;
     const older = '2025-03-01T03:04:05.123456Z';
@@ -283,21 +286,29 @@ describe('NoraMusic cloud adapter', () => {
 
     const history = () => library.snapshot().recentHistory;
     expect(history()).toEqual([
-      desktopPlay,
+      expect.objectContaining({ playId: desktopPlay.playId, playedAtMs: desktopPlay.playedAtMs }),
       expect.objectContaining({ playedAtMs: Date.parse(older), track: expect.objectContaining({ title: '手机曲目 kw:phone' }) }),
       expect.objectContaining({ playedAtLabel: '时间未知', track: expect.objectContaining({ title: '手机曲目 kw:legacy' }) }),
     ]);
     expect(library.track({ kind: 'remote', platform: 'kw', trackId: 'phone' })?.title).toBe('手机曲目 kw:phone');
     const first = history();
+    expect(backend.rows.get('recent/kw:12345')).toMatchObject({
+      entityType: 'recent',
+      entityId: 'kw:12345',
+      payload: {
+        track: { schemaVersion: 1, key: 'kw:12345', title: '北方', artistNames: ['歌手'], coverUrl: 'https://covers.example.com/song.jpg' },
+        playedAt: new Date(desktopPlay.playedAtMs).toISOString(),
+      },
+    });
+    const batchCountAfterFirst = backend.calls.filter(({ path }) => path === CLOUD_ROUTES.batch).length;
     await service.syncNow();
     expect(history()).toEqual(first);
-    expect(backend.calls.filter(({ path }) => path === CLOUD_ROUTES.batch).flatMap(({ payload }) =>
-      (payload as { operations: SentOperation[] }).operations.map(({ entityType }) => entityType))).not.toContain('recent');
+    expect(backend.calls.filter(({ path }) => path === CLOUD_ROUTES.batch)).toHaveLength(batchCountAfterFirst);
 
     backend.rows.set('recent/kw:phone', { entityType: 'recent', entityId: 'kw:phone', version: 2 });
-    backend.rows.set('recent/kw:12345', { entityType: 'recent', entityId: 'kw:12345', version: 2 });
+    backend.rows.set('recent/kw:12345', { entityType: 'recent', entityId: 'kw:12345', version: 3 });
     await service.syncNow();
-    expect(history()).toEqual([desktopPlay, first[2]]);
+    expect(history()).toEqual([first[0], first[2]]);
   });
 
   it('keeps the newest 200 synced songs, restores them offline, and hides them outside their account', async () => {
@@ -387,7 +398,10 @@ describe('NoraMusic cloud adapter', () => {
   it('keeps edits made during an upload and sends them on the next sync', async () => {
     const backend = await startBackend();
     const { service, library } = await host();
-    await library.rememberRemote([{ track: song }]);
+    await library.rememberRemote([{
+      track: song,
+      artworkSource: { url: 'https://covers.example.com/song.jpg', lookup: false, provider: 'catalog.example' },
+    }]);
     await library.favorite(music, true);
     await service.saveServer({ url: backend.base });
     await service.signIn(auth);
@@ -411,7 +425,10 @@ describe('NoraMusic cloud adapter', () => {
   it('leaves inherited local collections and subscriptions out of a different account', async () => {
     const backend = await startBackend();
     const { service, library } = await host();
-    await library.rememberRemote([{ track: song }]);
+    await library.rememberRemote([{
+      track: song,
+      artworkSource: { url: 'https://covers.example.com/song.jpg', lookup: false, provider: 'catalog.example' },
+    }]);
     await library.favorite(music, true);
     const previous = await library.createPlaylist('第一个账号的歌单');
     await service.saveServer({ url: backend.base });

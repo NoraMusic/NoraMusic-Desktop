@@ -784,18 +784,20 @@ function LiveRoom({
 
   return (
     <div className="tg-room">
-      {/* Compact Single-Line Room Bar (No Huge Header, No Exposed 32-char Room ID) */}
+      {/* Editorial Single-Row Room Header */}
       <header className="tg-room-bar">
         <div className="tg-room-bar-left">
           <h1 className="tg-room-name ellipsis">{room.name}</h1>
 
-          <span className={`tg-conn-pill ${online ? 'online' : ''}`} role="status">
+          <span className={`tg-conn-inline ${online ? 'online' : ''}`} role="status">
             <i className="tg-conn-dot" aria-hidden="true" />
             <span>
               {online ? '已连接' : '重连中'}
               {online && state.latencyMs !== null ? ` · ${state.latencyMs}ms` : ''}
             </span>
           </span>
+
+          <span className="tg-bar-sep" aria-hidden="true" />
 
           {/* Stacked Online Member Avatars Popover */}
           <div ref={membersPopRef} className="tg-pop-wrap">
@@ -865,7 +867,7 @@ function LiveRoom({
           <div ref={invitePopRef} className="tg-pop-wrap">
             <button
               type="button"
-              className="mpl-btn-secondary"
+              className="tg-btn-secondary"
               onClick={() => setShowInvitePop((v) => !v)}
               aria-expanded={showInvitePop}
             >
@@ -894,7 +896,7 @@ function LiveRoom({
                 <div className="tg-invite-actions">
                   <button
                     type="button"
-                    className="mpl-btn-primary"
+                    className="tg-btn-primary"
                     style={{ width: '100%', justifyContent: 'center' }}
                     onClick={() => void copyInviteMessage()}
                   >
@@ -903,7 +905,7 @@ function LiveRoom({
                   </button>
                   <button
                     type="button"
-                    className="mpl-btn-secondary"
+                    className="tg-btn-secondary"
                     style={{ width: '100%', justifyContent: 'center' }}
                     onClick={() => void copyRoomId()}
                   >
@@ -916,7 +918,7 @@ function LiveRoom({
 
           <button
             type="button"
-            className="tg-icon-pill"
+            className="tg-icon-btn"
             disabled={!online}
             title="重新对齐播放进度"
             aria-label="重新对齐进度"
@@ -927,7 +929,7 @@ function LiveRoom({
 
           <button
             type="button"
-            className="tg-leave-pill"
+            className="tg-leave-btn"
             disabled={leaving}
             onClick={async () => {
               setLeaving(true);
@@ -950,29 +952,40 @@ function LiveRoom({
         </div>
       )}
 
-      {/* Main Split Workspace: Left 62% Ambient Stage & Queue + Right 38% Full-Height Chat */}
+      {/* Main Split Studio: Left Ambient Stage & Shared Queue + Right Full-Height Chat */}
       <div className="tg-workspace">
         <div className="tg-main-col">
-          {/* Ambient Now-Playing Stage */}
-          <section className="tg-stage-card" aria-label="正在共听">
-            {coverUrl && (
+          {/* Atmospheric Listening Stage */}
+          <section className={`tg-stage ${current ? 'is-live' : 'is-empty'}`} aria-label="正在共听">
+            {coverUrl ? (
               <>
-                <div className="recent-focus-ambient" aria-hidden="true">
+                <div className="tg-stage-ambient" aria-hidden="true">
                   <img src={coverUrl} alt="" />
                 </div>
-                <div className="recent-focus-scrim" aria-hidden="true" />
+                <div className="tg-stage-veil" aria-hidden="true" />
               </>
+            ) : (
+              <div className="tg-stage-empty-glow" aria-hidden="true" />
             )}
 
-            <div className="tg-stage-inner">
-              <div className="tg-stage-top">
-                <div className={`tg-stage-art ${coverUrl ? '' : 'empty'}`}>
-                  {coverUrl ? <img className="img-fill" src={coverUrl} alt="" /> : <MusicNoteIcon size={28} />}
+            <div className="tg-stage-body">
+              <div className="tg-stage-row">
+                <div className={`tg-stage-art ${coverUrl ? '' : 'is-empty'}`}>
+                  {coverUrl ? (
+                    <img className="img-fill" src={coverUrl} alt="" />
+                  ) : (
+                    <div className="tg-vinyl-placeholder" aria-hidden="true">
+                      <span className="tg-vinyl-ring" />
+                      <span className="tg-vinyl-core">
+                        <HeadphonesIcon size={24} />
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="tg-stage-info">
                   <div className="tg-stage-eyebrow">
-                    <span className={`recent-eq-bars ${playback.isPlaying ? 'is-live' : ''}`} aria-hidden="true">
+                    <span className={`tg-eq ${playback.isPlaying ? 'is-live' : ''}`} aria-hidden="true">
                       <i />
                       <i />
                       <i />
@@ -980,25 +993,25 @@ function LiveRoom({
                     <span>{current ? (playback.isPlaying ? '正在同步播放' : '已暂停') : '等待点歌'}</span>
                     {current && (
                       <>
-                        <span className="recent-meta-dot" aria-hidden="true">·</span>
+                        <span className="tg-dot-sep" aria-hidden="true">·</span>
                         <span className="tg-stage-requester">{memberName(current.requestedBy)} 点播</span>
                       </>
                     )}
                   </div>
 
                   <h2 className="tg-stage-title ellipsis">
-                    {current?.track.title ?? '房间里还没有歌曲'}
+                    {current?.track.title ?? '挑一首歌，开启一起听'}
                   </h2>
-                  <div className="tg-stage-artist ellipsis">
-                    {current?.track.artistText ?? '点一首喜欢的歌，马上和好友一起听'}
-                  </div>
+                  <p className="tg-stage-sub ellipsis">
+                    {current?.track.artistText ?? '房间内所有好友将实时同步播放进度与切歌'}
+                  </p>
 
-                  <div className="tg-stage-controls">
+                  <div className="tg-stage-actions">
                     {current ? (
                       <>
                         <button
                           type="button"
-                          className="recent-focus-btn-primary"
+                          className="tg-btn-primary"
                           disabled={!canPlay}
                           onClick={() => void playerAction(client.player.togglePlay())}
                         >
@@ -1007,7 +1020,7 @@ function LiveRoom({
                         </button>
                         <button
                           type="button"
-                          className="recent-focus-btn-glass"
+                          className="tg-btn-glass"
                           disabled={!canPlay}
                           onClick={() => void playerAction(client.player.next())}
                         >
@@ -1020,18 +1033,18 @@ function LiveRoom({
                         {localNowTrack && canAdd && (
                           <button
                             type="button"
-                            className="recent-focus-btn-primary"
+                            className="tg-btn-primary"
                             onClick={() => void handleBringCurrentTrack()}
                           >
-                            <PlusIcon size={13} />
-                            <span className="ellipsis" style={{ maxWidth: 200 }}>
+                            <PlayIcon size={12} />
+                            <span className="ellipsis" style={{ maxWidth: 210 }}>
                               带入《{localNowTrack.title}》
                             </span>
                           </button>
                         )}
                         <button
                           type="button"
-                          className={localNowTrack ? 'recent-focus-btn-glass' : 'recent-focus-btn-primary'}
+                          className={localNowTrack && canAdd ? 'tg-btn-secondary' : 'tg-btn-primary'}
                           disabled={!canAdd}
                           onClick={() => setShowPicker(true)}
                         >
@@ -1075,30 +1088,30 @@ function LiveRoom({
             </div>
           </section>
 
-          {/* Frameless Shared Queue & Song Requests */}
+          {/* Clean Frameless Shared Queue & Requests */}
           <section className="tg-queue-sec" aria-label="房间播放队列">
             <div className="tg-queue-bar">
-              <div className="recent-tl-tabs" role="tablist" aria-label="房间队列视图">
+              <div className="tg-tabs" role="tablist" aria-label="房间队列视图">
                 <button
                   type="button"
                   role="tab"
                   aria-selected={!manage || tab === 'queue'}
-                  className={`recent-tl-tab ${!manage || tab === 'queue' ? 'active' : ''}`}
+                  className={`tg-tab ${!manage || tab === 'queue' ? 'active' : ''}`}
                   onClick={() => setTab('queue')}
                 >
                   <span>播放队列</span>
-                  <span className="recent-tl-tab-count mono">{queue.length}</span>
+                  <span className="tg-tab-count mono">{queue.length}</span>
                 </button>
                 {manage && (
                   <button
                     type="button"
                     role="tab"
                     aria-selected={tab === 'requests'}
-                    className={`recent-tl-tab ${tab === 'requests' ? 'active' : ''}`}
+                    className={`tg-tab ${tab === 'requests' ? 'active' : ''}`}
                     onClick={() => setTab('requests')}
                   >
                     <span>待审批点歌</span>
-                    <span className={`recent-tl-tab-count mono ${requests.length > 0 ? 'tg-badge-alert' : ''}`}>
+                    <span className={`tg-tab-count mono ${requests.length > 0 ? 'is-alert' : ''}`}>
                       {requests.length}
                     </span>
                   </button>
@@ -1107,12 +1120,12 @@ function LiveRoom({
 
               <button
                 type="button"
-                className={showPicker ? 'mpl-btn-primary' : 'mpl-btn-secondary'}
+                className={showPicker ? 'tg-btn-primary tg-sm-btn' : 'tg-btn-secondary tg-sm-btn'}
                 disabled={!canAdd}
                 aria-expanded={showPicker}
                 onClick={() => setShowPicker((v) => !v)}
               >
-                <PlusIcon size={13} />
+                <PlusIcon size={12} />
                 <span>{showPicker ? '收起点歌' : requestSong ? '点歌' : '添加歌曲'}</span>
               </button>
             </div>
@@ -1146,7 +1159,7 @@ function LiveRoom({
                       <div className="tg-track-actions visible">
                         <button
                           type="button"
-                          className="mpl-btn-primary tg-xs-btn"
+                          className="tg-btn-primary tg-xs-btn"
                           disabled={!online}
                           onClick={() => void submit({ kind: 'review', requestId: req.requestId, approve: true })}
                         >
@@ -1154,7 +1167,7 @@ function LiveRoom({
                         </button>
                         <button
                           type="button"
-                          className="mpl-btn-secondary tg-xs-btn"
+                          className="tg-btn-secondary tg-xs-btn"
                           disabled={!online}
                           onClick={() => void submit({ kind: 'review', requestId: req.requestId, approve: false })}
                         >
@@ -1165,7 +1178,9 @@ function LiveRoom({
                   ))}
                 </div>
               ) : (
-                <div className="tg-queue-empty">暂无待审批的点歌申请</div>
+                <div className="tg-queue-empty">
+                  <span>暂无待审批的点歌申请</span>
+                </div>
               )
             ) : queue.length ? (
               <div className="tg-track-list" role="list" aria-label="房间队列">
@@ -1181,7 +1196,17 @@ function LiveRoom({
                         if (canPlay) void submit({ kind: 'play', roomItemId: item.roomItemId, positionMs: 0 });
                       }}
                     >
-                      <span className="search-track-idx mono">{index + 1}</span>
+                      <span className="tg-track-idx mono">
+                        {isCurrent && playback.isPlaying ? (
+                          <span className="tg-eq is-live" aria-hidden="true">
+                            <i />
+                            <i />
+                            <i />
+                          </span>
+                        ) : (
+                          index + 1
+                        )}
+                      </span>
                       <div className="tg-track-thumb">
                         {item.track.artwork.url ? (
                           <img className="img-fill" src={item.track.artwork.url} alt="" />
@@ -1256,20 +1281,26 @@ function LiveRoom({
                           </button>
                         )}
                       </div>
-                      <span className="recent-tl-dur mono">{formatDurationMs(item.track.durationMs)}</span>
+                      <span className="tg-track-dur mono">{formatDurationMs(item.track.durationMs)}</span>
                     </div>
                   );
                 })}
               </div>
             ) : (
               <div className="tg-queue-empty">
-                队列还是空的，点右上角「{requestSong ? '点歌' : '添加歌曲'}」挑几首喜欢的歌吧
+                <span className="tg-empty-icon" aria-hidden="true">
+                  <MusicNoteIcon size={18} />
+                </span>
+                <p>队列还是空的</p>
+                <span className="tg-empty-sub">
+                  点击右上角「{requestSong ? '点歌' : '添加歌曲'}」把喜欢的歌加入共听列表
+                </span>
               </div>
             )}
           </section>
         </div>
 
-        {/* Right: Full-Height Bubble Chat Panel */}
+        {/* Right: Full-Height Listening Room Chat */}
         <Chat snapshot={snapshot} state={state} name={memberName} canSend={canAdd} />
       </div>
     </div>
@@ -1466,7 +1497,7 @@ function SongPicker({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
-            <button type="submit" className="mpl-btn-primary" disabled={busy || !query.trim()}>
+            <button type="submit" className="tg-btn-primary tg-sm-btn" disabled={busy || !query.trim()}>
               搜索
             </button>
           </form>
@@ -1580,7 +1611,13 @@ function Chat({
       <div ref={messagesRef} className="tg-chat-stream" role="log" aria-label="聊天记录" aria-relevant="additions">
         {snapshot.messages.length === 0 ? (
           <div className="tg-chat-empty">
-            <span>发条消息，聊聊正在听的歌吧</span>
+            <span className="tg-chat-empty-ic" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+              </svg>
+            </span>
+            <p>还没有消息</p>
+            <span>聊聊正在听的歌，或分享此刻心情</span>
           </div>
         ) : (
           snapshot.messages.map((message) => {
