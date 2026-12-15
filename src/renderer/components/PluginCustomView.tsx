@@ -152,10 +152,7 @@ function injectBridge(
   theme: string,
   accent: { vivid: string; soft: string; text: string }
 ): string {
-  const baseTag = window.location.origin && window.location.origin !== 'null'
-    ? `<base href="${window.location.origin}/" />`
-    : '';
-  const script = `${baseTag}\n${buildBridgeScript(pluginId, pluginName, theme, accent)}`;
+  const script = buildBridgeScript(pluginId, pluginName, theme, accent);
   if (/<head\b[^>]*>/i.test(html)) {
     return html.replace(/<head\b[^>]*>/i, (match) => `${match}\n${script}`);
   }

@@ -2495,7 +2495,11 @@ export const SettingsPage: React.FC = () => {
             );
           })}
         </nav>
-        <div className="set-body">{renderActivePanel()}</div>
+        <div className="set-body">
+          <div key={nav.settingsTab} className="set-panel-stage">
+            {renderActivePanel()}
+          </div>
+        </div>
       </div>
     </div>
   );

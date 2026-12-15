@@ -2670,6 +2670,76 @@ html[data-window-role="main"] {
   padding-right: 4px;
 }
 
+/* Restrained Page & Settings Panel Transitions */
+.page-transition {
+  min-width: 0;
+  will-change: opacity, transform;
+}
+.page-enter-fade {
+  animation: noraPageEnterFade 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.page-enter-left {
+  animation: noraPageEnterLeft 230ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.page-enter-right {
+  animation: noraPageEnterRight 230ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.set-panel-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+  animation: noraSettingsPanelEnter 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes noraPageEnterFade {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes noraPageEnterLeft {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+@keyframes noraPageEnterRight {
+  from {
+    opacity: 0;
+    transform: translateX(-14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+@keyframes noraSettingsPanelEnter {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .page-enter-fade,
+  .page-enter-left,
+  .page-enter-right,
+  .set-panel-stage {
+    animation: none;
+  }
+}
+
 /* Sandboxed Custom Plugin Web UI Canvas */
 .plugin-custom-host {
   width: 100%;

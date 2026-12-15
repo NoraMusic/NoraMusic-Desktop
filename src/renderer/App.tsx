@@ -62,6 +62,11 @@ const MainShell: React.FC = () => {
 
   const viewportRef = useRef<HTMLElement | null>(null);
   const dragDepthRef = useRef(0);
+  const hasMountedRef = useRef(false);
+
+  useEffect(() => {
+    hasMountedRef.current = true;
+  }, []);
 
   // Sync custom global background & sidebar translucency CSS variables
   useEffect(() => {
@@ -355,6 +360,15 @@ const MainShell: React.FC = () => {
     }
   };
 
+  const pageTransitionKey = nav.view === 'playlist_detail' ? `playlist_detail:${nav.playlistId}` : nav.view;
+  const pageTransitionClass = !hasMountedRef.current
+    ? 'page-transition'
+    : nav.transitionDir === 'left'
+      ? 'page-transition page-enter-left'
+      : nav.transitionDir === 'right'
+        ? 'page-transition page-enter-right'
+        : 'page-transition page-enter-fade';
+
   return (
     <div
       className="app-desktop-root"
@@ -421,7 +435,9 @@ const MainShell: React.FC = () => {
           className="viewport"
           onScroll={(e) => nav.saveScrollTop(e.currentTarget.scrollTop)}
         >
-          {renderPage()}
+          <div key={pageTransitionKey} className={pageTransitionClass}>
+            {renderPage()}
+          </div>
         </main>
         <div className="scroll-edge-top" aria-hidden="true" />
         <div className="scroll-edge-bottom" aria-hidden="true" />

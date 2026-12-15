@@ -12,12 +12,12 @@ export const AUDIO_PAGE = `${AUDIO_ORIGIN}/index.html`;
 
 const UI_POLICY = [
   "default-src 'none'",
-  "script-src 'self'",
+  "script-src 'self' 'unsafe-inline'",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data:",
+  "img-src 'self' app: data:",
   "font-src 'self'",
   "media-src 'self'",
-  "frame-src https: data:",
+  "frame-src 'self' https: data:",
   "connect-src 'none'",
   "base-uri 'none'",
   "form-action 'none'",

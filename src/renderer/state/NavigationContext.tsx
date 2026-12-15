@@ -132,7 +132,7 @@ export const NavigationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   ), [pushEntry]);
 
   const openPlaylist = useCallback(
-    (playlistId: string) => pushEntry({ view: 'playlist_detail', playlistId }),
+    (playlistId: string) => pushEntry({ view: 'playlist_detail', playlistId }, 'left'),
     [pushEntry]
   );
 
