@@ -67,7 +67,7 @@ describe('track and playlist context menus', () => {
     if (!created.ok) throw new Error(created.error.message);
     const remove = vi.spyOn(client.library, 'removeFromPlaylist');
     render(<App client={client} />);
-    await screen.findByRole('heading', { name: '为你精选' });
+    await screen.findByTitle('网易云曲库');
     await showFavorites();
     const { menu, trigger } = await openTrack(track);
     const addToPlaylist = within(menu).getByRole('menuitem', { name: '添加到歌单' });
@@ -105,7 +105,7 @@ describe('track and playlist context menus', () => {
     const create = vi.spyOn(client.library, 'createPlaylist');
     await client.settings.patch({ prefQuality: '128k' });
     render(<App client={client} />);
-    await screen.findByRole('heading', { name: '为你精选' });
+    await screen.findByTitle('网易云曲库');
     await showFavorites();
     const { menu } = await openTrack(track);
     fireEvent.click(within(menu).getByRole('menuitem', { name: '添加到歌单' }));
@@ -128,7 +128,7 @@ describe('track and playlist context menus', () => {
     const restored = taskFor(track, { id: 'old', quality: '128k', requestedQuality: '128k', status: 'failed', message: '上次退出前中断' });
     const storage = connectStorage(client, { downloads: [restored, taskFor(track)] });
     render(<App client={client} />);
-    await screen.findByRole('heading', { name: '为你精选' });
+    await screen.findByTitle('网易云曲库');
     expect(screen.queryByText(/上次退出前中断/)).not.toBeInTheDocument();
     await showFavorites();
     await openTrack(track);
@@ -163,7 +163,7 @@ describe('track and playlist context menus', () => {
     const download = vi.spyOn(client.storage, 'download').mockResolvedValue({ ok: false,
       error: { code: 'SOURCE_REQUIRED', message: '尚未安装音乐源插件。', action: 'openPlugins', retryable: true } });
     render(<App client={client} />);
-    await screen.findByRole('heading', { name: '为你精选' });
+    await screen.findByTitle('网易云曲库');
     await showFavorites();
     await openTrack(track);
     fireEvent.click(screen.getByRole('menuitem', { name: '下载音频' }));
@@ -185,7 +185,7 @@ describe('track and playlist context menus', () => {
     await client.sources.activate({ sourceId: backup });
     await client.sources.reorderActive({ sourceIds: [backup, 's_lx_main'] });
     render(<App client={client} />);
-    await screen.findByRole('heading', { name: '为你精选' });
+    await screen.findByTitle('网易云曲库');
     await showFavorites();
     await openTrack(track);
     fireEvent.click(screen.getByRole('menuitem', { name: '下载音频' }));
@@ -238,7 +238,7 @@ describe('track and playlist context menus', () => {
     const track = await favoriteTrack(client);
     const search = vi.spyOn(client.catalog, 'search');
     render(<App client={client} />);
-    await screen.findByRole('heading', { name: '为你精选' });
+    await screen.findByTitle('网易云曲库');
     await showFavorites();
     const { menu } = await openTrack(track);
     const item = within(menu).getByRole('menuitem', { name: `前往艺人：${track.artists[0]}` });
@@ -255,7 +255,7 @@ describe('track and playlist context menus', () => {
     track.artistText = '歌手甲、歌手乙';
     const search = vi.spyOn(client.catalog, 'search');
     render(<App client={client} />);
-    await screen.findByRole('heading', { name: '为你精选' });
+    await screen.findByTitle('网易云曲库');
     const input = screen.getByRole('textbox', { name: '搜索歌曲、歌手或歌单' });
     fireEvent.change(input, { target: { value: track.title } });
     fireEvent.keyDown(input, { key: 'Enter' });

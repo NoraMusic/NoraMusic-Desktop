@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
-import type { DiscoverSection, HomeRoute, PluginKind } from '../../shared';
+import type { DiscoverSection, PluginKind } from '../../shared';
 
 export type MainView =
   | 'discover'
@@ -30,7 +30,6 @@ export interface RouteEntry {
   view: MainView;
   playlistId: string;
   discoverTab: DiscoverSection;
-  homeRoute: HomeRoute | null;
   settingsTab: SettingsTab;
   pluginSubTab: PluginSubTab;
   localTab: LocalTab;
@@ -51,7 +50,6 @@ interface NavigationState extends RouteEntry {
 interface NavigationContextValue extends NavigationState {
   go: (view: MainView) => void;
   openPlaylist: (playlistId: string) => void;
-  openHomePage: (route: HomeRoute) => void;
   setDiscoverTab: (tab: DiscoverSection) => void;
   setDiscoverPlugin: (pluginId: string) => void;
   setPlaylistCategory: (cat: string | null) => void;
@@ -73,7 +71,6 @@ const DEFAULT_ENTRY: RouteEntry = {
   view: 'discover',
   playlistId: 'pl_fav',
   discoverTab: 'recommend',
-  homeRoute: null,
   settingsTab: 'appearance',
   pluginSubTab: 'installed',
   localTab: 'all',
@@ -82,7 +79,7 @@ const DEFAULT_ENTRY: RouteEntry = {
 const NavigationCtx = createContext<NavigationContextValue | null>(null);
 
 function routeKey(entry: RouteEntry): string {
-  return JSON.stringify([entry.view, entry.playlistId, entry.discoverTab, entry.homeRoute, entry.settingsTab, entry.localTab]);
+  return JSON.stringify([entry.view, entry.playlistId, entry.discoverTab, entry.settingsTab, entry.localTab]);
 }
 
 function sameEntry(a: RouteEntry, b: RouteEntry): boolean {
@@ -90,10 +87,6 @@ function sameEntry(a: RouteEntry, b: RouteEntry): boolean {
     a.view === b.view &&
     a.playlistId === b.playlistId &&
     a.discoverTab === b.discoverTab &&
-    a.homeRoute?.pluginId === b.homeRoute?.pluginId &&
-    a.homeRoute?.providerKey === b.homeRoute?.providerKey &&
-    a.homeRoute?.pageId === b.homeRoute?.pageId &&
-    a.homeRoute?.selection === b.homeRoute?.selection &&
     a.settingsTab === b.settingsTab &&
     a.pluginSubTab === b.pluginSubTab &&
     a.localTab === b.localTab
@@ -135,16 +128,11 @@ export const NavigationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   );
 
   const go = useCallback((view: MainView) => pushEntry(
-    view === 'discover' ? { view, discoverTab: 'recommend', homeRoute: null } : { view }
+    view === 'discover' ? { view, discoverTab: 'recommend' } : { view }
   ), [pushEntry]);
 
   const openPlaylist = useCallback(
     (playlistId: string) => pushEntry({ view: 'playlist_detail', playlistId }),
-    [pushEntry]
-  );
-
-  const openHomePage = useCallback(
-    (homeRoute: HomeRoute) => pushEntry({ view: 'discover', discoverTab: 'recommend', homeRoute }, 'left'),
     [pushEntry]
   );
 
@@ -154,7 +142,7 @@ export const NavigationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const curIdx = order.indexOf(current.discoverTab);
       const nextIdx = order.indexOf(tab);
       const dir = nextIdx > curIdx ? 'left' : nextIdx < curIdx ? 'right' : 'none';
-      pushEntry({ view: 'discover', discoverTab: tab, homeRoute: null }, dir);
+      pushEntry({ view: 'discover', discoverTab: tab }, dir);
     },
     [current.discoverTab, pushEntry]
   );
@@ -222,7 +210,6 @@ export const NavigationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       transitionDir,
       go,
       openPlaylist,
-      openHomePage,
       setDiscoverTab,
       setDiscoverPlugin,
       setPlaylistCategory,
@@ -252,7 +239,6 @@ export const NavigationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       transitionDir,
       go,
       openPlaylist,
-      openHomePage,
       setDiscoverTab,
       setDiscoverPlugin,
       setLocalTab,

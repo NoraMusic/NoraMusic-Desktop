@@ -155,9 +155,7 @@ export const Topbar: React.FC = () => {
     setSourceMenuOpen(false);
     nav.setSearchSource(chosen);
     nav.setDiscoverPlugin(chosen);
-    if (nav.view === 'discover' && nav.homeRoute) {
-      nav.go('discover');
-    } else if (nav.view === 'search' || localInput.trim()) {
+    if (nav.view === 'search' || localInput.trim()) {
       submitSearch(localInput, chosen);
     } else {
       const chosenPlugin = activeCatalogPlugins.find((p) => p.id === chosen);

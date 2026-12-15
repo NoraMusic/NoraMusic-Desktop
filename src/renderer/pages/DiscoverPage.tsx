@@ -11,25 +11,20 @@ import { PluginHomePage } from './PluginHomePage';
 export function DiscoverPage() {
   const { plugins } = usePluginsSnapshot();
   const nav = useNavigation();
-  const { discoverTab, discoverPlugin, homeRoute, setDiscoverPlugin } = nav;
+  const { discoverTab, discoverPlugin, setDiscoverPlugin } = nav;
   const catalogs = plugins.filter((plugin) =>
     plugin.kind === 'catalog' && plugin.installed && plugin.desiredEnabled && plugin.state === 'ready');
-  const selected = catalogs.find(({ id }) => id === (homeRoute?.pluginId ?? discoverPlugin)) ?? catalogs[0];
+  const selected = catalogs.find(({ id }) => id === discoverPlugin) ?? catalogs[0];
   const source = selected?.id ?? '';
 
   useEffect(() => {
-    if (homeRoute) return;
     const fallbackId = catalogs[0]?.id ?? '';
     if (discoverPlugin !== source && fallbackId) {
       setDiscoverPlugin(fallbackId);
     } else if (!fallbackId && discoverPlugin) {
       setDiscoverPlugin('');
     }
-  }, [catalogs, discoverPlugin, homeRoute, setDiscoverPlugin, source]);
-
-  if (homeRoute && catalogs.length) {
-    return <PluginHomePage catalogs={catalogs} source={source} route={homeRoute} />;
-  }
+  }, [catalogs, discoverPlugin, setDiscoverPlugin, source]);
 
   return (
     <div className="home-shell">
@@ -45,7 +40,7 @@ export function DiscoverPage() {
           </div>
         </div>
       ) : discoverTab === 'recommend' ? (
-        <PluginHomePage catalogs={catalogs} source={source} route={null} />
+        <PluginHomePage catalogs={catalogs} source={source} />
       ) : (
         <LegacyDiscovery catalogs={catalogs} source={source} section={discoverTab} />
       )}

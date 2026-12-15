@@ -42,62 +42,20 @@ describe('NoraMusic Desktop Frontend (F01 / F02 / F03)', () => {
     expect(backup).not.toBeChecked();
   });
 
-  it('lets a plugin load a visible feed, navigate a custom page and choice, and append a cursor page', async () => {
+  it('renders plugin homepages exclusively via Custom UI mode (PluginCustomView)', async () => {
     client = new MemoryDesktopClient({ persist: false });
-    const observe = new Map<Element, IntersectionObserverCallback>();
-    vi.stubGlobal('IntersectionObserver', class {
-      constructor(private readonly callback: IntersectionObserverCallback) {}
-      observe(element: Element) { observe.set(element, this.callback); }
-      disconnect() {}
-    });
-    const mock = vi.spyOn(client.catalog, 'getHome').mockImplementation(async ({ pluginId, pageId, selection, cursor }) => {
-      if (pluginId !== 'p_cat_ncm') return { ok: false, error: { code: 'UNKNOWN', message: '另一个曲库暂时不可用', retryable: true } };
-      if (pageId === 'home') return { ok: true, data: { title: '我的曲库主页', nextCursor: null, nodes: [
-        { type: 'button', id: 'open', label: '夜行放映室', action: { type: 'openPage', pageId: 'night-cinema' } },
-        { type: 'feed', id: 'feature', pageId: 'spotlight', label: '推荐预览' },
-      ] } };
-      if (pageId === 'spotlight') return { ok: true, data: { nextCursor: null, nodes: [
-        { type: 'text', id: 'feature', text: '放映室推荐', size: 'medium', tone: 'default' },
-      ] } };
-      return { ok: true, data: {
-        title: cursor ? undefined : '放映室片库',
-        nextCursor: selection && !cursor ? 'page-2' : null,
-        nodes: !selection ? [{
-          type: 'choices', id: 'directory', label: '片库分类', selected: 'all', shortcuts: 2, options: [
-            { id: 'all', label: '全部', action: { type: 'openPage', pageId: 'night-cinema' } },
-            { id: 'score', label: '原声', action: { type: 'openPage', pageId: 'night-cinema', selection: 'score' } },
-          ],
-        }] : [{ type: 'text', id: 'score', text: cursor ? '第二页的原声' : '第一页的原声', tone: 'default', size: 'medium' }],
-      } };
-    });
     render(<App client={client} />);
-    const home = await screen.findByRole('heading', { name: '我的曲库主页' });
-    expect(home).toBeVisible();
-    // 默认仅加载当前选中的曲库插件，不再默认聚合全部插件
-    expect(screen.queryByText('另一个曲库暂时不可用')).not.toBeInTheDocument();
+
+    // Custom UI iframe mounts for plugins providing manifest.ui.home
+    const frame = await screen.findByTitle('网易云曲库');
+    expect(frame.tagName).toBe('IFRAME');
+    expect(frame.getAttribute('srcdoc')).toContain('window.nora');
+    expect(frame.getAttribute('srcdoc')).toContain('catalog.getHome');
+
     // 顶部曲库切换菜单不包含内置“聚合”项
     fireEvent.click(screen.getByRole('button', { name: '切换搜索平台' }));
     expect(screen.queryByRole('option', { name: '聚合' })).not.toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
-    const feed = screen.getByRole('region', { name: '推荐预览' });
-    expect(mock.mock.calls.every(([call]) => call.pageId !== 'spotlight')).toBe(true);
-    act(() => observe.get(feed)!([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver));
-    expect(await within(feed).findByText('放映室推荐')).toBeVisible();
-
-    fireEvent.click(screen.getByRole('button', { name: '夜行放映室' }));
-    expect(await screen.findByRole('heading', { level: 1, name: '放映室片库' })).toBeVisible();
-    fireEvent.click(await screen.findByRole('button', { name: '原声' }));
-    expect(await screen.findByText('第一页的原声')).toBeVisible();
-    const sentinel = screen.getByTestId('home-scroll-sentinel');
-    act(() => observe.get(sentinel)!([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver));
-    expect(await screen.findByText('第二页的原声')).toBeVisible();
-    expect(screen.getByText('第一页的原声')).toBeVisible();
-    expect(mock).toHaveBeenCalledWith(expect.objectContaining({ pageId: 'night-cinema', selection: 'score', cursor: 'page-2' }));
-
-    fireEvent.click(screen.getByRole('button', { name: '返回上一页' }));
-    expect(await screen.findByRole('button', { name: '原声' })).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: '返回上一页' }));
-    expect(await screen.findByRole('heading', { name: '我的曲库主页' })).toBeVisible();
   });
 
   it('renders Discover, supports search without focus-jump, and shows partial catalog failure with retry (F01)', async () => {
@@ -107,13 +65,13 @@ describe('NoraMusic Desktop Frontend (F01 / F02 / F03)', () => {
     });
     render(<App client={client} />);
 
-    // Discover heading appears
-    expect(await screen.findByRole('heading', { name: '为你精选' })).toBeInTheDocument();
+    // Custom UI homepage mounts
+    expect(await screen.findByTitle('网易云曲库')).toBeInTheDocument();
 
     // Focusing search input must NOT jump away from Discover
     const searchInput = screen.getByLabelText('搜索歌曲、歌手或歌单');
     fireEvent.focus(searchInput);
-    expect(screen.getByRole('heading', { name: '为你精选' })).toBeInTheDocument();
+    expect(screen.getByTitle('网易云曲库')).toBeInTheDocument();
 
     // Pressing Enter after input navigates to Search and displays partial error + retry button
     fireEvent.change(searchInput, { target: { value: '周杰伦' } });
@@ -135,7 +93,7 @@ describe('NoraMusic Desktop Frontend (F01 / F02 / F03)', () => {
     client = new MemoryDesktopClient({ persist: false });
     render(<App client={client} />);
 
-    await screen.findByRole('heading', { name: '为你精选' });
+    await screen.findByTitle('网易云曲库');
     fireEvent.click(screen.getByTitle('本地音乐'));
 
     expect(await screen.findByRole('heading', { name: '本地资料库' })).toBeInTheDocument();
@@ -164,7 +122,7 @@ describe('NoraMusic Desktop Frontend (F01 / F02 / F03)', () => {
     client = new MemoryDesktopClient({ persist: false });
     render(<App client={client} />);
 
-    await screen.findByRole('heading', { name: '为你精选' });
+    await screen.findByTitle('网易云曲库');
 
     // Play / pause via PlayerDock button
     const playBtn = screen.getByRole('button', { name: '播放' });
@@ -201,7 +159,7 @@ describe('NoraMusic Desktop Frontend (F01 / F02 / F03)', () => {
     client = new MemoryDesktopClient({ persist: false });
     render(<App client={client} />);
 
-    await screen.findByRole('heading', { name: '为你精选' });
+    await screen.findByTitle('网易云曲库');
 
     // Open Settings -> Appearance -> Dark Theme
     fireEvent.click(screen.getByRole('button', { name: /设置/ }));
@@ -265,7 +223,7 @@ describe('NoraMusic Desktop Frontend (F01 / F02 / F03)', () => {
     }
     render(<App client={client} />);
 
-    await screen.findByRole('heading', { name: '为你精选' });
+    await screen.findByTitle('网易云曲库');
     fireEvent.click(screen.getByRole('button', { name: /设置/ }));
 
     // Primary groups visible, roadmap items collapsed by default
