@@ -11,12 +11,12 @@ import { measurePackaged, smokePackaged } from './smoke-packaged.mjs';
 const { values: { packaged, 'live-https': liveHttps, ffmpeg, 'windows-media': windowsMedia,
   'windows-installer': windowsInstaller, performance, 'soak-minutes': soak,
   'official-store-preview': officialPreview, 'live-official-store': officialPublishers,
-  'desktop-lyric': desktopLyric } } = parseArgs({
+  'desktop-lyric': desktopLyric, 'audio-cache': audioCache } } = parseArgs({
   options: {
     packaged: { type: 'string' }, 'live-https': { type: 'boolean' }, ffmpeg: { type: 'string' },
     'windows-media': { type: 'boolean' }, 'windows-installer': { type: 'boolean' },
     performance: { type: 'boolean' }, 'soak-minutes': { type: 'string' }, 'official-store-preview': { type: 'boolean' },
-    'live-official-store': { type: 'string' }, 'desktop-lyric': { type: 'boolean' },
+    'live-official-store': { type: 'string' }, 'desktop-lyric': { type: 'boolean' }, 'audio-cache': { type: 'boolean' },
   },
 });
 if (windowsMedia && (process.platform !== 'win32' || !packaged)) {
@@ -43,6 +43,10 @@ if (desktopLyric && (packaged || ffmpeg || liveHttps || windowsInstaller || wind
   || performance || soak !== undefined || officialPreview || officialPublishers !== undefined)) {
   throw new Error('--desktop-lyric runs separately from other smoke modes');
 }
+if (audioCache && (packaged || ffmpeg || liveHttps || windowsInstaller || windowsMedia
+  || performance || soak !== undefined || officialPreview || officialPublishers !== undefined || desktopLyric)) {
+  throw new Error('--audio-cache runs separately from other smoke modes');
+}
 const pluginRepo = resolve(process.env.NORA_PLUGINS_ROOT ?? '../NoraMusic-Plugins');
 const scratch = await realpath(tmpdir());
 const prefix = join(scratch, 'nora-smoke-');
@@ -50,7 +54,7 @@ const profile = await mkdtemp(prefix);
 const fixtures = join(profile, 'plugin-fixtures');
 const runner = resolve('dist', `${basename(profile)}.cjs`);
 try {
-  if (!officialPublishers && !desktopLyric) {
+  if (!officialPublishers && !desktopLyric && !audioCache) {
     const authorExample = !officialPreview && soak === undefined && !performance ? ['--typescript'] : [];
     await run(process.execPath, [join(pluginRepo, 'tools', 'smoke-fixtures.mjs'), '--out', fixtures, ...authorExample], { cwd: pluginRepo });
   }
@@ -73,7 +77,10 @@ try {
       NORA_SMOKE_DESKTOP: resolve('dist/desktop'),
     },
   };
-  if (desktopLyric) {
+  if (audioCache) {
+    await run(electron, [runner, '--audio-cache'], options);
+    await run(electron, [runner, '--audio-cache', '--restore-smoke'], options);
+  } else if (desktopLyric) {
     await run(electron, [runner, '--desktop-lyric'], options);
   } else if (officialPreview) {
     await run(electron, [runner, '--official-store-preview'], options);

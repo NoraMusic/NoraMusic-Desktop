@@ -42,9 +42,20 @@ export class RemoteArtwork {
   private readonly pending: Array<() => void> = [];
   private readonly cache?: ArtworkDiskCache;
   private active = 0;
+  private cacheGeneration = 0;
 
-  constructor(private readonly network: NetworkBroker, directory?: string) {
-    if (directory) this.cache = new ArtworkDiskCache(directory);
+  constructor(private readonly network: NetworkBroker, directory?: string, changed?: () => void) {
+    if (directory) this.cache = new ArtworkDiskCache(directory, changed);
+  }
+
+  get cacheBytes(): number { return this.cache?.bytes ?? 0; }
+  get cacheError(): string | undefined { return this.cache?.error; }
+  async initializeCache(): Promise<void> { await this.cache?.initialize(); }
+
+  async clearCache(): Promise<void> {
+    this.cacheGeneration++;
+    this.images.clear();
+    await this.cache?.clear();
   }
 
   issue(value: unknown, scope: string, signal: AbortSignal, allows: ArtworkLease['allows'], lookup = false, origins?: unknown): ArtworkRef {
@@ -106,8 +117,10 @@ export class RemoteArtwork {
     }
     if (lease.request) return await lease.request;
     if ((lease.retryAt ?? 0) > Date.now()) return;
-    lease.request = this.load(lease).then((image) => {
+    const generation = this.cacheGeneration;
+    lease.request = this.load(lease, generation).then((image) => {
       if (lease.signal.aborted || this.leases.get(id) !== lease) return;
+      if (generation !== this.cacheGeneration) return image;
       if (!image) { lease.retryAt = Date.now() + 10_000; return; }
       this.images.set(id, image);
       if (this.images.size > 32) this.images.delete(this.images.keys().next().value!);
@@ -125,14 +138,14 @@ export class RemoteArtwork {
     }
   }
 
-  private async load(lease: ArtworkLease): Promise<ArtworkImage | undefined> {
+  private async load(lease: ArtworkLease, generation: number): Promise<ArtworkImage | undefined> {
     const cached = await this.loadCached(lease);
     if (cached) return cached;
     if (lease.signal.aborted) return;
     if (this.pending.length >= 96) return;
     const image = await this.enqueue(lease);
     if (image && !lease.signal.aborted && image.origins.every(lease.allows)) {
-      await this.cache?.write(lease.cacheKey, image);
+      if (generation === this.cacheGeneration) await this.cache?.write(lease.cacheKey, image);
       return image;
     }
   }

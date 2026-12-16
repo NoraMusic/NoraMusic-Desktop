@@ -672,7 +672,11 @@ export class CommandRegistry {
       return { ok: true, data: await service().setDirectory(kind, path.trim()) };
     });
     this.register('storage:clearCache', async (payload) => {
-      const key = record(payload).key;
+      const { key, scope } = record(payload);
+      if (scope !== undefined) {
+        if (key !== undefined) invalid('清理范围无效。');
+        return { ok: true, data: await service().clearOther(enumValue(scope, ['artwork', 'inactive'] as const)) };
+      }
       return { ok: true, data: await service().clear(key === undefined ? undefined : readTrackKey(key)) };
     });
     this.register('storage:clearCacheTracks', async (payload) => ({

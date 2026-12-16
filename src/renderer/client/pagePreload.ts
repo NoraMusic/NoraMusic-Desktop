@@ -2,16 +2,16 @@ import { useEffect, useRef } from 'react';
 import type { DesktopClient, DiscoverSnapshot, HomeNodeDTO, HomePageDTO, PlaylistDetail, Result } from '../../shared';
 import { useDesktopClient, useDesktopSettings, usePluginsSnapshot } from './DesktopContext';
 
-type RequestStore = Map<string, Promise<unknown>>;
+type RequestStore = Map<string, { pending: Promise<unknown>; expiresAt: number }>;
 const warming = new WeakMap<DesktopClient, RequestStore>();
 
 // Pages consume a warmed request once. Explicit refreshes always contact the host.
 export function pageRequest<T>(client: DesktopClient, key: readonly unknown[], run: () => Promise<T>): Promise<T> {
   const store = warming.get(client);
   const cacheKey = JSON.stringify(key);
-  const pending = store?.get(cacheKey);
+  const entry = store?.get(cacheKey);
   store?.delete(cacheKey);
-  return pending as Promise<T> | undefined ?? run();
+  return entry && entry.expiresAt > Date.now() ? entry.pending as Promise<T> : run();
 }
 
 export function usePagePreload(source: string, section: string): void {
@@ -45,7 +45,7 @@ export function usePagePreload(source: string, section: string): void {
     const warm = <T,>(key: readonly unknown[], run: () => Promise<Result<T>>, visit: (data: T) => void) => {
       const cacheKey = JSON.stringify(key);
       const pending = run();
-      store.set(cacheKey, pending);
+      store.set(cacheKey, { pending, expiresAt: Date.now() + 2 * 60_000 });
       void pending.then((result) => {
         if (result.ok && active) visit(result.data);
         else store.delete(cacheKey);

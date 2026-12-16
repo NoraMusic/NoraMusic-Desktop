@@ -59,7 +59,7 @@ async function commandFixture(root: string, mode: 'none' | 'unselected' | 'unsup
   const windows = new WindowManager({ createWindow: () => { throw new Error('Unexpected window'); }, onStateChanged: () => {} });
   const playback = new PlaybackCoordinator({ initial: runtime.snapshot().player, library, storage, media: new MediaBroker(),
     preferred: () => 'flac', send: () => {}, changed: () => {}, position: () => {} });
-  const cache = new CacheService(storage, settings, sources.resolve, () => root, () => {}, () => false);
+  const cache = new CacheService(storage, settings, () => root, () => {}, () => false);
   const downloads = new DownloadService(storage, library, settings, () => root,
     sources.resolve, async () => [], async () => undefined, () => {}, sources.preflightDownload);
   const manager = new StorageManagerService(settings, { download: root, cache: root }, cache, downloads, () => {}, () => {});

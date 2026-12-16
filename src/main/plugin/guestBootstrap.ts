@@ -13,6 +13,13 @@ export const GUEST_BOOTSTRAP = String.raw`
   let plugin, ceru, ceruInfo, ceruResolve, listener, initialized;
   let notifyInit;
   const initialization = new Promise(resolve => { notifyInit = resolve; });
+  let pendingLxRequests = 0;
+  let updateAlertSent = false;
+  let pendingAlertWork = Promise.resolve();
+  const lxIdleWaiters = [];
+  function notifyLxIdle() {
+    while (lxIdleWaiters.length) lxIdleWaiters.shift()();
+  }
 
   function call(method, args) {
     const id = ++serial;
@@ -100,7 +107,17 @@ export const GUEST_BOOTSTRAP = String.raw`
         return Promise.resolve();
       },
       send(name, payload) {
-        if (name === 'updateAlert') return Promise.resolve();
+        if (name === 'updateAlert') {
+          updateAlertSent = true;
+          if (payload && typeof payload === 'object') {
+            try {
+              const work = rpc('lx.updateAlert', payload).then(noop, noop);
+              pendingAlertWork = pendingAlertWork.then(() => work, () => work);
+            } catch {}
+          }
+          notifyLxIdle();
+          return Promise.resolve();
+        }
         if (name !== 'inited' || initialized) throw Error('Invalid LX event');
         initialized = true;
         notifyInit(payload);
@@ -110,12 +127,24 @@ export const GUEST_BOOTSTRAP = String.raw`
         if (typeof options === 'function') { cb = options; options = {}; }
         if (typeof cb !== 'function') throw TypeError('Expected an LX request callback');
         const task = call('lx.request', { url, input: options ?? {} });
+        let settled = false;
+        pendingLxRequests++;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          pendingLxRequests = Math.max(0, pendingLxRequests - 1);
+          if (pendingLxRequests === 0) notifyLxIdle();
+        };
         task.promise.then(response => {
           let body = response.body;
           try { body = parse(body); } catch {}
-          return cb(null, { ...response, statusCode: response.status, body }, body);
-        }, error => cb(error, null, undefined)).catch(() => {});
-        return () => stop(task.id);
+          try { return cb(null, { ...response, statusCode: response.status, body }, body); }
+          finally { done(); }
+        }, error => {
+          try { return cb(error, null, undefined); }
+          finally { done(); }
+        }).catch(() => {});
+        return () => { done(); stop(task.id); };
       }
     });
   }
@@ -190,6 +219,16 @@ export const GUEST_BOOTSTRAP = String.raw`
       if (phase === 'lx.init') {
         result = await initialization;
         if (typeof listener !== 'function') throw Error('Missing LX request handler');
+        if (pendingLxRequests > 0 && !updateAlertSent) {
+          const grace = Math.min(1800, Math.max(0, deadline - Date.now() - 400));
+          if (grace > 20) {
+            await new Promise(resolve => {
+              const timerId = setTimeout(resolve, grace);
+              lxIdleWaiters.push(() => { stop(timerId); resolve(); });
+            });
+          }
+        }
+        await pendingAlertWork;
       } else if (phase === 'lx.musicUrl') {
         result = await listener(args);
       } else if (phase === 'ceru.resolve') {

@@ -2024,6 +2024,7 @@ export class MemoryDesktopClient implements DesktopClient {
     read: async () => ok({ cacheBytes: 0, cacheDir: '', downloadDir: '', cached: [], downloads: [] }),
     setDirectory: async () => unavailable('设置目录'),
     clearCache: async () => unavailable('清除音频缓存'),
+    clearOtherCache: async () => unavailable('清除缓存'),
     clearCacheTracks: async () => unavailable('清除音频缓存'),
     deleteDownloads: async () => unavailable('删除下载文件'),
     download: async () => unavailable('音频下载'),

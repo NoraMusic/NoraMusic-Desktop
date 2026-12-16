@@ -62,9 +62,9 @@ export class DownloadService {
     this.pump();
   }
 
-  async lookup(track: TrackSummary, ceiling: Quality): Promise<{ media: FileMedia; quality: Quality } | undefined> {
-    const rows = [...this.tasks.values()].filter((task) => task.status === 'completed' && task.track.id === track.id
-      && QUALITY_ORDER.indexOf(task.quality) <= QUALITY_ORDER.indexOf(ceiling)).sort((a, b) => QUALITY_ORDER.indexOf(b.quality) - QUALITY_ORDER.indexOf(a.quality));
+  async lookup(track: TrackSummary): Promise<{ media: FileMedia; quality: Quality } | undefined> {
+    const rows = [...this.tasks.values()].filter((task) => task.status === 'completed' && task.track.id === track.id)
+      .sort((a, b) => QUALITY_ORDER.indexOf(b.quality) - QUALITY_ORDER.indexOf(a.quality));
     for (const row of rows) {
       if (await this.intact(row.root, row.audio)) return { media: { kind: 'local', root: row.root!, path: join(row.root!, row.audio!.name), mime: row.mime! }, quality: row.quality };
     }

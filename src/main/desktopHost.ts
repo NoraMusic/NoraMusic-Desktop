@@ -138,7 +138,7 @@ export class DesktopHost {
     this.dlna = new DlnaService(this.media, (state) => this.runtime.publish('audio.dlna', state), (muted) => this.playback.setCastMuted(muted));
     this.library = new LibraryService(this.storage, join(dataDir, 'artwork'), (library) => this.runtime.updateSnapshot({ library }),
       () => this.cloud.collectionsChanged());
-    this.artwork = new RemoteArtwork(this.network, join(dataDir, 'catalog-artwork-cache'));
+    this.artwork = new RemoteArtwork(this.network, join(dataDir, 'catalog-artwork-cache'), () => this.storageManager.artworkChanged());
     this.catalog = new CatalogService(this.library, (state) => this.runtime.publish('catalog.searchChanged', state), this.artwork);
     this.lyrics = new PlaybackLyrics(this.library, this.catalog, (lyrics) => { this.runtime.updateSnapshot({ lyrics }); this.updateTrayLyrics(); });
     this.windows = new WindowManager({
@@ -154,8 +154,8 @@ export class DesktopHost {
       send: (command) => this.sendAudio(command),
       preferred: () => this.settings.snapshot().prefQuality,
       crossfade: () => this.settings.snapshot().crossfade,
-      offline: async (track, preferred) => await this.storageManager.downloads.lookup(track, preferred) ?? await this.storageManager.cache.lookup(track, preferred),
-      cache: (track, result, preferred) => this.storageManager.cache.capture(track, result, preferred),
+      offline: track => this.storageManager.lookup(track),
+      cache: (track, result) => this.storageManager.cache.capture(track, result),
       castSeek: (positionMs) => this.dlna.seek(positionMs),
       changed: (player, queue, trackChanged) => {
         const patch: Partial<BootstrapSnapshot> = { player, ...(queue && { queue }) };
@@ -216,8 +216,8 @@ export class DesktopHost {
     this.playback.setRoomControls({ active: () => this.together.active(), submit: (intent) => this.together.control(intent) });
     this.playback.setResolver(this.sources.resolve);
     const updateStorage = () => this.storageManager.publish();
-    const cache = new CacheService(this.storage, this.settings, this.sources.resolve, () => this.storageManager.path('cache'), updateStorage,
-      (id) => this.playback.snapshot().track?.id === id && ['playing', 'loading', 'buffering'].includes(this.playback.snapshot().status));
+    const cache = new CacheService(this.storage, this.settings, () => this.storageManager.path('cache'), updateStorage,
+      path => this.media.inUse(path));
     const downloads = new DownloadService(this.storage, this.library, this.settings, () => this.storageManager.path('download'), this.sources.resolve,
       async (track, signal) => {
         const known = this.library.lyrics(track.key, null, 0).lines;
@@ -233,7 +233,7 @@ export class DesktopHost {
         if (bytes.length <= 4 * 1024 * 1024) return { mime, bytes };
       }, updateStorage, this.sources.preflightDownload);
     this.storageManager = new StorageManagerService(this.settings, storageDirectories, cache, downloads,
-      (state) => this.runtime.publish('storage.changed', state), () => this.applySettings());
+      (state) => this.runtime.publish('storage.changed', state), () => this.applySettings(), this.artwork);
   }
 
   async start(): Promise<void> {
@@ -271,6 +271,11 @@ export class DesktopHost {
     (id) => this.catalog.readCloudPlaylistArtwork(id), (id) => this.plugins.readStoreIcon(id));
     this.rendererResources = renderer;
     await this.storageManager.restore();
+    await this.library.limitBrowsedTracks(() => [
+      ...this.playback.trackIds(), ...this.storageManager.cache.trackIds(),
+      ...this.storageManager.downloads.list().map(task => task.track.id),
+      ...this.catalog.activeTrackIds(),
+    ]);
     ui.protocol.handle('app', renderer);
     audio.protocol.handle('app', createAudioProtocol(this.desktop, { current: () => this.currentCover, read: renderer }));
     audio.protocol.handle('nora-media', (request) => this.media.handle(request));
@@ -339,8 +344,8 @@ export class DesktopHost {
     this.restoreTimers.clear();
     try {
       await this.together.close();
-      await Promise.all([this.dlna.close(), this.storageManager.close(), this.cloud.close()]);
-      await Promise.all([this.playback.close(), this.storage.write(windowEntries), this.plugins.close(), this.sources.close(), closingUpdates]);
+      await Promise.all([this.dlna.close(), this.playback.close(), this.cloud.close()]);
+      await Promise.all([this.storageManager.close(), this.storage.write(windowEntries), this.plugins.close(), this.sources.close(), closingUpdates]);
     } finally {
       if (!this.audio?.isDestroyed()) this.audio?.destroy();
       this.runtime.close();
@@ -704,9 +709,10 @@ export class DesktopHost {
   private applySettings(): void {
     const settings = this.settings.snapshot();
     this.cloud.settingsChanged();
+    this.storageManager.cache.settingsChanged();
     if (this.cacheMaxGb !== settings.cacheMaxGb) {
       this.cacheMaxGb = settings.cacheMaxGb;
-      void this.storageManager.cache.trim().catch(() => {});
+      void this.storageManager.cache.trim().catch(error => this.storageManager.cache.report(error));
     }
     if (settings.minimizeToTray || settings.lrcStatusBar) this.ensureTray();
     else if (this.tray) { this.tray.destroy(); this.tray = undefined; this.trayLine = ''; }

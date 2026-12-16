@@ -5,7 +5,16 @@ import type { ReadableStream } from 'node:stream/web';
 import { verifyLocalPath } from '../library/localFiles';
 import { HostError } from '../runtime/hostError';
 
-export interface FileMedia { kind: 'local'; root: string; path: string; mime: string }
+export interface FileMedia {
+  kind: 'local'; root: string; path: string; mime: string;
+  acquired?(): void;
+  released?(): void;
+  invalidate?(): Promise<void>;
+}
+export interface MediaCapture {
+  stream(response: Response): Response['body'];
+  release(): void;
+}
 export interface RemoteMedia {
   kind: 'remote';
   sourceId: string;
@@ -16,6 +25,7 @@ export type MediaDescriptor = FileMedia | RemoteMedia;
 
 interface MediaLease {
   descriptor: MediaDescriptor;
+  capture?: MediaCapture;
   abort: AbortController;
   error?: HostError;
   rangeUnsupported?: boolean;
@@ -24,24 +34,38 @@ interface MediaLease {
 export class MediaBroker {
   private readonly leases = new Map<string, MediaLease>();
 
-  issue(descriptor: MediaDescriptor): string {
+  issue(descriptor: MediaDescriptor, capture?: MediaCapture): string {
     const token = randomUUID();
-    this.leases.set(token, { descriptor, abort: new AbortController() });
+    this.leases.set(token, { descriptor, capture, abort: new AbortController() });
+    if (descriptor.kind === 'local') descriptor.acquired?.();
     return `nora-media://audio/${token}`;
   }
 
   revoke(url: string | undefined): void {
     const token = mediaToken(url);
     if (!token) return;
-    this.leases.get(token)?.abort.abort();
+    const lease = this.leases.get(token);
+    if (lease) this.release(token, lease);
+  }
+
+  inUse(path: string): boolean {
+    for (const { descriptor } of this.leases.values()) {
+      if (descriptor.kind === 'local' && descriptor.path === path) return true;
+    }
+    return false;
+  }
+
+  private release(token: string, lease: MediaLease): void {
     this.leases.delete(token);
+    lease.abort.abort();
+    lease.capture?.release();
+    if (lease.descriptor.kind === 'local') lease.descriptor.released?.();
   }
 
   revokeSource(sourceId: string): void {
     for (const [token, lease] of this.leases) {
       if (lease.descriptor.kind !== 'remote' || lease.descriptor.sourceId !== sourceId) continue;
-      lease.abort.abort();
-      this.leases.delete(token);
+      this.release(token, lease);
     }
   }
 
@@ -99,7 +123,9 @@ export class MediaBroker {
         const value = remote.headers.get(key);
         if (value !== null) headers.set(key, value);
       }
-      return new Response(remote.body, { status: remote.status, headers });
+      const body = request.method === 'GET' && lease.capture && (remote.status === 200 || remote.status === 206)
+        ? lease.capture.stream(remote) : remote.body;
+      return new Response(body, { status: remote.status, headers });
     } catch (error) {
       if (signal.aborted) return new Response(null, { status: 410 });
       lease.error = error instanceof HostError ? error

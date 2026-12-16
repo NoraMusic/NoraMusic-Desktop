@@ -59,6 +59,32 @@ function connectStorage(client: MemoryDesktopClient, fields: Partial<StorageSnap
   };
 }
 
+it('shows cache usage and issues separate commands for cover and previous audio directories', async () => {
+  const client = createClient();
+  const cached = await favoriteTrack(client);
+  const state = connectStorage(client, { cached: [cached], cacheBytes: 2 ** 20, inactiveCacheBytes: 2 ** 21,
+    artworkCacheBytes: 2 ** 22, cacheError: '缓存目录不可用' });
+  const clearOther = vi.spyOn(client.storage, 'clearOtherCache').mockImplementation(() => client.storage.read());
+  const clearAudio = vi.spyOn(client.storage, 'clearCache').mockImplementation(() => client.storage.read());
+  render(<App client={client} />);
+  await screen.findByTitle('网易云曲库');
+  fireEvent.click(screen.getByRole('button', { name: /设置/ }));
+  fireEvent.click(await screen.findByRole('button', { name: /更多扩展/ }));
+  fireEvent.click(screen.getByRole('button', { name: /下载与存储/ }));
+  expect(await screen.findByText(/缓存合计 7.0 MB/)).toBeVisible();
+  expect(screen.getByText('缓存目录不可用')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '清除封面缓存' }));
+  expect(clearOther).toHaveBeenCalledWith('artwork');
+  const old = screen.getByRole('button', { name: '清除旧目录缓存' });
+  await waitFor(() => expect(old).toBeEnabled());
+  fireEvent.click(old);
+  expect(clearOther).toHaveBeenLastCalledWith('inactive');
+  expect(clearAudio).not.toHaveBeenCalled();
+  state.publish({ inactiveCacheBytes: 0, pendingCacheBytes: 2 ** 20, cached: [] });
+  expect(screen.queryByText('清除旧目录缓存')).not.toBeInTheDocument();
+  expect(await screen.findByText(/正在使用，切歌或退出后释放/)).toBeVisible();
+});
+
 describe('track and playlist context menus', () => {
   it('aligns playlist entries, shows membership and counts, and toggles an existing membership', async () => {
     const client = createClient();

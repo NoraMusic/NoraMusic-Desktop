@@ -59,13 +59,15 @@ it('indexes real cache bytes and clears the local copy and the SQLite record', a
   const settings = new SettingsService(db);
   let finish!: () => void;
   const updated = new Promise<void>((done) => { finish = done; });
-  const cache = new CacheService(db, settings, resolve, () => root, () => { if (cache.size) finish(); }, () => false);
+  const cache = new CacheService(db, settings, () => root, () => { if (cache.size) finish(); }, () => false);
   try {
     await cache.restore();
-    cache.capture(track, await resolve(), '320k');
+    const result = await resolve();
+    const capture = cache.capture(track, result)!;
+    await new Response(capture.stream(await result.media.open())).arrayBuffer();
     await updated;
     expect(cache.size).toBe(mpeg.length);
-    const cached = await cache.lookup(track, 'flac');
+    const cached = await cache.lookup(track);
     expect(await readFile(cached!.media.path)).toEqual(mpeg);
     await cache.clear();
     expect(cache.size).toBe(0);

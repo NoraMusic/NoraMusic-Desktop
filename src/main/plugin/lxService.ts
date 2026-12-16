@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
-import type { MusicSourceDTO, Quality, TrackSummary } from '../../shared';
+import type { MusicSourceDTO, MusicSourceUpdateAlert, Quality, TrackSummary } from '../../shared';
 import type { CatalogService } from '../catalog/catalogService';
 import type { HostMusicSourceDTO, HostSourcesSnapshot, SourceInstallHint } from '../contracts/plugin';
 import type { LibraryService } from '../library/libraryService';
@@ -79,6 +79,7 @@ export class LxService {
   private legacyScope = new AbortController();
   private lxWasAvailable = false;
   private readonly pluginTests = new Map<string, HostMusicSourceDTO['lastTest']>();
+  private readonly updateAlerts = new Map<string, MusicSourceUpdateAlert>();
   private tail: Promise<unknown> = Promise.resolve();
   private testing = false;
 
@@ -121,7 +122,10 @@ export class LxService {
     const lxImporter = this.lxImporter(plugins);
     const scripts = lxImporter?.state === 'ready' ? [...this.rows.values()]
       .filter(({ dto }) => !lxImporter.importOnly || !RETIRED_SAMPLE_DIGESTS.has(dto.scriptDigest))
-      .map(({ dto }) => ({ ...dto, pluginId: lxImporter.pluginId })) : [];
+      .map(({ dto }) => {
+        const updateAlert = this.updateAlerts.get(dto.id);
+        return { ...dto, pluginId: lxImporter.pluginId, ...(updateAlert ? { updateAlert } : {}) };
+      }) : [];
     return {
       sources: [...plugins, ...scripts].map((dto) => ({
         ...structuredClone(dto), active: this.epoch.has(dto.id),
@@ -323,7 +327,8 @@ export class LxService {
       };
       await this.save(row, next);
       this.changed();
-      return { ...next, active: this.epoch.has(sourceId) };
+      const updateAlert = this.updateAlerts.get(sourceId);
+      return { ...next, active: this.epoch.has(sourceId), ...(updateAlert ? { updateAlert } : {}) };
     });
   }
 
@@ -347,7 +352,10 @@ export class LxService {
       await this.updateOrder((ids) => ids.filter((id) => id !== sourceId), {
         entries: [{ namespace: 'lxSource', id: sourceId }],
         revoked: [sourceId],
-        onCommit: () => this.rows.delete(sourceId),
+        onCommit: () => {
+          this.rows.delete(sourceId);
+          this.updateAlerts.delete(sourceId);
+        },
       });
       await unlink(this.scriptPath(row.dto.scriptDigest)).catch(() => {});
       return this.changed();
@@ -603,6 +611,7 @@ export class LxService {
     const runner = new GuestRunner(this.options.transport, async (method, payload, call) => {
       const args = record(payload);
       if (method === 'timer.wait') { await timer(args.delay, call.signal); return null; }
+      if (method === 'lx.updateAlert') { this.recordUpdateAlert(row, args); return null; }
       if (method !== 'lx.request' || networkCount >= 2) throw new HostError('SOURCE_RESOLVE_FAILED', '不支持的 LX 宿主调用。');
       const input = record(args.input);
       networkCount++;
@@ -633,6 +642,25 @@ export class LxService {
   private requireApiOrigin(row: Source, origin: string): void {
     this.requireAvailable(row);
     if (!row.dto.approvedOrigins.includes(origin)) throw new OriginRequired(row.dto.id, origin);
+  }
+
+  private recordUpdateAlert(row: Source, args: Record<string, unknown>): void {
+    if (this.rows.get(row.dto.id) !== row) return;
+    const rawLog = typeof args.log === 'string' ? args.log.trim().slice(0, 4000) : '';
+    const rawUrl = typeof args.updateUrl === 'string' ? args.updateUrl.trim().slice(0, 2048) : '';
+    let updateUrl: string | undefined;
+    if (rawUrl) {
+      try { updateUrl = httpsUrl(rawUrl).href; } catch {}
+    }
+    if (!rawLog && !updateUrl) return;
+    const prev = this.updateAlerts.get(row.dto.id);
+    if (prev && prev.log === rawLog && prev.updateUrl === updateUrl) return;
+    this.updateAlerts.set(row.dto.id, {
+      log: rawLog,
+      ...(updateUrl ? { updateUrl } : {}),
+      receivedAt: new Date().toISOString(),
+    });
+    this.changed();
   }
 
   private addPending(row: Source, origin: string): Promise<void> {

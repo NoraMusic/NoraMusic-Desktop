@@ -24,8 +24,21 @@ export class ArtworkDiskCache {
   private size = 0;
   private ready = false;
   private pending = Promise.resolve();
+  private warning?: string;
 
-  constructor(private readonly directory: string) {}
+  constructor(private readonly directory: string, private readonly changed?: () => void) {}
+
+  get bytes(): number { return this.size; }
+  get error(): string | undefined { return this.warning; }
+
+  async initialize(): Promise<void> { await this.run(async () => {}); }
+
+  async clear(): Promise<void> {
+    await this.run(async () => {
+      for (const key of this.entries.keys()) await this.remove(key);
+      this.warning = undefined;
+    }, true);
+  }
 
   read(key: string): Promise<(ArtworkData & { expiresAt: number }) | undefined> {
     return this.run(async () => {
@@ -71,18 +84,28 @@ export class ArtworkDiskCache {
       this.entries.set(key, { size, expiresAt, lastUsed: now });
       this.size += size;
       await this.trim();
+      this.warning = undefined;
     });
   }
 
   private path(key: string): string { return join(this.directory, `${key}.img`); }
 
-  private run<T>(work: () => Promise<T>): Promise<T | undefined> {
+  private run<T>(work: () => Promise<T>, strict = false): Promise<T | undefined> {
     const next = this.pending.then(async () => {
-      if (!this.ready) await this.load();
-      return work();
-    }).catch(() => undefined);
-    this.pending = next.then(() => {});
-    return next;
+      const before = this.size;
+      const warning = this.warning;
+      try {
+        if (!this.ready) await this.load();
+        return await work();
+      } catch (error) {
+        this.warning = '封面缓存读写失败，请检查磁盘空间和目录权限。';
+        throw error;
+      } finally {
+        if (before !== this.size || warning !== this.warning) this.changed?.();
+      }
+    });
+    this.pending = next.then(() => {}, () => {});
+    return strict ? next : next.catch(() => undefined);
   }
 
   private async load(): Promise<void> {
@@ -119,8 +142,8 @@ export class ArtworkDiskCache {
   }
 
   private async remove(key: string): Promise<void> {
+    await unlink(this.path(key)).catch(error => { if (error.code !== 'ENOENT') throw error; });
     this.size -= this.entries.get(key)?.size ?? 0;
     this.entries.delete(key);
-    await unlink(this.path(key)).catch(() => {});
   }
 }

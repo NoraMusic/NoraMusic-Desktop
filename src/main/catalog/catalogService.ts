@@ -428,6 +428,23 @@ export class CatalogService {
     if (this.current?.id === id) this.current.controller.abort();
   }
 
+  activeTrackIds(): string[] {
+    const ids = new Set(this.session?.items.keys());
+    const visit = (nodes: HomePageDTO['nodes']) => {
+      for (const node of nodes) {
+        if ('children' in node) visit(node.children);
+        if (node.type === 'track') ids.add(node.track.id);
+        const action = node.type === 'section' ? node.link?.action : 'action' in node ? node.action : undefined;
+        if (action?.type === 'playTrack') ids.add(trackKeyToId(action.key));
+      }
+    };
+    for (const provider of this.providers.values()) {
+      for (const page of provider.homePages.activePages()) visit(page.nodes);
+      for (const page of provider.playlistPages.activePages()) for (const track of page.tracks) ids.add(track.id);
+    }
+    return [...ids];
+  }
+
   async home(route: HomeRoute, cursor: string | null): Promise<HomePageDTO> {
     const pageId = homePageId(route.pageId);
     const provider = this.providers.get(providerKey(route));
@@ -720,6 +737,10 @@ class PageCache<T> {
   private readonly pending = new Map<string, Promise<T>>();
 
   constructor(private readonly maximum: number) {}
+
+  *activePages(): Iterable<T> {
+    for (const { page, expiresAt } of this.pages.values()) if (expiresAt > Date.now()) yield page;
+  }
 
   async get(key: string, load: () => Promise<T>): Promise<T> {
     const cached = this.pages.get(key);

@@ -10,6 +10,12 @@ import { useStorage } from '../../client/useStorage';
 import { useUI } from '../../state/UIContext';
 import { ChevDownIcon } from '../../components/Icons';
 
+function cacheSize(bytes: number) {
+  if (bytes >= GIB) return `${(bytes / GIB).toFixed(2)} GB`;
+  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  return `${Math.ceil(bytes / 1024)} KB`;
+}
+
 const NAME_VARS = [
   { token: '%t', label: '歌名 %t' },
   { token: '%s', label: '歌手 %s' },
@@ -48,6 +54,8 @@ export const StorageSettingsPanel: React.FC = () => {
   const capLabel = QUALITY_CHOICES.find((item) => item.value === prefs.cacheQualityCap)?.label;
   const fmtLabel = LYRIC_FORMATS.find((item) => item.value === prefs.lyricExportFormat)?.label;
   const cacheUsedGb = storage.cacheBytes / GIB;
+  const inactive = storage.inactiveCacheBytes ?? 0;
+  const artwork = storage.artworkCacheBytes ?? 0;
   const pct = Math.min(100, cacheUsedGb / prefs.cacheMaxGb * 100);
   const resolvedExt = prefs.lyricExtMode === 'custom' ? prefs.lyricCustomExt : `.${prefs.lyricExportFormat === 'spl' ? 'lrc' : prefs.lyricExportFormat}`;
   const showError = (result: Result<unknown>) => { if (!result.ok && result.error.code !== 'CANCELLED') ui.showToast(result.error.message); };
@@ -108,7 +116,7 @@ export const StorageSettingsPanel: React.FC = () => {
           <div className="dir-box" style={{ gap: 10 }}>
             <div>
               <div className="set-row-title">音乐缓存目录</div>
-              <div className="set-row-sub">在线试听与离线回放的临时音频缓存位置</div>
+              <div className="set-row-sub">更换目录会保留原有缓存。切回原目录即可使用，也可在下方单独清理。</div>
             </div>
             <div className="dir-input-row">
               <input
@@ -150,29 +158,49 @@ export const StorageSettingsPanel: React.FC = () => {
           <div className="dir-box" style={{ gap: 10 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <div>
-                <div className="set-row-title">当前本地缓存占用</div>
+                <div className="set-row-title">当前目录的音频缓存</div>
                 <div className="set-row-sub mono">
-                  {cacheUsedGb.toFixed(2)} GB / {prefs.cacheMaxGb} GB
+                  {cacheSize(storage.cacheBytes)} / {prefs.cacheMaxGb} GB
                 </div>
               </div>
               <button
                 type="button"
                 className="danger-btn"
-                disabled={busy || storage.cacheBytes === 0}
+                disabled={busy || storage.cached.length === 0}
                 onClick={() => void run(() => client.storage.clearCache())}
               >
-                清除缓存
+                清除音频缓存
               </button>
             </div>
             <div className="dl-bar" style={{ width: '100%', height: 6 }}>
               <div className="dl-fill" style={{ width: `${pct.toFixed(1)}%` }} />
             </div>
+            {!!storage.pendingCacheBytes && <div className="set-row-sub" role="status">
+              {cacheSize(storage.pendingCacheBytes)} 正在使用，切歌或退出后释放。
+            </div>}
+            {storage.cacheError && <div className="set-row-sub" role="alert">{storage.cacheError}</div>}
+          </div>
+          {inactive > 0 && <div className="set-row">
+            <div>
+              <div className="set-row-title">旧目录的音频缓存</div>
+              <div className="set-row-sub">已记录 {cacheSize(inactive)}，不计入当前目录的上限</div>
+            </div>
+            <button type="button" className="danger-btn" disabled={busy}
+              onClick={() => void run(() => client.storage.clearOtherCache('inactive'))}>清除旧目录缓存</button>
+          </div>}
+          <div className="set-row">
+            <div>
+              <div className="set-row-title">在线封面缓存</div>
+              <div className="set-row-sub">{cacheSize(artwork)} / 128 MB · 缓存合计 {cacheSize(storage.cacheBytes + inactive + artwork)}</div>
+            </div>
+            <button type="button" className="danger-btn" disabled={busy || !artwork}
+              onClick={() => void run(() => client.storage.clearOtherCache('artwork'))}>清除封面缓存</button>
           </div>
 
           <div className="set-row">
             <div>
               <div className="set-row-title">播放时自动缓存</div>
-              <div className="set-row-sub">完整播放后自动缓存到本地，二次聆听免流秒开</div>
+              <div className="set-row-sub">边播放边保存，收齐整首音频后可离线收听</div>
             </div>
             <button
               type="button"
@@ -186,7 +214,7 @@ export const StorageSettingsPanel: React.FC = () => {
           <div className="set-row">
             <div>
               <div className="set-row-title">缓存容量上限</div>
-              <div className="set-row-sub">超出上限时按 LRU 自动淘汰最久未播曲目</div>
+              <div className="set-row-sub">当前目录超出上限时，优先清理最久未播放的歌曲</div>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <input
@@ -208,7 +236,7 @@ export const StorageSettingsPanel: React.FC = () => {
           <div className="set-row">
             <div>
               <div className="set-row-title">缓存音质上限</div>
-              <div className="set-row-sub">限制自动缓存所使用的最高音质规格</div>
+              <div className="set-row-sub">播放音质高于上限时跳过缓存，不影响播放音质</div>
             </div>
             <button
               type="button"

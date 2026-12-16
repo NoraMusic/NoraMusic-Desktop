@@ -185,6 +185,7 @@ export class PreloadDesktopClient implements DesktopClient {
     read: () => this.bridge.invoke('storage:read'),
     setDirectory: (kind, path) => this.bridge.invoke('storage:setDirectory', { kind, path }),
     clearCache: (key) => this.bridge.invoke('storage:clearCache', { key }),
+    clearOtherCache: (scope) => this.bridge.invoke('storage:clearCache', { scope }),
     clearCacheTracks: (keys) => this.bridge.invoke('storage:clearCacheTracks', { keys }),
     deleteDownloads: (keys) => this.bridge.invoke('storage:deleteDownloads', { keys }),
     download: (input) => this.bridge.invoke('storage:download', input),

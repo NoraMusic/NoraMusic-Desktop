@@ -11,7 +11,7 @@ import type { ArtworkSource } from '../catalog/remoteArtwork';
 import { cloudPlaylistArtwork, hasCatalogTrackArtwork, withTrackArtwork } from '../catalog/trackArtwork';
 import { HostError } from '../runtime/hostError';
 import type { DesktopStorage, StorageEntry } from './storage';
-import { localMime, pathKey, readLocalMetadata, verifyLocalPath, walkAudio } from './localFiles';
+import { inAudioCache, localMime, pathKey, readLocalMetadata, verifyLocalPath, walkAudio } from './localFiles';
 import { parseLrc } from './lyrics';
 import { readPlaylistCover } from './playlistCover';
 
@@ -19,11 +19,13 @@ export { NO_ARTWORK } from '../../shared/playlistArtwork';
 export const RECENT_HISTORY_LIMIT = 200;
 const FAVORITES = 'pl_fav';
 const SCAN_LIMIT = 20_000;
+const BROWSED_TRACK_LIMIT = 5000;
 
 interface LocalTrack {
   track: TrackSummary;
   path: string;
   rootId: string;
+  legacyCacheFile?: boolean;
   fingerprint?: string;
   lyrics?: { text: string; source: 'lrc' | 'embedded' };
 }
@@ -32,6 +34,7 @@ export interface HistoryRecord { playId: string; trackId: string; playedAtMs: nu
 export interface HistoryDismissal { trackId: string; untilMs: number }
 export interface RemoteTrack {
   track: TrackSummary;
+  lastSeenMs?: number;
   artworkSource?: TrackArtworkSource;
   lyricText?: string;
   lyricHints?: Record<string, Record<string, string>>;
@@ -68,6 +71,8 @@ export interface CloudCollectionChanges {
 export class LibraryService {
   private tracks = new Map<string, LocalTrack>();
   private remote = new Map<string, RemoteTrack>();
+  private retainedTracks?: () => Iterable<string>;
+  private nextPrune = BROWSED_TRACK_LIMIT;
   private roots = new Map<string, Root>();
   private favorites = new Set<string>();
   private playlists = new Map<string, LibraryPlaylist>();
@@ -95,7 +100,9 @@ export class LibraryService {
       this.storage.read<HistoryRecord>('history'), this.storage.read<HistoryDismissal>('historyDismissed'),
     ]);
     this.roots = new Map(roots.map((root) => [root.dto.rootId, root]));
-    this.tracks = new Map(files.map((file) => [file.track.id, file]));
+    // Older scans could index cache files. Keep existing playlist and history references
+    // resolvable, but do not advertise those files as independent local music.
+    this.tracks = new Map(files.map(file => [file.track.id, inAudioCache(file.path) ? { ...file, legacyCacheFile: true } : file]));
     this.remote = new Map(remote.map((row) => [row.track.id, row]));
     this.favorites = new Set(favorite);
     this.playlists = new Map(playlists.map((item) => [item.id, item]));
@@ -115,7 +122,12 @@ export class LibraryService {
 
   snapshot(): LibrarySnapshot {
     const counts = new Map<string, number>();
-    for (const { rootId } of this.tracks.values()) counts.set(rootId, (counts.get(rootId) ?? 0) + 1);
+    const local: TrackSummary[] = [];
+    for (const { rootId, track, legacyCacheFile } of this.tracks.values()) {
+      if (legacyCacheFile) continue;
+      counts.set(rootId, (counts.get(rootId) ?? 0) + 1);
+      local.push(track);
+    }
     const recentHistory: PlayHistoryEntry[] = [];
     const history = [...this.history.values(), ...this.cloudHistory].sort((a, b) => b.playedAtMs - a.playedAtMs);
     const seen = new Set<string>();
@@ -137,15 +149,42 @@ export class LibraryService {
       recentHistory,
       local: {
         roots: [...this.roots.values()].map(({ dto }) => ({ ...dto, trackCount: counts.get(dto.rootId) ?? 0 })),
-        tracks: [...this.tracks.values()].map(({ track }) => track),
+        tracks: local,
         scanJob: this.scan && { ...this.scan },
       },
     };
   }
 
   knownTracks(): { track: TrackSummary; path?: string }[] {
-    return [...this.tracks.values(), ...Array.from(this.remote.values(),
+    const local = Array.from(this.tracks.values()).filter(file => !file.legacyCacheFile);
+    return [...local, ...Array.from(this.remote.values(),
       ({ track, cloudArtworkUrl }) => ({ track: withTrackArtwork(track, cloudArtworkUrl) }))];
+  }
+
+  // Wait for the host to restore the queue, downloads and cache before removing old search results.
+  async limitBrowsedTracks(retained: () => Iterable<string>): Promise<void> {
+    await this.serialize(async () => {
+      this.retainedTracks = retained;
+      await this.pruneBrowsedTracks();
+    });
+  }
+
+  private async pruneBrowsedTracks(): Promise<void> {
+    if (!this.retainedTracks || this.remote.size <= this.nextPrune) return;
+    const keep = new Set(this.retainedTracks());
+    for (const id of this.favorites) keep.add(id);
+    for (const playlist of this.playlists.values()) for (const id of playlist.trackIds) keep.add(id);
+    for (const { trackId } of this.history.values()) keep.add(trackId);
+    for (const { trackId } of this.cloudHistory) keep.add(trackId);
+    const browsed = [...this.remote.values()].filter(item => !keep.has(item.track.id));
+    // Prefer the most recent insertion if two pages arrived in the same millisecond.
+    const expired = browsed.reverse().sort((a, b) => (b.lastSeenMs ?? 0) - (a.lastSeenMs ?? 0)).slice(BROWSED_TRACK_LIMIT);
+    if (expired.length) {
+      await this.storage.write(expired.map(({ track }) => ({ namespace: 'remote', id: track.id })));
+      for (const { track } of expired) this.remote.delete(track.id);
+    }
+    // Avoid scanning a large permanent library again on each page.
+    this.nextPrune = this.remote.size + 250;
   }
 
   track(key: TrackKey): TrackSummary | undefined {
@@ -233,8 +272,11 @@ export class LibraryService {
     const affected = coverChanges.size ? [...this.playlists.values()].filter((playlist) =>
       !playlist.customArtwork && playlist.trackIds.some((id) => coverChanges.has(id))) : [];
     const priorCovers = affected.map((playlist) => this.presentPlaylist(playlist).artwork.url);
-    await this.storage.write(items.map((item) => ({ namespace: 'remote', id: item.track.id, value: item })));
-    for (const item of items) this.remote.set(item.track.id, item);
+    const now = Date.now();
+    const rows = items.map(item => ({ ...item, lastSeenMs: now }));
+    await this.storage.write(rows.map((item) => ({ namespace: 'remote', id: item.track.id, value: item })));
+    for (const item of rows) this.remote.set(item.track.id, item);
+    await this.pruneBrowsedTracks();
     if (affected.some((playlist, index) => this.presentPlaylist(playlist).artwork.url !== priorCovers[index])) this.changed();
   }
 
@@ -749,6 +791,7 @@ export class LibraryService {
   }
 
   private async addRoot(path: string): Promise<Root> {
+    if (inAudioCache(path)) throw new HostError('UNKNOWN', '音乐缓存目录中的文件由播放器管理，请选择其他位置。');
     return await this.serialize(async () => {
       const same = [...this.roots.values()].find((root) => pathKey(root.path) === pathKey(path));
       if (same) return same;

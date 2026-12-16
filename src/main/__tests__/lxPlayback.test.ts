@@ -11,6 +11,7 @@ import { LibraryService, NO_ARTWORK } from '../library/libraryService';
 import { MediaBroker } from '../playback/mediaBroker';
 import { PlaybackCoordinator } from '../playback/playbackCoordinator';
 import { LxService } from '../plugin/lxService';
+import { startGuestRunner } from '../plugin/guestRunner';
 import type { NmpPlaybackSourceDeclaration } from '../plugin/manifest';
 import { NetworkBroker } from '../plugin/network';
 import type { GuestTransportFactory } from '../plugin/runnerClient';
@@ -351,4 +352,63 @@ it('isolates script runners and revokes playback only when the actual source is 
   expect(runners.get('backup')?.kill).toHaveBeenCalledOnce();
   expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'unload' }));
   expect(playback.snapshot().status).toBe('paused');
+});
+
+it('captures lx updateAlert events from QuickJS scripts and exposes them in sources snapshot', async () => {
+  const temp = await mkdtempDisposable(join(tmpdir(), 'nora-lx-alert-'));
+  const { storage } = remoteTestStorage();
+  const library = new LibraryService(storage, '/unused', () => {});
+  const network = new NetworkBroker();
+  const snapshots: ReturnType<LxService['list']>[] = [];
+  const transport: GuestTransportFactory = () => {
+    let listener: (message: unknown) => void = () => {};
+    let alive = true;
+    const handle = startGuestRunner((message) => {
+      if (alive) queueMicrotask(() => listener(message));
+    });
+    return {
+      onExit: () => {},
+      onMessage: (fn) => { listener = fn; },
+      post: (message) => { if (alive) queueMicrotask(() => handle(message)); },
+      kill: () => { alive = false; },
+    };
+  };
+  const service = new LxService({
+    root: temp.path, storage, library, network, transport,
+    plugins: {
+      lxImporter: () => ({ pluginId: 'com.noramusic.source.luoxue', importOnly: true, state: 'ready' }),
+      playbackSources: () => [], preparePlaybackSource: async () => {},
+      preflightPlaybackSource: () => {}, resolvePlaybackSource: async () => { throw new Error('Unexpected'); },
+      testPlaybackSource: async () => undefined, uninstallPlugin: async () => ({ plugins: [], repos: [] }),
+    },
+    changed: (snap) => { snapshots.push(snap); },
+    activeChanged: () => {},
+  });
+  cleanup.push(async () => { await service.close(); await temp.remove(); });
+
+  const script = Buffer.from(`/**
+ * @name 聆澜测试源
+ * @version 9.1.2
+ */
+lx.on(lx.EVENT_NAMES.request, () => Promise.resolve('https://cdn.example/song.mp3'));
+lx.send(lx.EVENT_NAMES.updateAlert, {
+  log: '修复酷狗与网易云接口\\n更新地址：https://example.com/lx-v9.2.0.js',
+  updateUrl: 'https://example.com/lx-v9.2.0.js',
+});
+lx.send(lx.EVENT_NAMES.inited, {
+  sources: { kg: { type: 'music', actions: ['musicUrl'], qualitys: ['128k', '320k'] } },
+});
+`);
+
+  const imported = await service.importVerified('linglan.js', script);
+  await service.activate({ sourceId: imported.id });
+  const listed = service.list().sources.find((s) => s.id === imported.id);
+  expect(listed?.updateAlert).toEqual(expect.objectContaining({
+    log: '修复酷狗与网易云接口\n更新地址：https://example.com/lx-v9.2.0.js',
+    updateUrl: 'https://example.com/lx-v9.2.0.js',
+  }));
+  expect(snapshots.some((snap) => snap.sources.some((s) => s.id === imported.id && Boolean(s.updateAlert)))).toBe(true);
+
+  await service.removeSource({ sourceId: imported.id });
+  expect(service.list().sources.find((s) => s.id === imported.id)).toBeUndefined();
 });

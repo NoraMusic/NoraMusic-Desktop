@@ -10,6 +10,8 @@ const types: Record<string, string> = {
 
 export const localMime = (path: string): string | undefined => types[extname(path).toLowerCase()];
 export const pathKey = (path: string): string => process.platform === 'win32' ? path.toLowerCase() : path;
+export const AUDIO_CACHE_DIR = '.noramusic-audio-cache';
+export const inAudioCache = (path: string): boolean => path.toLowerCase().split(sep).includes(AUDIO_CACHE_DIR);
 
 export interface LocalMetadata {
   title: string;
@@ -37,7 +39,7 @@ export async function verifyLocalPath(root: string, path: string): Promise<strin
 }
 
 export async function* walkAudio(root: string, signal: AbortSignal, depth = 0): AsyncGenerator<string> {
-  if (depth > 32) return;
+  if (depth > 32 || (depth === 0 ? inAudioCache(root) : basename(root).toLowerCase() === AUDIO_CACHE_DIR)) return;
   signal.throwIfAborted();
   const entries = await opendir(root);
   for await (const entry of entries) {

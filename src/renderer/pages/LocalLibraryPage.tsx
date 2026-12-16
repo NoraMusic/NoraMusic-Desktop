@@ -204,10 +204,10 @@ export const LocalLibraryPage: React.FC = () => {
       <button
         type="button"
         className="local-cache-clear"
-        disabled={storage.cacheBytes === 0}
+        disabled={cachedTracks.length === 0}
         onClick={() => ui.openModal({
           kind: 'confirmLibraryAction', title: '清除全部音频缓存？', label: '确认清除',
-          description: '已缓存的音频文件会从磁盘移除，重新播放时可再次缓存。',
+          description: '清理当前目录的音乐缓存，正在使用的文件会在切歌或退出后移除。',
           confirm: async () => { requireResult(await client.storage.clearCache()); return '已清除音频缓存'; },
         })}
       >
@@ -337,6 +337,8 @@ export const LocalLibraryPage: React.FC = () => {
 
       {tab === 'cached' && (
         <>
+          {storage.cacheError && <div className="local-cache-bar" role="alert">{storage.cacheError}</div>}
+          {!!storage.pendingCacheBytes && <div className="local-cache-bar" role="status">正在使用的缓存会在切歌或退出后释放。</div>}
           {cachedTracks.length === 0 && storage.cacheBytes > 0 && (
             <div className="local-cache-bar">{cacheSummary}</div>
           )}
@@ -347,7 +349,7 @@ export const LocalLibraryPage: React.FC = () => {
             localView="cached"
             batchRemoveLabel="批量清除缓存"
             onBatchRemove={clearCached}
-            emptyText="播放过的歌曲会自动缓存到这里，下次离线也能听。"
+            emptyText="开启自动缓存后，完整接收且符合音质上限的歌曲会显示在这里。"
           />
         </>
       )}

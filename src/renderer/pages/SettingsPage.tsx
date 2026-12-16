@@ -40,6 +40,7 @@ import {
   TrashIcon,
 } from '../components/Icons';
 import { PluginIcon } from '../components/CatalogSourceBadge';
+import { PluginCustomView } from '../components/PluginCustomView';
 import { AppUpdateSettings } from '../components/AppUpdates';
 
 const PLUGIN_CATS: Array<{ id: 'all' | PluginKind; label: string }> = [
@@ -1132,6 +1133,9 @@ export const SettingsPage: React.FC = () => {
 
   const renderSourcesPanel = () => {
     const { lxImporter, sources, activeSourceIds } = sourcesSnap;
+    const sourceInlinePlugins = pluginsSnap.plugins.filter(
+      (p) => p.kind === 'source' && p.installed && p.state === 'ready' && Boolean(p.customUi)
+    );
     const active = enabledSources(sourcesSnap);
     const activeSrc = active.length === 1 ? active[0] : undefined;
     const highestQuality = QUALITY_OPTIONS.find(({ value }) => active.some((s) => s.qualities.includes(value)))?.value;
@@ -1455,6 +1459,13 @@ export const SettingsPage: React.FC = () => {
         </section>
 
         {importerNotice}
+        {sourceInlinePlugins.map((plugin) => (
+          <PluginCustomView
+            key={`source-inline:${plugin.id}:${plugin.artifactSha256}`}
+            plugin={plugin}
+            mode="inline"
+          />
+        ))}
         {sources.length > 0 && (
           <section>
             <div className="set-sec-head">

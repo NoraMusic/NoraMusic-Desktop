@@ -208,6 +208,7 @@ export interface DesktopClient {
     read(): Promise<Result<StorageSnapshot>>;
     setDirectory(kind: 'cache' | 'download', path?: string): Promise<Result<StorageSnapshot>>;
     clearCache(key?: TrackKey): Promise<Result<StorageSnapshot>>;
+    clearOtherCache(scope: 'artwork' | 'inactive'): Promise<Result<StorageSnapshot>>;
     download(input: { key?: TrackKey; keys?: TrackKey[]; playlistId?: string; quality?: Quality }): Promise<Result<{ added: number; skipped: number; warning?: DesktopError }>>;
     clearCacheTracks(keys: TrackKey[]): Promise<Result<StorageSnapshot>>;
     deleteDownloads(keys: TrackKey[]): Promise<Result<{ deleted: number }>>;

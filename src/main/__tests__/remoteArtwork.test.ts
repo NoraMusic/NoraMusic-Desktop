@@ -75,6 +75,25 @@ it('reuses a resolved cover across app sessions and respects both artwork origin
   }
 });
 
+it('counts and clears both disk and memory copies of online artwork', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'nora-cover-clear-'));
+  try {
+    const network = new ArtworkNetwork();
+    const artwork = new RemoteArtwork(network, directory);
+    const issue = (service: RemoteArtwork) => service.issue(cover, 'cover', new AbortController().signal, () => true).url.split('/').at(-1)!;
+    const id = issue(artwork);
+    await artwork.read(id);
+    expect(artwork.cacheBytes).toBeGreaterThan(jpeg.length);
+    await artwork.clearCache();
+    expect(artwork.cacheBytes).toBe(0);
+    expect(await artwork.read(id, { cacheOnly: true })).toBeUndefined();
+    const reopened = new RemoteArtwork(network, directory);
+    expect(await reopened.read(issue(reopened), { cacheOnly: true })).toBeUndefined();
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 it('returns a home page before resolving its JSON artwork and reuses the downloaded image after restart', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'nora-home-cover-test-'));
   try {

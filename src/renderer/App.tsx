@@ -8,6 +8,7 @@ import {
   useLibrarySnapshot,
   usePlaybackPosition,
   usePlayerSnapshot,
+  usePluginsSnapshot,
   useWindowState,
 } from './client';
 import { usePagePreload } from './client/pagePreload';
@@ -25,6 +26,7 @@ import { DesktopLyric } from './components/DesktopLyric';
 import { ContextMenu } from './components/ContextMenu';
 import { GlassSelectMenu } from './components/GlassSelectMenu';
 import { ModalShell } from './components/ModalShell';
+import { PluginCustomView } from './components/PluginCustomView';
 import { AppUpdatesProvider } from './components/AppUpdates';
 import { DropOverlay } from './components/DropOverlay';
 import { LaunchSplash } from './components/LaunchSplash';
@@ -55,7 +57,11 @@ const MainShell: React.FC = () => {
   const player = usePlayerSnapshot();
   const position = usePlaybackPosition();
   const library = useLibrarySnapshot();
+  const pluginsSnap = usePluginsSnapshot();
   const winState = useWindowState();
+  const sourceOverlayPlugins = pluginsSnap.plugins.filter(
+    (p) => p.kind === 'source' && p.installed && p.state === 'ready' && Boolean(p.customUi)
+  );
   const nav = useNavigation();
   usePagePreload(nav.discoverPlugin, nav.view === 'discover' ? nav.discoverTab : '');
   const ui = useUI();
@@ -449,6 +455,13 @@ const MainShell: React.FC = () => {
         <FullPlay />
         <DropOverlay />
         <ModalShell />
+        {sourceOverlayPlugins.map((plugin) => (
+          <PluginCustomView
+            key={`source-overlay:${plugin.id}:${plugin.artifactSha256}`}
+            plugin={plugin}
+            mode="overlay"
+          />
+        ))}
       </div>
 
       <MiniWindow />

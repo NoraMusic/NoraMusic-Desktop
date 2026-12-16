@@ -1,21 +1,29 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { lstat, mkdir, readdir, realpath, rename, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { Quality, TrackSummary } from '../../shared';
 import { GIB, QUALITY_ORDER } from '../../shared/storageSettings';
-import type { DesktopStorage } from '../library/storage';
-import type { FileMedia, RemoteMedia } from '../playback/mediaBroker';
-import type { ResolveRemote } from '../playback/playbackCoordinator';
+import type { DesktopStorage, StorageEntry } from '../library/storage';
+import type { FileMedia, MediaCapture, RemoteMedia } from '../playback/mediaBroker';
+import { AUDIO_CACHE_DIR } from '../library/localFiles';
+import { HostError } from '../runtime/hostError';
 import type { SettingsService } from '../settings/settingsService';
-import { MAX_TRANSFER_BYTES, sniffAudio, transfer } from './fileTransfer';
+import { sniffAudio } from './fileTransfer';
+import { AudioCapture } from './audioCapture';
 
 const NAME = /^([a-f0-9]{64})\.(?:mp3|flac|m4a|aac|ogg|wav)$/;
 const PART = /^\.nora-cache-[a-f0-9-]{36}\.part$/;
 const NAMESPACE = 'audio-cache';
-const DIR = '.noramusic-audio-cache';
+function cacheId(root: string, track: TrackSummary, quality: Quality): string {
+  return createHash('sha256').update(JSON.stringify([root, track.id, quality])).digest('hex');
+}
 interface Entry {
   id: string; track: TrackSummary; quality: Quality; file: string; root: string; mime: string;
-  bytes: number; lastAccess: number;
+  bytes: number; lastAccess: number; mtimeMs?: number; pendingDelete?: boolean;
+}
+
+function intact(row: Entry, info: { size: number; mtimeMs: number }): boolean {
+  return row.bytes > 0 && row.bytes === info.size && (row.mtimeMs === undefined || row.mtimeMs === info.mtimeMs);
 }
 
 export function leastRecentlyUsed<T extends { bytes: number; lastAccess: number }>(rows: T[], limit: number, protectedRow?: (row: T) => boolean): T[] {
@@ -32,38 +40,64 @@ export function leastRecentlyUsed<T extends { bytes: number; lastAccess: number 
 
 export class CacheService {
   private rows = new Map<string, Entry>();
-  private jobs = new Map<string, { controller: AbortController; work: Promise<void>; sourceId?: string; trackId: string }>();
+  private jobs = new Map<AudioCapture, { sourceId: string; trackId: string; quality: Quality }>();
   private root = '';
   private serial: Promise<unknown> = Promise.resolve();
   private bytes = 0;
   private closed = false;
   private clearing = 0;
-
-  constructor(private readonly storage: DesktopStorage, private readonly settings: SettingsService, private readonly resolve: ResolveRemote,
-    private readonly base: () => string, private readonly changed: () => void, private readonly isCurrent: (id: string) => boolean) {}
+  private warning?: string;
+  constructor(private readonly storage: DesktopStorage, private readonly settings: SettingsService,
+    private readonly base: () => string, private readonly changed: () => void, private readonly inUse: (path: string) => boolean) {}
 
   get size(): number { return this.bytes; }
+  get error(): string | undefined { return this.warning; }
+  get inactiveSize(): number {
+    let size = 0;
+    for (const row of this.rows.values()) if (row.root !== this.root) size += row.bytes;
+    return size;
+  }
+  get pendingSize(): number {
+    let size = 0;
+    for (const row of this.rows.values()) if (row.pendingDelete) size += row.bytes;
+    return size;
+  }
+  trackIds(): string[] { return Array.from(this.rows.values(), row => row.track.id); }
   tracks(): TrackSummary[] {
-    return [...new Map([...this.rows.values()].filter((row) => row.root === this.root).map(({ track }) => [track.id, { ...track, cached: true }])).values()];
+    return [...new Map([...this.rows.values()].filter((row) => row.root === this.root && !row.pendingDelete).map(({ track }) => [track.id, { ...track, cached: true }])).values()];
+  }
+
+  report(error: unknown): void {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    this.warning = code === 'ENOSPC' ? '磁盘空间不足，无法保存音乐缓存。'
+      : !this.base() || ['EACCES', 'EPERM', 'ENOENT', 'EROFS'].includes(code ?? '') ? '缓存目录不可用，请检查路径和读写权限。'
+      : '音乐缓存读写失败，请检查磁盘空间、目录权限或音频是否完整。';
+    this.changed();
   }
 
   async restore(): Promise<void> {
     for (const row of await this.storage.read<Entry>(NAMESPACE)) {
-      if (NAME.exec(row.file)?.[1] === row.id) this.rows.set(row.id, row);
+      if (typeof row.root === 'string' && basename(row.root) === AUDIO_CACHE_DIR && row.track?.id &&
+        NAME.exec(row.file)?.[1] === row.id && cacheId(row.root, row.track, row.quality) === row.id) this.rows.set(row.id, row);
     }
     await this.rescan(true);
     await this.trim();
+    // A crash can leave a deferred removal in a directory the user switched away from.
+    const pending = [...this.rows.values()].filter(row => row.pendingDelete && row.root !== this.root);
+    if (pending.length) {
+      await this.transaction(() => this.discard(pending));
+      this.changed();
+    }
   }
 
   async rescan(prune = false): Promise<void> {
     await this.transaction(async () => {
       const base = this.base();
-      const root = join(base, DIR);
+      const root = join(base, AUDIO_CACHE_DIR);
       this.root = base ? root : '';
-      if (!base) { this.bytes = 0; return; }
-      if (await realpath(base).catch(() => '') !== base) {
+      if (!base || await realpath(base).catch(() => '') !== base) {
         this.bytes = 0;
-        return;
+        throw Object.assign(new Error('Missing cache directory'), { code: 'ENOENT' });
       }
       await mkdir(root, { recursive: true, mode: 0o700 });
       const used = new Map<string, number>();
@@ -71,110 +105,132 @@ export class CacheService {
       for (const filename of await readdir(root)) {
         if (!NAME.test(filename) && !(prune && PART.test(filename))) continue;
         const path = join(root, filename);
-        const info = await lstat(path).catch(() => undefined);
+        const info = await lstat(path).catch(error => { if (error.code !== 'ENOENT') throw error; });
         if (!info?.isFile()) continue;
         const id = NAME.exec(filename)?.[1];
         const entry = id && this.rows.get(id);
-        if (prune && (!entry || entry.root !== root || entry.file !== filename)) await rm(path, { force: true });
-        else used.set(filename, info.size);
+        if (!entry || entry.root !== root || entry.file !== filename) {
+          if (prune) await rm(path, { force: true });
+        } else if (!this.inUse(path) && (entry.pendingDelete || !intact(entry, info))) {
+          await rm(path, { force: true });
+        } else used.set(filename, info.size);
       }
       const stale: Entry[] = [];
       for (const row of this.rows.values()) {
         if (row.root !== root) continue;
-        const size = used.get(row.file);
-        if (size === undefined) stale.push(row);
-        else row.bytes = size;
+        if (!used.has(row.file)) stale.push(row);
       }
       await this.storage.write(stale.map(({ id }) => ({ namespace: NAMESPACE, id })));
       for (const { id } of stale) this.rows.delete(id);
       this.bytes = [...used.values()].reduce((sum, size) => sum + size, 0);
+      if (prune) this.warning = undefined;
     });
     this.changed();
   }
 
-  async lookup(track: TrackSummary, ceiling: Quality): Promise<{ media: FileMedia; quality: Quality } | undefined> {
+  async lookup(track: TrackSummary): Promise<{ media: FileMedia; quality: Quality } | undefined> {
     return this.transaction(async () => {
       const root = this.root;
-      const rows = [...this.rows.values()].filter((row) => row.root === root && row.track.id === track.id
-        && QUALITY_ORDER.indexOf(row.quality) <= QUALITY_ORDER.indexOf(ceiling)).sort((a, b) => QUALITY_ORDER.indexOf(b.quality) - QUALITY_ORDER.indexOf(a.quality));
-      for (const row of rows) {
+      if (!root) return;
+      for (const quality of [...QUALITY_ORDER].reverse()) {
+        const row = this.rows.get(cacheId(root, track, quality));
+        if (!row || row.pendingDelete) continue;
         const path = join(root, row.file);
-        if (await realpath(root).catch(() => '') === root && (await lstat(path).catch(() => undefined))?.isFile()) {
-          row.lastAccess = Date.now();
-          await this.storage.write([{ namespace: NAMESPACE, id: row.id, value: row }]);
-          return { media: { kind: 'local', path, root, mime: row.mime }, quality: row.quality };
+        if (await realpath(root) !== root) throw new Error('Cache directory changed');
+        const info = await lstat(path).catch(error => { if (error.code !== 'ENOENT') throw error; });
+        if (info?.isFile() && intact(row, info)) {
+          // Older indexes only recorded size. Establish a timestamp on their first verified use.
+          if (row.mtimeMs === undefined) {
+            const audio = await sniffAudio(path).catch(error => { if (!(error instanceof HostError)) throw error; });
+            if (!audio || audio.mime !== row.mime) {
+              await this.discard([row]);
+              this.changed();
+              continue;
+            }
+            row.mtimeMs = info.mtimeMs;
+          }
+          return { media: { kind: 'local' as const, path, root, mime: row.mime,
+            acquired: () => {
+              void this.transaction(async () => {
+                if (this.rows.get(row.id) !== row || row.pendingDelete) return;
+                row.lastAccess = Date.now();
+                await this.storage.write([{ namespace: NAMESPACE, id: row.id, value: row }]);
+              }).catch(error => this.report(error));
+            },
+            invalidate: () => this.transaction(async () => {
+              if (this.rows.get(row.id) === row) await this.discard([row]);
+              this.changed();
+            }).catch(error => this.report(error)),
+            released: () => {
+              void this.transaction(async () => {
+                const before = this.rows.size;
+                if (this.rows.get(row.id) === row && row.pendingDelete && !this.inUse(path)) await this.discard([row]);
+                if (this.bytes > this.settings.snapshot().cacheMaxGb * GIB) await this.trimLocked();
+                if (this.rows.size !== before) this.changed();
+              }).catch(error => this.report(error));
+            },
+          }, quality: row.quality };
         }
-        await this.remove(row, false);
+        await this.discard([row]);
+        this.changed();
       }
-    });
+    }).catch(error => { this.report(error); return undefined; });
   }
 
-  capture(track: TrackSummary, played: { media: RemoteMedia; quality: Quality }, preferred: Quality): void {
+  capture(track: TrackSummary, { media, quality }: { media: RemoteMedia; quality: Quality }): MediaCapture | undefined {
     const settings = this.settings.snapshot();
-    if (this.closed || this.clearing || !settings.autoCache || !this.root || this.jobs.size >= 2) return;
-    const quality = QUALITY_ORDER.indexOf(settings.cacheQualityCap) < QUALITY_ORDER.indexOf(preferred) ? settings.cacheQualityCap : preferred;
+    if (this.closed || this.clearing || !settings.autoCache || !this.root ||
+        QUALITY_ORDER.indexOf(quality) > QUALITY_ORDER.indexOf(settings.cacheQualityCap)) return;
     const root = this.root;
-    const jobId = `${root}:${track.id}`;
-    if (this.jobs.has(jobId) || [...this.rows.values()].some((row) => row.root === root && row.track.id === track.id && row.quality === quality)) return;
-    const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5 * 60_000)]);
-    const job = { controller, trackId: track.id, sourceId: played.media.sourceId, work: Promise.resolve() };
-    const file = join(root, `.nora-cache-${randomUUID()}.part`);
-    let knownDir = false;
-    job.work = (async () => {
-      if (await realpath(root).catch(() => '') !== root) return;
-      knownDir = true;
-      const result = QUALITY_ORDER.indexOf(played.quality) <= QUALITY_ORDER.indexOf(quality)
-        ? played : await this.resolve(track, quality, signal);
-      job.sourceId = result.media.sourceId;
-      if (QUALITY_ORDER.indexOf(result.quality) > QUALITY_ORDER.indexOf(quality)) return;
-      const id = createHash('sha256').update(JSON.stringify([root, track.id, result.quality])).digest('hex');
-      if (this.rows.has(id) || this.root !== root) return;
-      const { bytes } = await transfer(result.media, file, signal, Math.min(MAX_TRANSFER_BYTES, settings.cacheMaxGb * GIB));
+    const id = cacheId(root, track, quality);
+    if (this.rows.has(id)) return;
+    const job: AudioCapture = new AudioCapture(root, (file, bytes) => this.transaction(async () => {
+      const current = this.settings.snapshot();
+      if (this.root !== root || this.closed || this.rows.has(id) || !current.autoCache ||
+          QUALITY_ORDER.indexOf(quality) > QUALITY_ORDER.indexOf(current.cacheQualityCap)) return;
+      if (await realpath(root) !== root) throw new Error('Cache directory changed');
       const { extension, mime } = await sniffAudio(file);
-      await this.transaction(async () => {
-        signal.throwIfAborted();
-        if (this.root !== root || await realpath(root).catch(() => '') !== root || !this.settings.snapshot().autoCache) return;
-        const name = `${id}${extension}`;
-        const finalPath = join(root, name);
-        await rename(file, finalPath);
-        const entry = { id, file: name, root, bytes, mime, track, quality: result.quality, lastAccess: Date.now() };
-        try { await this.storage.write([{ namespace: NAMESPACE, id, value: entry }]); }
-        catch (error) { await rm(finalPath, { force: true }); throw error; }
-        this.rows.set(id, entry);
-        this.bytes += bytes;
-        await this.trimLocked();
-        this.changed();
-      });
-    })().catch(() => {}).finally(async () => {
-      if (knownDir && await realpath(root).catch(() => '') === root) await rm(file, { force: true }).catch(() => {});
-      this.jobs.delete(jobId);
-    });
-    this.jobs.set(jobId, job);
+      const info = await lstat(file);
+      if (!info.isFile() || info.size !== bytes) throw new Error('Incomplete cache file');
+      const name = `${id}${extension}`;
+      const finalPath = join(root, name);
+      await rename(file, finalPath);
+      const entry = { id, file: name, root, bytes, mime, track, quality, mtimeMs: info.mtimeMs, lastAccess: Date.now() };
+      try { await this.storage.write([{ namespace: NAMESPACE, id, value: entry }]); }
+      catch (error) { await rm(finalPath, { force: true }); throw error; }
+      this.rows.set(id, entry);
+      this.bytes += bytes;
+      this.warning = undefined;
+      await this.trimLocked();
+      this.changed();
+    }), error => this.report(error), () => this.jobs.delete(job));
+    this.jobs.set(job, { trackId: track.id, sourceId: media.sourceId, quality });
+    return job;
   }
 
   revokeSource(sourceId: string): void {
-    for (const job of this.jobs.values()) if (job.sourceId === sourceId) job.controller.abort();
+    for (const [job, meta] of this.jobs) if (meta.sourceId === sourceId) void job.cancel();
   }
 
-  async clear(target?: string | ReadonlySet<string>): Promise<void> {
+  settingsChanged(): void {
+    const settings = this.settings.snapshot();
+    for (const [job, meta] of this.jobs) {
+      if (!settings.autoCache || QUALITY_ORDER.indexOf(meta.quality) > QUALITY_ORDER.indexOf(settings.cacheQualityCap)) void job.cancel();
+    }
+  }
+
+  async clear(target?: string | ReadonlySet<string>, inactive = false): Promise<void> {
     const matches = (trackId: string) => typeof target === 'string' ? trackId === target : !target || target.has(trackId);
+    if (inactive) {
+      try {
+        await this.transaction(() => this.discard([...this.rows.values()].filter(row => row.root !== this.root && matches(row.track.id))));
+      } finally { this.changed(); }
+      return;
+    }
     this.clearing++;
     try {
       await this.abortJobs(matches);
-      await this.transaction(async () => {
-        const removed: Entry[] = [];
-        try {
-          for (const row of this.rows.values()) {
-            if (!matches(row.track.id)) continue;
-            if (await realpath(row.root).catch(() => '') === row.root) await rm(join(row.root, row.file), { force: true });
-            removed.push(row);
-          }
-        } finally {
-          await this.storage.write(removed.map(({ id }) => ({ namespace: NAMESPACE, id })));
-          for (const { id } of removed) this.rows.delete(id);
-        }
-      });
+      await this.transaction(() => this.discard([...this.rows.values()].filter(row => row.root === this.root && matches(row.track.id))));
     } finally {
       try { await this.rescan(target === undefined); }
       finally { this.clearing--; }
@@ -187,24 +243,44 @@ export class CacheService {
     finally { this.clearing--; }
   }
   async trim(): Promise<void> { await this.transaction(() => this.trimLocked()); this.changed(); }
-  async close(): Promise<void> { this.closed = true; await this.abortJobs(); }
+  async close(): Promise<void> { this.closed = true; await this.abortJobs(); await this.serial; }
 
   private async abortJobs(matches?: (trackId: string) => boolean): Promise<void> {
-    const jobs = [...this.jobs.values()].filter((job) => !matches || matches(job.trackId));
-    jobs.forEach((job) => job.controller.abort());
-    await Promise.all(jobs.map(({ work }) => work));
+    await Promise.all([...this.jobs].filter(([, meta]) => !matches || matches(meta.trackId)).map(([job]) => job.cancel()));
   }
 
   private async trimLocked(): Promise<void> {
+    const limit = this.settings.snapshot().cacheMaxGb * GIB;
+    if (this.bytes <= limit) return;
     const rows = [...this.rows.values()].filter((row) => row.root === this.root);
-    for (const row of leastRecentlyUsed(rows, this.settings.snapshot().cacheMaxGb * GIB, (item) => this.isCurrent(item.track.id))) await this.remove(row, true);
+    await this.discard(leastRecentlyUsed(rows, limit, item => this.inUse(join(item.root, item.file))));
   }
 
-  private async remove(row: Entry, file: boolean): Promise<void> {
-    if (file && await realpath(row.root).catch(() => '') === row.root) await rm(join(row.root, row.file), { force: true });
-    await this.storage.write([{ namespace: NAMESPACE, id: row.id }]);
-    this.rows.delete(row.id);
-    if (row.root === this.root) this.bytes = Math.max(0, this.bytes - row.bytes);
+  private async discard(rows: Entry[]): Promise<void> {
+    if (!rows.length) return;
+    const updates: StorageEntry[] = [];
+    try {
+      for (const row of rows) {
+        const path = join(row.root, row.file);
+        if (this.inUse(path)) {
+          row.pendingDelete = true;
+          updates.push({ namespace: NAMESPACE, id: row.id, value: row });
+          continue;
+        }
+        const root = await realpath(row.root).catch(error => {
+          if (row.root !== this.root) throw new HostError('UNKNOWN', '旧缓存目录无法访问，请检查存储设备后重试。', true);
+          if (error.code !== 'ENOENT') throw error;
+        });
+        if (root && root !== row.root) throw new Error('Cache directory changed');
+        if (root) await rm(path, { force: true });
+        updates.push({ namespace: NAMESPACE, id: row.id });
+        this.rows.delete(row.id);
+        if (row.root === this.root) this.bytes = Math.max(0, this.bytes - row.bytes);
+      }
+    } finally {
+      // Persist successful removals even if the next file is locked by another process.
+      await this.storage.write(updates);
+    }
   }
 
   private transaction<T>(work: () => Promise<T>): Promise<T> {

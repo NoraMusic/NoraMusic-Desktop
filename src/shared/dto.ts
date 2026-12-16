@@ -460,6 +460,12 @@ export interface MusicSourceTestResult {
   testedAt: string;
 }
 
+export interface MusicSourceUpdateAlert {
+  log: string;
+  updateUrl?: string;
+  receivedAt: string;
+}
+
 export interface MusicSourceDTO {
   id: string;
   name: string;
@@ -482,6 +488,7 @@ export interface MusicSourceDTO {
   platforms: string[];
   qualities: Quality[];
   lastTest?: MusicSourceTestResult;
+  updateAlert?: MusicSourceUpdateAlert;
 }
 
 export interface SourcesSnapshot {
@@ -540,6 +547,10 @@ export interface DownloadTask {
 }
 export interface StorageSnapshot {
   cacheBytes: number;
+  inactiveCacheBytes?: number;
+  pendingCacheBytes?: number;
+  artworkCacheBytes?: number;
+  cacheError?: string;
   cacheDir: string;
   downloadDir: string;
   cached: TrackSummary[];

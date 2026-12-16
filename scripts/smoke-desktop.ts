@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { app, BrowserWindow, Menu, screen } from 'electron';
-import type { LibrarySnapshot, PlayerSnapshot, PlaylistSummary, Result, TrackSummary } from '../src/shared';
+import { trackKeyToId, type LibrarySnapshot, type PlayerSnapshot, type PlaylistSummary, type Result, type StorageSnapshot, type TrackSummary } from '../src/shared';
+import type { LibraryService } from '../src/main/library/libraryService';
+import type { PlaybackCoordinator } from '../src/main/playback/playbackCoordinator';
 import type { HostBootstrapSnapshot as BootstrapSnapshot } from '../src/main/contracts/plugin';
 import { DesktopHost, registerDesktopSchemes } from '../src/main/desktopHost';
 import { readPublisher } from '../src/main/plugin/artifact';
@@ -26,6 +28,7 @@ const officialRestore = process.argv.includes('--restore-official-store');
 const officialLive = process.argv.includes('--live-official-store');
 const preparingPerformance = process.argv.includes('--prepare-performance');
 const desktopLyric = process.argv.includes('--desktop-lyric');
+const audioCache = process.argv.includes('--audio-cache');
 const soakMinutes = Number(process.argv.find((arg) => arg.startsWith('--soak-minutes='))?.split('=')[1] ?? 0);
 const pluginFixtures = process.env.NORA_SMOKE_FIXTURES!;
 const desktopRoot = process.env.NORA_SMOKE_DESKTOP!;
@@ -48,7 +51,7 @@ void app.whenReady().then(async () => {
   await mkdir(library, { recursive: true });
   const dataDir = join(profile, 'desktop');
   if (!officialPreview && !officialRestore && !officialLive) {
-    if (!desktopLyric) {
+    if (!desktopLyric && !audioCache) {
       const pluginDir = join(dataDir, 'plugins');
       await mkdir(pluginDir, { recursive: true });
       await writeFile(join(pluginDir, 'trusted-publishers.json'), await readFile(join(pluginFixtures, 'trusted-publishers.json')));
@@ -90,7 +93,57 @@ void app.whenReady().then(async () => {
     const verify = { invoke, call, renderer, audio, network: fixtureNetwork, read, until };
     await until(async () => await renderer.executeJavaScript('document.querySelector(".app-desktop-root") !== null'), 'React window mount');
 
-    if (desktopLyric) {
+    if (audioCache) {
+      const { library, playback } = host as unknown as { library: LibraryService; playback: PlaybackCoordinator };
+      const key = { kind: 'remote', platform: 'wy', trackId: '987654321' } as const;
+      const tone = testTone();
+      const ranges: Array<string | undefined> = [];
+      let resolutions = 0;
+      playback.setResolver(async () => {
+        resolutions++;
+        if (restoring) throw new Error('Offline');
+        return { quality: 'flac', media: { kind: 'remote', sourceId: 'fixture', open: async ({ method, range }) => {
+          if (method === 'GET') ranges.push(range);
+          const match = /^bytes=(\d+)-(\d*)$/.exec(range ?? '');
+          const start = Number(match?.[1] ?? 0);
+          const end = Math.min(tone.length - 1, Number(match?.[2] || tone.length - 1));
+          const headers = new Headers({ 'Content-Type': 'audio/wav', 'Accept-Ranges': 'bytes', 'Content-Length': String(end - start + 1) });
+          if (range) headers.set('Content-Range', `bytes ${start}-${end}/${tone.length}`);
+          return new Response(method === 'HEAD' ? null : tone.subarray(start, end + 1), { status: range ? 206 : 200, headers });
+        } } };
+      });
+      const cached = () => invoke<StorageSnapshot>('storage:read');
+      const playing = async () => {
+        const { player } = await read();
+        assert.equal(player.error, null);
+        return player.status === 'playing' && player.positionMs > 200;
+      };
+      await invoke('player:setVolume', { volume: 0 });
+      if (!restoring) {
+        await library.rememberRemote([{ track: { key, id: trackKeyToId(key), title: 'Cache test', artistText: 'Test',
+          artists: ['Test'], durationMs: 8000, artwork: { kind: 'asset', url: '/placeholder.svg' } } }]);
+        await invoke('player:playTrack', { key });
+        await until(playing, 'stream playback');
+        await until(async () => (await cached()).cacheBytes === tone.length, 'complete cached audio');
+        assert.equal(resolutions, 1);
+        assert.deepEqual(ranges, ['bytes=0-']);
+        await invoke('player:pause');
+        console.log('PASS one Chromium Range GET populates the audio cache');
+      } else {
+        assert.equal((await cached()).cacheBytes, tone.length);
+        await invoke('player:resume');
+        await until(playing, 'offline playback after restart');
+        const state = await invoke<StorageSnapshot>('storage:clearCache', {});
+        assert.equal(state.pendingCacheBytes, tone.length);
+        const { player } = await read();
+        await invoke('player:seek', { playId: player.playId, positionMs: 4200 });
+        await until(async () => (await read()).player.positionMs >= 4200, 'seeking while clearing cache');
+        assert.equal(resolutions, 0);
+        playback.interrupt();
+        await until(async () => (await cached()).cacheBytes === 0, 'deferred removal');
+        console.log('PASS SQLite restart, offline resume, seek during clear, and removal on release');
+      }
+    } else if (desktopLyric) {
       const library = await invoke<LibrarySnapshot>('library:importLocalFolder');
       const track = library.local.tracks.find(({ title }) => title === '本地测试');
       assert(track);

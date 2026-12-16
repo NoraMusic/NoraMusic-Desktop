@@ -34,6 +34,8 @@ Windows Electron 宿主完成 30 分钟稳定性运行，共 109 轮本地与在
 
 在插件仓库运行 `npm ci --ignore-scripts` 安装 TypeScript 示例的编译依赖。在桌面仓库运行 `pnpm test:host` 和 `pnpm build:desktop`，然后用 `node scripts/smoke-desktop.mjs` 验证宿主。`--ffmpeg ffmpeg` 额外生成并验证 MP3、AAC/M4A、FLAC。`--packaged <绝对可执行文件路径>` 额外验证打包入口。Windows x64 可加 `--windows-installer` 复跑完整安装生命周期，可与 `--packaged` 一起使用。Windows 交互桌面还可用 `--packaged <路径> --windows-media` 验证托盘中的系统媒体会话。`--live-https` 在功能验证结束后启动公网 Range 探针。单独用 `--packaged <路径> --performance` 复测启动和切歌，或用 `--soak-minutes 30` 测宿主长时运行。`NORA_PLUGINS_ROOT` 可指定插件仓库位置，默认使用同级的 `NoraMusic-Plugins`。
 
+构建桌面端后，单独运行 `node scripts/smoke-desktop.mjs --audio-cache` 可复测音乐缓存。脚本用同一份临时配置启动两次静音 Electron。首次用本地生成的 WAV 模拟音源，检查一次 Chromium Range 请求能完成播放和缓存写入。重启后禁用在线解析，检查 SQLite 恢复、离线续播、清理期间拖动进度和释放文件后的空间回收。此测试不访问公网音源。
+
 工作流在两平台运行官方源预览，检查 Windows NSIS 双层解包和安装生命周期，以及 macOS arm64 DMG 校验、挂载、复制和启动。YAML 结构及两端脚本语法已检查。Windows 安装命令在本机使用上述候选包和 `public_range=false` 运行通过。GitHub Actions 和 macOS 实机结果待取得。需要验证公网传输时可启用 `public_range`，该探针验证 HTTPS Range 响应，正式商店从安装到播放按下文验收。[Desktop verification](../.github/workflows/desktop-verification.yml)
 
 工作流接受 `NoraMusic-Plugins` 的提交或标签。2026 年 12 月 7 日晚（北京时间）复查，插件仓库的公开 `main` 已有样本文件，GitHub 的桌面仓库公开 API 返回 HTTP 404。使用有访问权限的桌面仓库，将含工作流的提交放到默认分支，并提供插件仓库的提交或标签后可触发。若插件仓库为私有仓库，可配置 `NORAMUSIC_PLUGINS_READ_TOKEN` 以只读方式拉取样本。工作流上传两平台的测试安装包。

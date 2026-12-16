@@ -1,4 +1,5 @@
 import { SWITCH_FADE_SECONDS } from '../../shared/audioSettings';
+import { QUALITY_ORDER } from '../../shared/storageSettings';
 import { randomUUID } from 'node:crypto';
 import { randomInt } from 'node:crypto';
 import type {
@@ -8,7 +9,7 @@ import type { AudioCommand, AudioEvent } from '../contracts/audio';
 import type { LibraryService } from '../library/libraryService';
 import type { DesktopStorage } from '../library/storage';
 import { errorResult, HostError } from '../runtime/hostError';
-import { MediaBroker, type FileMedia, type RemoteMedia } from './mediaBroker';
+import { MediaBroker, type FileMedia, type MediaCapture, type RemoteMedia } from './mediaBroker';
 
 export type ResolveRemote = (
   track: TrackSummary,
@@ -53,7 +54,7 @@ interface Options {
   preferred(): Quality;
   crossfade?(): boolean;
   offline?(track: TrackSummary, preferred: Quality): Promise<{ media: FileMedia; quality: Quality } | undefined>;
-  cache?(track: TrackSummary, result: { media: RemoteMedia; quality: Quality }, preferred: Quality): void;
+  cache?(track: TrackSummary, result: { media: RemoteMedia; quality: Quality }): MediaCapture | undefined;
   castSeek?(positionMs: number): void;
   changed(player: PlayerSnapshot, queue?: QueueSnapshot, trackChanged?: boolean): void;
   position(event: PlaybackPositionEvent): void;
@@ -74,7 +75,8 @@ export class PlaybackCoordinator {
   private retired = new Map<string, ReturnType<typeof setTimeout>>();
   private castMuted = false;
   private loaded = false;
-  private capture?: () => void;
+  private cachedFile?: FileMedia;
+  private hasOfflineFallback = false;
   private retryUsed = false;
   private started = false;
   private savedAt = 0;
@@ -129,6 +131,10 @@ export class PlaybackCoordinator {
 
   queue(): QueueSnapshot {
     return { revision: this.player.queueRevision, current: this.current, upcoming: this.upcoming, historyCount: this.back.length };
+  }
+
+  trackIds(): string[] {
+    return [this.current, ...this.upcoming, ...this.back].flatMap(item => item ? [item.track.id] : []);
   }
 
   playTrack(key: TrackKey, keepQueue: boolean): Promise<PlayerSnapshot> {
@@ -204,6 +210,10 @@ export class PlaybackCoordinator {
     if (!this.current) return this.next();
     this.wantsPlay = true;
     if (this.pending) return this.player;
+    if (!this.mediaUrl && this.player.status === 'paused') {
+      this.retryUsed = false;
+      return this.loadCurrent(this.player.positionMs, false, true);
+    }
     if (!this.mediaUrl || this.player.status === 'error') return this.retryCurrent();
     if (this.loaded) {
       if (this.player.status === 'ended') {
@@ -406,8 +416,6 @@ export class PlaybackCoordinator {
           break;
         }
         this.patch({ status: 'playing', error: null });
-        this.capture?.();
-        this.capture = undefined;
         if (!this.started && this.player.track) {
           this.started = true;
           void this.options.library.played(playId, this.player.track).catch(() => {});
@@ -523,7 +531,7 @@ export class PlaybackCoordinator {
     return this.loadCurrent(position);
   }
 
-  private async loadCurrent(position: number | (() => number), refresh = false): Promise<PlayerSnapshot> {
+  private async loadCurrent(position: number | (() => number), refresh = false, preferLocal = false): Promise<PlayerSnapshot> {
     const track = this.current?.track;
     const playId = this.player.playId;
     if (!track || !playId) return this.player;
@@ -544,18 +552,36 @@ export class PlaybackCoordinator {
         this.mediaUrl = this.options.media.issue({ kind: 'local', ...original });
       } else {
         const preferred = this.options.preferred();
-        const offline = refresh ? undefined : await this.options.offline?.(track, preferred).catch(() => undefined);
+        const lookup = () => this.options.offline?.(track, preferred).catch(() => undefined);
+        let offline = await lookup();
         pending.signal.throwIfAborted();
-        if (offline) {
+        const rank = (q: Quality) => QUALITY_ORDER.indexOf(q);
+        const localRank = offline && rank(offline.quality);
+        const upgrade = localRank !== undefined && localRank < rank(preferred)
+          && (!track.qualities?.length || track.qualities.some(q => rank(q) > localRank && rank(q) <= rank(preferred)));
+        let result: Awaited<ReturnType<ResolveRemote>> | undefined;
+        if (!offline || (!preferLocal && (refresh || upgrade))) {
+          let resolveError: unknown;
+          try { result = await this.resolveRemote(track, preferred, pending.signal, refresh); }
+          catch (error) { resolveError = error; }
+          pending.signal.throwIfAborted();
+          // A directory change or a clear can retire the fallback while the source resolves.
+          if (offline && (!result || rank(offline.quality) >= rank(result.quality))) {
+            offline = await lookup();
+            pending.signal.throwIfAborted();
+          }
+          if (!result && !offline) throw resolveError;
+        }
+        if (offline && (!result || rank(offline.quality) >= rank(result.quality))) {
           this.mediaUrl = this.options.media.issue(offline.media);
+          this.cachedFile = offline.media;
           quality = offline.quality;
         } else {
-          const result = await this.resolveRemote(track, preferred, pending.signal, refresh);
-          pending.signal.throwIfAborted();
-          this.mediaUrl = this.options.media.issue(result.media);
+          if (!result) throw new HostError('SOURCE_RESOLVE_FAILED', '没有可用的音频。', true);
+          this.mediaUrl = this.options.media.issue(result.media, this.options.cache?.(track, result));
           this.sourceId = result.media.sourceId;
+          this.hasOfflineFallback = !!offline;
           quality = result.quality;
-          this.capture = () => this.options.cache?.(track, result, preferred);
         }
       }
       this.patch({ status: this.wantsPlay ? 'loading' : 'paused', quality });
@@ -583,6 +609,20 @@ export class PlaybackCoordinator {
   private handleAudioError(): void {
     const failure = this.options.media.failure(this.mediaUrl)
       ?? new HostError('UNKNOWN', '音频未能加载，请重试或检查格式。', true);
+    if (this.cachedFile?.invalidate) {
+      // Queue invalidation before lookup so a bad copy cannot win the retry.
+      void this.cachedFile.invalidate().catch(() => {});
+      if (!this.retryUsed) {
+        this.retryUsed = true;
+        void this.loadCurrent(this.player.positionMs, true).catch(() => {});
+        return;
+      }
+    }
+    if (this.hasOfflineFallback && !this.retryUsed) {
+      this.retryUsed = true;
+      void this.loadCurrent(this.player.positionMs, false, true).catch(() => {});
+      return;
+    }
     if (failure.code === 'MEDIA_EXPIRED' && !this.retryUsed && this.player.track?.key.kind === 'remote') {
       this.retryUsed = true;
       void this.loadCurrent(this.player.positionMs, true).catch(() => {});
@@ -604,7 +644,8 @@ export class PlaybackCoordinator {
     } else this.options.media.revoke(media);
     this.mediaUrl = undefined;
     this.sourceId = undefined;
-    this.capture = undefined;
+    this.cachedFile = undefined;
+    this.hasOfflineFallback = false;
     this.loaded = false;
   }
 
