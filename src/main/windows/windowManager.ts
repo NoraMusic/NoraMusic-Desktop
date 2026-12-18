@@ -1,4 +1,4 @@
-import type { WindowRole, WindowStateSnapshot } from '../../shared';
+import type { MiniPlayerMode, MiniResizeEdge, WindowRole, WindowStateSnapshot } from '../../shared';
 
 export interface ManagedWindow {
   role: WindowRole;
@@ -19,7 +19,9 @@ export interface WindowAdapter {
   setAlwaysOnTop(value: boolean): void;
   setIgnoreMouseEvents(value: boolean, options?: { forward: boolean }): void;
   dragDesktopLyric?(phase: 'start' | 'move' | 'end' | 'center', dx?: number, dy?: number): void;
-  setMiniExpanded?(expanded: boolean): void;
+  setMiniExpanded?(expanded: boolean, mode?: MiniPlayerMode): void;
+  resizeMini?(phase: 'start' | 'move' | 'end', edge: MiniResizeEdge): void;
+  dragMini?(phase: 'start' | 'move' | 'end'): void;
 }
 
 export interface WindowManagerOptions {
@@ -42,6 +44,7 @@ export class WindowManager {
   private lyricVisible = false;
   private lyricLocked = false;
   private miniMode = false;
+  private miniAlwaysOnTop = true;
 
   constructor(options: WindowManagerOptions) {
     this.createWindow = options.createWindow;
@@ -59,7 +62,7 @@ export class WindowManager {
       focused: role === 'main',
       minimized: false,
       maximized: false,
-      alwaysOnTop: role !== 'main',
+      alwaysOnTop: role === 'mini' ? this.miniAlwaysOnTop : role !== 'main',
       ignoreMouseEvents: false,
     };
     this.windows.set(role, state);
@@ -208,15 +211,38 @@ export class WindowManager {
     this.adapters.get('lyric')?.dragDesktopLyric?.(phase, dx, dy);
   }
 
-  setMiniExpanded(expanded: boolean): void {
+  setMiniExpanded(expanded: boolean, mode: MiniPlayerMode = 'compact'): void {
     if (!this.miniMode) return;
-    this.adapters.get('mini')?.setMiniExpanded?.(expanded);
+    this.adapters.get('mini')?.setMiniExpanded?.(expanded, mode);
+  }
+
+  resizeMini(phase: 'start' | 'move' | 'end', edge: MiniResizeEdge): void {
+    if (!this.miniMode) return;
+    this.adapters.get('mini')?.resizeMini?.(phase, edge);
+  }
+
+  dragMini(phase: 'start' | 'move' | 'end'): void {
+    if (!this.miniMode) return;
+    this.adapters.get('mini')?.dragMini?.(phase);
+  }
+
+  setMiniAlwaysOnTop(alwaysOnTop: boolean): WindowStateSnapshot {
+    this.miniAlwaysOnTop = alwaysOnTop;
+    const mini = this.windows.get('mini');
+    if (mini) {
+      mini.alwaysOnTop = alwaysOnTop;
+      this.adapters.get('mini')?.setAlwaysOnTop(alwaysOnTop);
+      this.windows.set('mini', mini);
+    }
+    this.publish();
+    return this.snapshot('mini');
   }
 
   snapshot(role: WindowRole = 'main'): WindowStateSnapshot {
     return {
       role,
       miniMode: this.miniMode,
+      miniAlwaysOnTop: this.miniAlwaysOnTop,
       desktopLyricVisible: this.lyricVisible,
       desktopLyricLocked: this.lyricLocked,
       isElectron: true,

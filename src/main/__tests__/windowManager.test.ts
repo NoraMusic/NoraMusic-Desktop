@@ -63,4 +63,30 @@ describe('WindowManager', () => {
     minimizeToTray = false;
     expect(manager.closeMain()).toEqual({ hiddenToTray: false });
   });
+
+  it('tracks mini always-on-top pin state and forwards dual-mode layout bounds', () => {
+    const miniCalls: string[] = [];
+    const manager = new WindowManager({
+      createWindow: (role) => {
+        if (role !== 'mini') return adapter().value;
+        return {
+          ...adapter().value,
+          setAlwaysOnTop: (enabled) => miniCalls.push(`alwaysOnTop:${enabled}`),
+          setMiniExpanded: (expanded, mode) => miniCalls.push(`layout:${expanded}:${mode ?? 'compact'}`),
+        };
+      },
+    });
+
+    manager.toggleMiniMode(true);
+    expect(manager.snapshot('mini').miniAlwaysOnTop).toBe(true);
+
+    manager.setMiniAlwaysOnTop(false);
+    expect(manager.snapshot('mini').miniAlwaysOnTop).toBe(false);
+    expect(miniCalls).toContain('alwaysOnTop:false');
+
+    manager.setMiniExpanded(false, 'artwork');
+    manager.setMiniExpanded(true, 'compact');
+    expect(miniCalls).toContain('layout:false:artwork');
+    expect(miniCalls).toContain('layout:true:compact');
+  });
 });

@@ -46,8 +46,9 @@ import { SettingsService } from './settings/settingsService';
 import { APP_ORIGIN, AUDIO_ORIGIN, AUDIO_PAGE, audioCoverUrl, createAudioProtocol, createRendererProtocol } from './windows/appResources';
 import { WindowManager, type WindowAdapter } from './windows/windowManager';
 
-const PRESERVE_BOUNDS = { main: { width: 1240, height: 820 }, mini: { width: 404, height: 148 }, lyric: { width: 720, height: 136 } };
-const MINI_EXPANDED_HEIGHT = 436;
+const PRESERVE_BOUNDS = { main: { width: 1240, height: 820 }, mini: { width: 364, height: 138 }, lyric: { width: 720, height: 136 } };
+const MINI_ARTWORK_BOUNDS = { width: 304, height: 304 };
+const MINI_EXPANDED_BOUNDS = { width: 316, height: 460 };
 const LYRIC_BOTTOM_GAP = 24;
 const AUDIO_PARTITION = 'persist:nora-audio';
 const FILE_SELECTION_TTL = 10 * 60_000;
@@ -357,18 +358,53 @@ export class DesktopHost {
   private createWindow(role: WindowRole): WindowAdapter {
     const desired = PRESERVE_BOUNDS[role];
     const saved = this.bounds.get(role);
-    const bounds = saved ? clamp(saved, desired) : role === 'lyric' ? this.defaultLyricBounds() : desired;
+    const bounds = saved
+      ? clamp(role === 'mini' ? { ...saved, width: desired.width, height: desired.height } : saved, desired)
+      : role === 'lyric'
+        ? this.defaultLyricBounds()
+        : desired;
+    const isMini = role === 'mini';
+    const isMac = process.platform === 'darwin';
+    const isWin = process.platform === 'win32';
+    const miniPlatformOptions: Partial<Electron.BrowserWindowConstructorOptions> = isMini
+      ? isMac
+        ? {
+            transparent: true,
+            vibrancy: 'hud',
+            visualEffectState: 'active',
+            hasShadow: true,
+            roundedCorners: true,
+            backgroundColor: '#00000000',
+          }
+        : isWin
+          ? {
+              transparent: false,
+              backgroundMaterial: 'acrylic',
+              hasShadow: true,
+              roundedCorners: true,
+              backgroundColor: '#00000000',
+            }
+          : {
+              transparent: true,
+              hasShadow: false,
+              backgroundColor: '#00000000',
+            }
+      : {
+          transparent: role !== 'main',
+          hasShadow: role === 'main',
+          backgroundColor: role === 'main' ? '#18212e' : '#00000000',
+        };
     const win = new BrowserWindow({
       ...bounds,
       show: false, frame: false, title: 'NoraMusic',
       ...(role !== 'lyric' ? { icon: loadBrandIcon(this.desktop) } : {}),
-      minWidth: role === 'main' ? 720 : role === 'mini' ? 380 : 240,
-      minHeight: role === 'main' ? 480 : role === 'mini' ? 126 : 90,
-      resizable: role !== 'mini', maximizable: role === 'main', fullscreenable: role === 'main',
-      skipTaskbar: role !== 'main', alwaysOnTop: role !== 'main', transparent: role !== 'main',
+      minWidth: role === 'main' ? 720 : isMini ? 280 : 240,
+      minHeight: role === 'main' ? 480 : isMini ? 132 : 90,
+      ...(isMini ? { maxWidth: 460, maxHeight: 560 } : {}),
+      resizable: true, maximizable: role === 'main', fullscreenable: role === 'main',
+      skipTaskbar: role !== 'main', alwaysOnTop: role !== 'main',
       acceptFirstMouse: role !== 'main',
-      hasShadow: role === 'main',
-      backgroundColor: role === 'main' ? '#18212e' : '#00000000',
+      ...miniPlatformOptions,
       webPreferences: {
         preload: join(this.desktop, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false,
         spellcheck: false, devTools: !app.isPackaged,
@@ -386,7 +422,109 @@ export class DesktopHost {
       win.on('restore', refreshSpectrum);
     }
     win.on('move', move);
+    let miniAnimTimer: ReturnType<typeof setInterval> | null = null;
+    let miniProgrammaticResize = false;
+    let miniResizeOrigin: Rectangle | null = null;
+    let miniResizeCursorOrigin: { x: number; y: number } | null = null;
+    let miniDragOrigin: Rectangle | null = null;
+    let miniDragCursorOrigin: { x: number; y: number } | null = null;
+
+    const cancelMiniAnim = () => {
+      if (miniAnimTimer) {
+        clearInterval(miniAnimTimer);
+        miniAnimTimer = null;
+      }
+    };
+
+    const animateMiniBounds = (target: Rectangle) => {
+      if (win.isDestroyed()) return;
+      cancelMiniAnim();
+      if (process.platform === 'darwin') {
+        miniProgrammaticResize = true;
+        win.setBounds(target, true);
+        setTimeout(() => { miniProgrammaticResize = false; }, 220);
+        return;
+      }
+      const start = win.getBounds();
+      if (
+        start.x === target.x
+        && start.y === target.y
+        && start.width === target.width
+        && start.height === target.height
+      ) {
+        return;
+      }
+      miniProgrammaticResize = true;
+      const totalSteps = 10;
+      let step = 0;
+      miniAnimTimer = setInterval(() => {
+        if (win.isDestroyed()) {
+          cancelMiniAnim();
+          miniProgrammaticResize = false;
+          return;
+        }
+        step += 1;
+        const t = Math.min(1, step / totalSteps);
+        const eased = 1 - Math.pow(1 - t, 3);
+        win.setBounds({
+          x: Math.round(start.x + (target.x - start.x) * eased),
+          y: Math.round(start.y + (target.y - start.y) * eased),
+          width: Math.round(start.width + (target.width - start.width) * eased),
+          height: Math.round(start.height + (target.height - start.height) * eased),
+        });
+        if (t >= 1) {
+          cancelMiniAnim();
+          setTimeout(() => { miniProgrammaticResize = false; }, 60);
+        }
+      }, 16);
+    };
+
+    const snapMiniDeadzone = () => {
+      if (!isMini || win.isDestroyed() || miniProgrammaticResize || miniResizeOrigin) return;
+      const current = win.getBounds();
+      let targetWidth = current.width;
+      let targetHeight = current.height;
+      let shouldSnap = false;
+
+      if (current.height > 155 && current.height < 195) {
+        // Snap deadzone back to Compact (364 x 138)
+        targetWidth = PRESERVE_BOUNDS.mini.width;
+        targetHeight = PRESERVE_BOUNDS.mini.height;
+        shouldSnap = true;
+      } else if (current.height >= 195 && current.height < 255) {
+        // Snap deadzone up to 1:1 square Artwork (304 x 304)
+        targetWidth = MINI_ARTWORK_BOUNDS.width;
+        targetHeight = MINI_ARTWORK_BOUNDS.height;
+        shouldSnap = true;
+      } else if (current.height >= 255 && current.height < 375) {
+        // Keep Artwork mode a clean 1:1 square (like Apple Music)
+        const square = Math.max(280, Math.min(460, current.height));
+        if (Math.abs(current.width - square) > 8) {
+          targetWidth = square;
+          targetHeight = square;
+          shouldSnap = true;
+        }
+      }
+
+      if (!shouldSnap) return;
+      const work = screen.getDisplayMatching(current).workArea;
+      const clampedWidth = Math.min(targetWidth, work.width);
+      const clampedHeight = Math.min(targetHeight, work.height);
+      const centeredX = current.x + Math.round((current.width - clampedWidth) / 2);
+      const clampedX = Math.max(work.x, Math.min(centeredX, work.x + work.width - clampedWidth));
+      const clampedY = Math.max(work.y, Math.min(current.y, work.y + work.height - clampedHeight));
+      animateMiniBounds({
+        x: clampedX,
+        y: clampedY,
+        width: clampedWidth,
+        height: clampedHeight,
+      });
+    };
+
     win.on('resize', move);
+    if (isMini) {
+      win.on('resized', snapMiniDeadzone);
+    }
     win.on('close', (event) => {
       if (this.stopping) return;
       event.preventDefault();
@@ -396,6 +534,11 @@ export class DesktopHost {
       else this.windows.toggleDesktopLyric(false);
     });
     win.on('closed', () => {
+      cancelMiniAnim();
+      miniResizeOrigin = null;
+      miniResizeCursorOrigin = null;
+      miniDragOrigin = null;
+      miniDragCursorOrigin = null;
       this.roleWindows.delete(role);
       if (!this.stopping) this.windows.windowClosed(role);
     });
@@ -433,7 +576,7 @@ export class DesktopHost {
         lyricDragCursorOrigin = null;
         if (role === 'mini' && !win.isDestroyed()) {
           const b = win.getBounds();
-          if (b.height !== PRESERVE_BOUNDS.mini.height) {
+          if (b.width !== PRESERVE_BOUNDS.mini.width || b.height !== PRESERVE_BOUNDS.mini.height) {
             win.setBounds({ x: b.x, y: b.y, width: PRESERVE_BOUNDS.mini.width, height: PRESERVE_BOUNDS.mini.height });
           }
         }
@@ -471,19 +614,101 @@ export class DesktopHost {
           this.saveBounds('lyric', win);
         }
       },
-      setMiniExpanded: (expanded) => {
+      setMiniExpanded: (expanded, mode = 'compact') => {
         if (role !== 'mini' || win.isDestroyed()) return;
+        const resolvedMode = expanded ? 'expanded' : mode;
         const current = win.getBounds();
-        const targetHeight = expanded ? MINI_EXPANDED_HEIGHT : PRESERVE_BOUNDS.mini.height;
+        const base =
+          resolvedMode === 'expanded'
+            ? MINI_EXPANDED_BOUNDS
+            : resolvedMode === 'artwork'
+              ? MINI_ARTWORK_BOUNDS
+              : PRESERVE_BOUNDS.mini;
         const work = screen.getDisplayMatching(current).workArea;
-        const clampedHeight = Math.min(targetHeight, work.height);
+        const clampedWidth = Math.min(base.width, work.width);
+        const clampedHeight = Math.min(base.height, work.height);
+        const centeredX = current.x + Math.round((current.width - clampedWidth) / 2);
+        const clampedX = Math.max(work.x, Math.min(centeredX, work.x + work.width - clampedWidth));
         const clampedY = Math.max(work.y, Math.min(current.y, work.y + work.height - clampedHeight));
-        win.setBounds({
-          x: current.x,
+        animateMiniBounds({
+          x: clampedX,
           y: clampedY,
-          width: PRESERVE_BOUNDS.mini.width,
+          width: clampedWidth,
           height: clampedHeight,
         });
+      },
+      resizeMini: (phase, edge) => {
+        if (role !== 'mini' || win.isDestroyed()) return;
+        if (phase === 'start') {
+          cancelMiniAnim();
+          miniProgrammaticResize = false;
+          miniResizeOrigin = win.getBounds();
+          miniResizeCursorOrigin = screen.getCursorScreenPoint();
+          return;
+        }
+        if (phase === 'move' && miniResizeOrigin && miniResizeCursorOrigin) {
+          const cursor = screen.getCursorScreenPoint();
+          const dx = cursor.x - miniResizeCursorOrigin.x;
+          const dy = cursor.y - miniResizeCursorOrigin.y;
+          const minW = 280;
+          const maxW = 460;
+          const minH = 132;
+          const maxH = 560;
+          let { x, y, width, height } = miniResizeOrigin;
+          if (edge.includes('e')) {
+            width = Math.max(minW, Math.min(maxW, miniResizeOrigin.width + dx));
+          }
+          if (edge.includes('w')) {
+            const nextW = Math.max(minW, Math.min(maxW, miniResizeOrigin.width - dx));
+            x = miniResizeOrigin.x + (miniResizeOrigin.width - nextW);
+            width = nextW;
+          }
+          if (edge.includes('s')) {
+            height = Math.max(minH, Math.min(maxH, miniResizeOrigin.height + dy));
+          }
+          if (edge.includes('n')) {
+            const nextH = Math.max(minH, Math.min(maxH, miniResizeOrigin.height - dy));
+            y = miniResizeOrigin.y + (miniResizeOrigin.height - nextH);
+            height = nextH;
+          }
+          win.setBounds({
+            x: Math.round(x),
+            y: Math.round(y),
+            width: Math.round(width),
+            height: Math.round(height),
+          });
+          return;
+        }
+        if (phase === 'end') {
+          miniResizeOrigin = null;
+          miniResizeCursorOrigin = null;
+          snapMiniDeadzone();
+          this.saveBounds('mini', win);
+        }
+      },
+      dragMini: (phase) => {
+        if (role !== 'mini' || win.isDestroyed()) return;
+        if (phase === 'start') {
+          cancelMiniAnim();
+          miniDragOrigin = win.getBounds();
+          miniDragCursorOrigin = screen.getCursorScreenPoint();
+          return;
+        }
+        if (phase === 'move' && miniDragOrigin && miniDragCursorOrigin) {
+          const cursor = screen.getCursorScreenPoint();
+          const dx = cursor.x - miniDragCursorOrigin.x;
+          const dy = cursor.y - miniDragCursorOrigin.y;
+          win.setPosition(
+            Math.round(miniDragOrigin.x + dx),
+            Math.round(miniDragOrigin.y + dy),
+          );
+          return;
+        }
+        if (phase === 'end') {
+          miniDragOrigin = null;
+          miniDragCursorOrigin = null;
+          this.saveBounds('mini', win);
+        }
       },
     };
   }

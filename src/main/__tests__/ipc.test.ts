@@ -34,6 +34,30 @@ describe('IPC request policy', () => {
       }).ok
     ).toBe(true);
     expect(
+      validateIpcRequest('window:setMiniAlwaysOnTop', { alwaysOnTop: false }, {
+        ...trusted,
+        role: 'mini',
+      }).ok
+    ).toBe(true);
+    expect(
+      validateIpcRequest('window:resizeMini', { phase: 'move', edge: 's' }, {
+        ...trusted,
+        role: 'mini',
+      }).ok
+    ).toBe(true);
+    expect(
+      validateIpcRequest('window:resizeMini', { phase: 'move', edge: 's' }, {
+        ...trusted,
+        role: 'lyric',
+      }).ok
+    ).toBe(false);
+    expect(
+      validateIpcRequest('window:setMiniAlwaysOnTop', { alwaysOnTop: false }, {
+        ...trusted,
+        role: 'lyric',
+      }).ok
+    ).toBe(false);
+    expect(
       validateIpcRequest('plugins:setEnabled', { pluginId: 'p_cat_demo', enabled: true }, {
         ...trusted,
         role: 'mini',

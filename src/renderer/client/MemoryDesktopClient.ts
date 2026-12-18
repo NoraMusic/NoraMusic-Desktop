@@ -690,6 +690,13 @@ export class MemoryDesktopClient implements DesktopClient {
       return ok({ ...this.windowState });
     },
     setMiniExpanded: async () => ok(undefined),
+    setMiniAlwaysOnTop: async (alwaysOnTop: boolean) => {
+      this.windowState = { ...this.windowState, miniAlwaysOnTop: alwaysOnTop };
+      this.emit('window.changed', { ...this.windowState });
+      return ok({ ...this.windowState });
+    },
+    resizeMiniWindow: async () => ok(undefined),
+    dragMiniWindow: async () => ok(undefined),
     showMainWindow: async () => {
       this.windowState = { ...this.windowState, miniMode: false };
       this.emit('window.changed', { ...this.windowState });

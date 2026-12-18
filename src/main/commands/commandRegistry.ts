@@ -216,7 +216,37 @@ export class CommandRegistry {
       return { ok: true, data: this.windows.snapshot(context.role) };
     });
     this.register('window:setMiniExpanded', async (payload) => {
-      this.windows.setMiniExpanded(requiredBoolean(payload, 'expanded'));
+      const input = record(payload);
+      const mode = input.mode === 'artwork' || input.mode === 'expanded' ? input.mode : 'compact';
+      this.windows.setMiniExpanded(requiredBoolean(payload, 'expanded'), mode);
+      return { ok: true, data: undefined };
+    });
+    this.register('window:setMiniAlwaysOnTop', async (payload) => ({
+      ok: true,
+      data: this.windows.setMiniAlwaysOnTop(requiredBoolean(payload, 'alwaysOnTop')),
+    }));
+    this.register('window:resizeMini', async (payload) => {
+      const input = record(payload);
+      const phase = input.phase;
+      const edge = input.edge;
+      const validPhases = new Set(['start', 'move', 'end']);
+      const validEdges = new Set(['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']);
+      if (typeof phase !== 'string' || !validPhases.has(phase) || typeof edge !== 'string' || !validEdges.has(edge)) {
+        return { ok: false, error: { code: 'UNKNOWN', message: '迷你窗口缩放参数无效', retryable: false } };
+      }
+      this.windows.resizeMini(
+        phase as 'start' | 'move' | 'end',
+        edge as 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw'
+      );
+      return { ok: true, data: undefined };
+    });
+    this.register('window:dragMini', async (payload) => {
+      const input = record(payload);
+      const phase = input.phase;
+      if (phase !== 'start' && phase !== 'move' && phase !== 'end') {
+        return { ok: false, error: { code: 'UNKNOWN', message: '迷你窗口拖动参数无效', retryable: false } };
+      }
+      this.windows.dragMini(phase);
       return { ok: true, data: undefined };
     });
     this.register('window:showMain', async () => ({

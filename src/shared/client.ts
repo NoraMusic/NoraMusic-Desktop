@@ -18,6 +18,8 @@ import type {
   HomeRoute,
   LibrarySnapshot,
   LyricTimeline,
+  MiniPlayerMode,
+  MiniResizeEdge,
   MusicSourceDTO,
   PlayerSnapshot,
   PlaybackPositionEvent,
@@ -68,7 +70,10 @@ export interface DesktopClient {
     toggleMaximize(): Promise<Result<void>>;
     closeWindow(): Promise<Result<{ hiddenToTray: boolean }>>;
     toggleMiniMode(open?: boolean): Promise<Result<WindowStateSnapshot>>;
-    setMiniExpanded?(expanded: boolean): Promise<Result<void>>;
+    setMiniExpanded?(expanded: boolean, mode?: MiniPlayerMode): Promise<Result<void>>;
+    setMiniAlwaysOnTop?(alwaysOnTop: boolean): Promise<Result<WindowStateSnapshot>>;
+    resizeMiniWindow?(input: { phase: 'start' | 'move' | 'end'; edge: MiniResizeEdge }): Promise<Result<void>>;
+    dragMiniWindow?(input: { phase: 'start' | 'move' | 'end' }): Promise<Result<void>>;
     showMainWindow(): Promise<Result<WindowStateSnapshot>>;
     toggleDesktopLyric(open?: boolean): Promise<Result<WindowStateSnapshot>>;
     setDesktopLyricLocked(locked: boolean): Promise<Result<WindowStateSnapshot>>;

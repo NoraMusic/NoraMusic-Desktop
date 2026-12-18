@@ -113,35 +113,7 @@ html[data-window-role="main"] {
   background: transparent;
 }
 
-.standalone-role-root .mini-window {
-  position: relative;
-  top: auto;
-  right: auto;
-  transform: none;
-  user-select: none;
-  background: rgba(255, 255, 255, 0.94);
-  border: 1px solid rgba(0, 0, 0, 0.08);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.06);
-  -webkit-app-region: drag;
-  app-region: drag;
-}
-[data-theme="dark"] .standalone-role-root .mini-window {
-  background: rgba(28, 28, 34, 0.94);
-  border-color: rgba(255, 255, 255, 0.12);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.24);
-}
-.mini-window .pb-lyric-btn.on {
-  color: var(--accent-text);
-  background: var(--accent-soft);
-}
-
-.standalone-role-root .mini-window button,
-.standalone-role-root .mini-window input,
-.standalone-role-root .mini-window .mini-art,
-.standalone-role-root .mini-window .mini-prog-wrap {
-  -webkit-app-region: no-drag;
-  app-region: no-drag;
-}
+/* Mini player styles live in mini-player.css */
 
 .standalone-role-root .desktop-lyric-wrap {
   position: relative;

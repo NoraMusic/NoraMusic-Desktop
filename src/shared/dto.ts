@@ -631,9 +631,13 @@ export interface AppCapabilities {
   ceruSourceProtocol: boolean;
 }
 
+export type MiniPlayerMode = 'compact' | 'artwork' | 'expanded';
+export type MiniResizeEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
+
 export interface WindowStateSnapshot {
   role: WindowRole;
   miniMode: boolean;
+  miniAlwaysOnTop?: boolean;
   desktopLyricVisible: boolean;
   desktopLyricLocked: boolean;
   isElectron: boolean;

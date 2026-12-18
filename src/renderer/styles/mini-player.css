@@ -1,0 +1,1423 @@
+/* =========================================================================
+   Apple Music Resizable 3-State Mini Player (macOS + Windows 11)
+   ========================================================================= */
+
+.standalone-role-root:has(.mini-window) {
+  width: 100vw;
+  height: 100vh;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  align-items: stretch;
+  justify-content: stretch;
+  background: transparent;
+  overflow: hidden;
+}
+
+/* Base Tokens — High-Clarity Light (anti-muddy on dark wallpapers) */
+.mini-window {
+  --mp-radius: 20px;
+  --mp-font: -apple-system, "SF Pro Text", "PingFang SC", BlinkMacSystemFont, sans-serif;
+  --mp-bg: rgba(252, 252, 254, 0.86);
+  --mp-blur: blur(34px) saturate(185%);
+  --mp-border: 1px solid rgba(15, 23, 42, 0.10);
+  --mp-inset-highlight: inset 0 1px 0.5px rgba(255, 255, 255, 0.95);
+  --mp-shadow:
+    0 14px 32px rgba(15, 20, 32, 0.16),
+    0 2px 6px rgba(15, 20, 32, 0.08);
+  --mp-text-1: rgba(16, 18, 22, 0.94);
+  --mp-text-2: rgba(16, 18, 22, 0.58);
+  --mp-text-3: rgba(16, 18, 22, 0.48);
+  --mp-icon: rgba(16, 18, 22, 0.88);
+  --mp-icon-muted: rgba(16, 18, 22, 0.48);
+  --mp-icon-hover-bg: rgba(0, 0, 0, 0.065);
+  --mp-track-bg: rgba(0, 0, 0, 0.12);
+  --mp-track-fill: rgba(0, 0, 0, 0.54);
+  --mp-ambient-opacity: 0.14;
+  --mp-drawer-bg: rgba(250, 251, 253, 0.92);
+  --mp-drawer-border: rgba(15, 23, 42, 0.08);
+  --mp-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+  position: relative;
+  padding: 0;
+  border-radius: var(--mp-radius);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  font-family: var(--mp-font);
+  color: var(--mp-text-1);
+  background: var(--mp-bg);
+  border: var(--mp-border);
+  box-shadow: var(--mp-shadow), var(--mp-inset-highlight);
+  backdrop-filter: var(--mp-blur);
+  -webkit-backdrop-filter: var(--mp-blur);
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+  box-sizing: border-box;
+}
+
+/* Smoked Obsidian Dark — crisp, rich, never grey or muddy */
+[data-theme="dark"] .mini-window {
+  --mp-bg: rgba(28, 30, 36, 0.78);
+  --mp-blur: blur(34px) saturate(185%);
+  --mp-border: 1px solid rgba(255, 255, 255, 0.14);
+  --mp-inset-highlight: inset 0 1px 0.5px rgba(255, 255, 255, 0.18);
+  --mp-shadow:
+    0 18px 38px rgba(0, 0, 0, 0.56),
+    0 2px 8px rgba(0, 0, 0, 0.30);
+  --mp-text-1: rgba(255, 255, 255, 0.95);
+  --mp-text-2: rgba(255, 255, 255, 0.58);
+  --mp-text-3: rgba(255, 255, 255, 0.50);
+  --mp-icon: rgba(255, 255, 255, 0.92);
+  --mp-icon-muted: rgba(255, 255, 255, 0.52);
+  --mp-icon-hover-bg: rgba(255, 255, 255, 0.12);
+  --mp-track-bg: rgba(255, 255, 255, 0.18);
+  --mp-track-fill: rgba(255, 255, 255, 0.84);
+  --mp-ambient-opacity: 0.18;
+  --mp-drawer-bg: rgba(24, 26, 32, 0.90);
+  --mp-drawer-border: rgba(255, 255, 255, 0.10);
+}
+
+/* Windows 11 Acrylic + Native 14px Radius + Segoe UI Variable */
+.mini-window.mini-os-windows {
+  --mp-radius: 14px;
+  --mp-font: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+}
+
+/* Standalone Electron window fills 100% so OS native resize & DWM shadow work cleanly */
+.mini-window.mini-standalone {
+  width: 100%;
+  height: 100%;
+  box-shadow: var(--mp-inset-highlight);
+}
+
+/* On Windows 11 (native DWM acrylic + rounded corners), let DWM clip outer corners so no grey triangles appear */
+.mini-window.mini-standalone.mini-native-win {
+  border-radius: 0;
+  border: 0;
+  box-shadow: none;
+}
+
+/* Browser overlay preview dimensions for the 3 states */
+.mini-window.mini-overlay.mini-mode-compact {
+  width: 364px;
+  height: 138px;
+}
+
+.mini-window.mini-overlay.mini-mode-artwork {
+  width: 304px;
+  height: 304px;
+}
+
+.mini-window.mini-overlay.mini-mode-expanded {
+  width: 316px;
+  height: 460px;
+}
+
+/* =========================================================================
+   Pointer-Captured Window Drag + 8-Direction Resize Handles (no app-region conflicts)
+   ========================================================================= */
+
+.standalone-role-root .mini-window {
+  position: relative;
+  top: auto;
+  right: auto;
+  transform: none;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.mini-resize-handle {
+  position: absolute;
+  z-index: 30;
+  background: transparent;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.mini-resize-n {
+  top: 0;
+  left: 12px;
+  right: 12px;
+  height: 7px;
+  cursor: ns-resize;
+}
+
+.mini-resize-s {
+  bottom: 0;
+  left: 12px;
+  right: 12px;
+  height: 7px;
+  cursor: ns-resize;
+}
+
+.mini-resize-w {
+  top: 12px;
+  bottom: 12px;
+  left: 0;
+  width: 7px;
+  cursor: ew-resize;
+}
+
+.mini-resize-e {
+  top: 12px;
+  bottom: 12px;
+  right: 0;
+  width: 7px;
+  cursor: ew-resize;
+}
+
+.mini-resize-nw {
+  top: 0;
+  left: 0;
+  width: 14px;
+  height: 14px;
+  z-index: 32;
+  cursor: nwse-resize;
+}
+
+.mini-resize-ne {
+  top: 0;
+  right: 0;
+  width: 14px;
+  height: 14px;
+  z-index: 32;
+  cursor: nesw-resize;
+}
+
+.mini-resize-sw {
+  bottom: 0;
+  left: 0;
+  width: 14px;
+  height: 14px;
+  z-index: 32;
+  cursor: nesw-resize;
+}
+
+.mini-resize-se {
+  bottom: 0;
+  right: 0;
+  width: 14px;
+  height: 14px;
+  z-index: 32;
+  cursor: nwse-resize;
+}
+
+/* All elements stay no-drag so pointer-captured dragMini & resizeMini work 100% reliably */
+.standalone-role-root .mini-window,
+.standalone-role-root .mini-window * {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+/* =========================================================================
+   Top Controls: Frameless (Compact) vs Dark Liquid Glass Capsule (Artwork/Expanded)
+   ========================================================================= */
+
+/* Compact Dedicated 26px Top Bar Row — Always Visible, Zero Overlap with Cover & Title */
+.mini-compact-topbar {
+  position: relative;
+  z-index: 6;
+  height: 26px;
+  flex-shrink: 0;
+  padding: 6px 12px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  box-sizing: border-box;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.mini-compact-topbar .mini-frameless-tools,
+.mini-compact-topbar .mini-win-controls {
+  opacity: 0.72;
+  transition: opacity 160ms ease;
+}
+
+.mini-window:hover .mini-compact-topbar .mini-frameless-tools,
+.mini-window:hover .mini-compact-topbar .mini-win-controls,
+.mini-window.controls-visible .mini-compact-topbar .mini-frameless-tools,
+.mini-window.controls-visible .mini-compact-topbar .mini-win-controls {
+  opacity: 1;
+}
+
+/* Artwork & Expanded Floating Top Bar — Traffic Lights Always Visible, Glass Capsule Reveals on Hover */
+.mini-floating-top {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  right: 12px;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.mini-floating-top .mini-mac-lights {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.mini-floating-top .mini-glass-capsule,
+.mini-floating-top .mini-win-controls {
+  opacity: 0.92;
+  pointer-events: auto;
+  transform: translateY(0);
+  transition: opacity 200ms var(--mp-ease);
+}
+
+.mini-window:hover .mini-floating-top .mini-glass-capsule,
+.mini-window:hover .mini-floating-top .mini-win-controls,
+.mini-window.controls-visible .mini-floating-top .mini-glass-capsule,
+.mini-window.controls-visible .mini-floating-top .mini-win-controls {
+  opacity: 1;
+}
+
+/* Compact Frameless Utility Icons (zero background, zero shadow) */
+.mini-frameless-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+
+.mini-frameless-tools .mini-tool-btn {
+  width: 24px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mp-icon-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, transform 120ms ease;
+}
+
+.mini-frameless-tools .mini-tool-btn:hover,
+.mini-frameless-tools .mini-tool-btn.on {
+  background: var(--mp-icon-hover-bg);
+  color: var(--mp-icon);
+}
+
+.mini-frameless-tools .mini-tool-btn:active {
+  transform: scale(0.88);
+}
+
+/* Dark Liquid Glass Capsule — ONLY in Artwork / Expanded Modes */
+.mini-glass-capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 2px 4px;
+  border-radius: 999px;
+  background: rgba(20, 22, 26, 0.44);
+  border: 0.5px solid rgba(255, 255, 255, 0.22);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24), inset 0 0.5px 0 rgba(255, 255, 255, 0.20);
+  backdrop-filter: blur(22px) saturate(185%);
+  -webkit-backdrop-filter: blur(22px) saturate(185%);
+}
+
+.mini-glass-capsule .mini-tool-btn {
+  width: 24px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.90);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, transform 120ms ease;
+}
+
+.mini-glass-capsule .mini-tool-btn:hover,
+.mini-glass-capsule .mini-tool-btn.on {
+  background: rgba(255, 255, 255, 0.20);
+  color: #ffffff;
+}
+
+.mini-glass-capsule .mini-tool-btn:active {
+  transform: scale(0.88);
+}
+
+/* Bare macOS Traffic Lights (11px, NO white capsule background!) */
+.mini-mac-lights {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+
+.mini-mac-dot {
+  width: 11px;
+  height: 11px;
+  padding: 0;
+  border: 0.5px solid rgba(0, 0, 0, 0.16);
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  color: rgba(0, 0, 0, 0.65);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+  transition: transform 120ms ease, filter 120ms ease;
+}
+
+.mini-mac-dot svg {
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.mini-mac-lights:hover .mini-mac-dot svg {
+  opacity: 1;
+}
+
+.mini-mac-dot.close {
+  background: #ff5f57;
+}
+
+.mini-mac-dot.mode {
+  background: #febc2e;
+}
+
+.mini-mac-dot.expand {
+  background: #28c840;
+}
+
+.mini-mac-dot:active {
+  transform: scale(0.88);
+  filter: brightness(0.9);
+}
+
+/* Windows 11 Window Controls: Frameless in Compact, Dark Glass in Artwork/Expanded */
+.mini-win-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+
+.mini-win-btn {
+  width: 24px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--mp-icon-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, transform 120ms ease;
+}
+
+.mini-win-btn:hover,
+.mini-win-btn.on {
+  background: var(--mp-icon-hover-bg);
+  color: var(--mp-icon);
+}
+
+.mini-win-btn.close:hover {
+  background: #e81123;
+  color: #ffffff;
+}
+
+.mini-win-btn:active {
+  transform: scale(0.90);
+}
+
+.mini-win-controls.glass {
+  padding: 2px;
+  border-radius: 7px;
+  background: rgba(20, 22, 26, 0.44);
+  border: 0.5px solid rgba(255, 255, 255, 0.22);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24);
+  backdrop-filter: blur(22px) saturate(185%);
+  -webkit-backdrop-filter: blur(22px) saturate(185%);
+}
+
+.mini-win-controls.glass .mini-win-btn {
+  color: rgba(255, 255, 255, 0.90);
+}
+
+.mini-win-controls.glass .mini-win-btn:hover,
+.mini-win-controls.glass .mini-win-btn.on {
+  background: rgba(255, 255, 255, 0.20);
+  color: #ffffff;
+}
+
+.mini-win-controls.glass .mini-win-btn.close:hover {
+  background: #e81123;
+  color: #ffffff;
+}
+
+/* =========================================================================
+   Inline Volume Popover & Wheel Volume HUD
+   ========================================================================= */
+
+.mini-vol-popover {
+  position: absolute;
+  top: 34px;
+  z-index: 20;
+  width: 152px;
+  height: 30px;
+  padding: 0 9px 0 6px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: rgba(252, 252, 254, 0.94);
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.16);
+  backdrop-filter: blur(24px) saturate(185%);
+  -webkit-backdrop-filter: blur(24px) saturate(185%);
+  color: var(--mp-text-1);
+}
+
+[data-theme="dark"] .mini-vol-popover,
+.mini-mode-artwork .mini-vol-popover,
+.mini-mode-expanded .mini-vol-popover {
+  background: rgba(24, 26, 32, 0.78);
+  border-color: rgba(255, 255, 255, 0.20);
+  color: #ffffff;
+}
+
+.mini-vol-popover.align-right {
+  right: 12px;
+}
+
+.mini-vol-popover.align-left {
+  left: 12px;
+}
+
+.mini-vol-mute {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.mini-vol-mute:hover {
+  background: var(--mp-icon-hover-bg);
+}
+
+.mini-vol-slider-wrap {
+  position: relative;
+  flex: 1;
+  height: 16px;
+  display: flex;
+  align-items: center;
+}
+
+.mini-vol-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--mp-track-bg);
+  overflow: hidden;
+}
+
+.mini-mode-artwork .mini-vol-track,
+.mini-mode-expanded .mini-vol-track {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.mini-vol-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--mp-track-fill);
+}
+
+.mini-mode-artwork .mini-vol-fill,
+.mini-mode-expanded .mini-vol-fill {
+  background: rgba(255, 255, 255, 0.90);
+}
+
+.mini-vol-slider-wrap input[type="range"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.mini-vol-pct {
+  font-size: 10px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.78;
+  min-width: 26px;
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.mini-vol-hud {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 22;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: rgba(20, 22, 28, 0.78);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  pointer-events: none;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.26);
+}
+
+/* =========================================================================
+   State 1: Compact Mode (h < 195px, default 364 x 138px)
+   ========================================================================= */
+
+.mini-compact-surface {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 132px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.mini-compact-surface .mini-ambient {
+  position: absolute;
+  inset: -24px;
+  background-size: cover;
+  background-position: center;
+  filter: blur(42px) saturate(160%);
+  opacity: var(--mp-ambient-opacity);
+  pointer-events: none;
+  z-index: 0;
+  mask-image: radial-gradient(ellipse 80% 80% at 24% 36%, #000 10%, transparent 76%);
+  -webkit-mask-image: radial-gradient(ellipse 80% 80% at 24% 36%, #000 10%, transparent 76%);
+}
+
+.mini-compact-body {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-height: 0;
+  padding: 2px 16px 9px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  box-sizing: border-box;
+}
+
+.mini-compact-header {
+  min-height: 38px;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+
+.mini-compact-header .mini-art {
+  position: relative;
+  width: 38px;
+  height: 38px;
+  border-radius: 8px;
+  overflow: hidden;
+  flex-shrink: 0;
+  cursor: pointer;
+  border: 0;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.16);
+  transition: transform 180ms var(--mp-ease), box-shadow 180ms ease;
+}
+
+.mini-compact-header .mini-art::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.14);
+  pointer-events: none;
+}
+
+[data-theme="dark"] .mini-compact-header .mini-art::after {
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.16);
+}
+
+.mini-compact-header .mini-art:hover {
+  transform: scale(1.04);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+}
+
+.mini-compact-header .mini-art:active {
+  transform: scale(0.95);
+}
+
+.mini-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1.5px;
+}
+
+.mini-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.24;
+  letter-spacing: -0.012em;
+  color: var(--mp-text-1);
+}
+
+.mini-subtitle {
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.24;
+  color: var(--mp-text-2);
+}
+
+.mini-rest-quality {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--mp-text-1);
+  opacity: 0.48;
+  pointer-events: none;
+}
+
+/* =========================================================================
+   Full-Width Neutral Progress Bar + Time Row
+   ========================================================================= */
+
+.mini-progress-section {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.mini-prog-wrap {
+  position: relative;
+  width: 100%;
+  height: 10px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.mini-prog-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--mp-track-bg);
+  overflow: hidden;
+  transition: height 200ms var(--mp-ease);
+}
+
+.mini-prog-wrap:hover .mini-prog-track,
+.mini-prog-wrap.seeking .mini-prog-track {
+  height: 6px;
+}
+
+.mini-prog-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--mp-track-fill);
+  pointer-events: none;
+  transition: background 160ms ease;
+}
+
+.mini-prog-wrap input[type="range"] {
+  position: absolute;
+  inset: -3px 0;
+  width: 100%;
+  height: calc(100% + 6px);
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.mini-prog-wrap input[type="range"]:disabled {
+  cursor: default;
+}
+
+.mini-time-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 12px;
+  gap: 8px;
+}
+
+.mini-time-val {
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--mp-text-3);
+}
+
+.mini-time-toggle {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  transition: color 140ms ease;
+}
+
+.mini-time-toggle:hover {
+  color: var(--mp-text-1);
+}
+
+/* =========================================================================
+   Symmetric 5-Key Monochrome Transport Bar
+   ========================================================================= */
+
+.mini-transport-bar {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.mini-transport-center {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+}
+
+.mini-ctrl-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--mp-icon);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 150ms ease, transform 120ms var(--mp-ease);
+}
+
+.mini-ctrl-btn:hover {
+  background: var(--mp-icon-hover-bg);
+}
+
+.mini-ctrl-btn:active {
+  transform: scale(0.88);
+}
+
+.mini-ctrl-play {
+  width: 30px;
+  height: 30px;
+}
+
+.mini-mode-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--mp-icon-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 150ms ease, color 150ms ease, transform 120ms var(--mp-ease);
+}
+
+.mini-mode-btn:hover,
+.mini-mode-btn.on {
+  background: var(--mp-icon-hover-bg);
+  color: var(--mp-icon);
+}
+
+.mini-mode-btn:active {
+  transform: scale(0.88);
+}
+
+/* =========================================================================
+   State 2 (195px <= h < 375px) & State 3 (h >= 375px): Artwork + Drawer
+   ========================================================================= */
+
+.mini-artwork-shell {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.mini-artwork-surface {
+  position: relative;
+  width: 100%;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: #14161b;
+}
+
+/* In State 3 (Expanded), top full-bleed artwork hero is fixed at 268px */
+.mini-mode-expanded .mini-artwork-surface {
+  flex: 0 0 268px;
+  height: 268px;
+}
+
+.mini-artwork-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 22%;
+  display: block;
+  pointer-events: none;
+  -webkit-user-drag: none;
+}
+
+/* Bottom 62% Progressive Blur + Dark Scrim */
+.mini-artwork-scrim {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 62%;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 240ms var(--mp-ease);
+}
+
+.mini-artwork-blur {
+  position: absolute;
+  inset: 0;
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  mask-image: linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 0.68) 40%, black 76%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 0.68) 40%, black 76%);
+}
+
+.mini-artwork-grad {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0) 0%,
+    rgba(0, 0, 0, 0.36) 44%,
+    rgba(0, 0, 0, 0.74) 100%
+  );
+}
+
+/* Bottom 3-Tier White Controls */
+.mini-artwork-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 4;
+  padding: 14px 16px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(4px);
+  transition: opacity 240ms var(--mp-ease), transform 240ms var(--mp-ease);
+
+  --mp-text-1: rgba(255, 255, 255, 0.96);
+  --mp-text-2: rgba(255, 255, 255, 0.72);
+  --mp-text-3: rgba(255, 255, 255, 0.72);
+  --mp-icon: rgba(255, 255, 255, 0.96);
+  --mp-icon-muted: rgba(255, 255, 255, 0.66);
+  --mp-icon-hover-bg: rgba(255, 255, 255, 0.18);
+  --mp-track-bg: rgba(255, 255, 255, 0.26);
+  --mp-track-fill: rgba(255, 255, 255, 0.92);
+}
+
+/* Keep playback scrim and controls always visible in both Artwork and Expanded modes */
+.mini-window.mini-mode-artwork .mini-artwork-scrim,
+.mini-window.mini-mode-expanded .mini-artwork-scrim {
+  opacity: 1;
+}
+
+.mini-window.mini-mode-artwork .mini-artwork-overlay,
+.mini-window.mini-mode-expanded .mini-artwork-overlay {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+
+.mini-artwork-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mini-artwork-overlay .mini-title {
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+}
+
+.mini-artwork-overlay .mini-subtitle {
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
+}
+
+.mini-artwork-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.mini-art-circle-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0.5px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 150ms ease, transform 120ms var(--mp-ease);
+}
+
+.mini-art-circle-btn:hover,
+.mini-art-circle-btn.on {
+  background: rgba(255, 255, 255, 0.28);
+  color: #ffffff;
+}
+
+.mini-art-circle-btn:active {
+  transform: scale(0.88);
+}
+
+.mini-art-quality {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+/* =========================================================================
+   State 3: Internal Lyrics / Queue Expanded Drawer (h >= 375px)
+   ========================================================================= */
+
+.mini-expanded-drawer {
+  position: relative;
+  z-index: 2;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--mp-drawer-bg);
+  border-top: 1px solid var(--mp-drawer-border);
+}
+
+.mini-drawer-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 12px 6px;
+  flex-shrink: 0;
+}
+
+.mini-drawer-tab {
+  flex: 1;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--mp-text-2);
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: background 150ms ease, color 150ms ease;
+}
+
+.mini-drawer-tab:hover {
+  background: var(--mp-icon-hover-bg);
+  color: var(--mp-text-1);
+}
+
+.mini-drawer-tab.active {
+  background: var(--mp-icon-hover-bg);
+  color: var(--mp-text-1);
+}
+
+.mini-tab-count {
+  font-size: 10.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.72;
+}
+
+/* Live Lyrics Panel */
+.mini-lyrics-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.mini-lyrics-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px 14px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 10%, #000 86%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 10%, #000 86%, transparent 100%);
+}
+
+.mini-lyrics-list::-webkit-scrollbar,
+.mini-q-list::-webkit-scrollbar {
+  width: 4px;
+}
+
+.mini-lyrics-list::-webkit-scrollbar-thumb,
+.mini-q-list::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.24);
+  border-radius: 999px;
+}
+
+.mini-lyric-line {
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  cursor: pointer;
+  color: var(--mp-text-2);
+  opacity: 0.62;
+  transition: opacity 180ms ease, color 180ms ease, background 140ms ease, transform 180ms var(--mp-ease);
+}
+
+.mini-lyric-line:hover {
+  background: var(--mp-icon-hover-bg);
+  opacity: 0.90;
+}
+
+.mini-lyric-line.active {
+  color: var(--mp-text-1);
+  opacity: 1;
+}
+
+.mini-lyric-text {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.38;
+}
+
+.mini-lyric-line.active .mini-lyric-text {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.mini-lyric-trans {
+  font-size: 11px;
+  line-height: 1.3;
+  opacity: 0.72;
+}
+
+/* Queue Panel inside Expanded Drawer */
+.mini-queue-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.mini-q-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 12px 6px;
+  flex-shrink: 0;
+}
+
+.mini-q-pill {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--mp-drawer-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--mp-text-2);
+  font-size: 11px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.mini-q-pill:hover,
+.mini-q-pill.on {
+  background: var(--mp-icon-hover-bg);
+  color: var(--mp-text-1);
+}
+
+.mini-q-clear {
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mp-text-3);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 140ms ease, background 140ms ease;
+}
+
+.mini-q-clear:hover:not(:disabled) {
+  color: var(--mp-text-1);
+  background: var(--mp-icon-hover-bg);
+}
+
+.mini-q-clear:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.mini-q-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 8px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  mask-image: linear-gradient(to bottom, #000 0%, #000 88%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 88%, transparent 100%);
+}
+
+.mini-q-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 5.5px 8px;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: background 140ms ease;
+}
+
+.mini-q-row:hover {
+  background: var(--mp-icon-hover-bg);
+}
+
+.mini-q-row.playing {
+  background: var(--mp-icon-hover-bg);
+}
+
+.mini-q-art {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: rgba(128, 128, 128, 0.12);
+}
+
+.mini-q-eq {
+  position: absolute;
+  inset: 0;
+  background: rgba(12, 13, 18, 0.48);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 2px;
+  padding-bottom: 8px;
+}
+
+.mini-q-eq i {
+  display: block;
+  width: 2.5px;
+  height: 6px;
+  border-radius: 999px;
+  background: #ffffff;
+}
+
+.mini-q-eq i:nth-child(2) {
+  height: 11px;
+}
+
+.mini-q-eq i:nth-child(3) {
+  height: 8px;
+}
+
+@keyframes miniEqBar {
+  0%, 100% { transform: scaleY(0.45); }
+  50% { transform: scaleY(1); }
+}
+
+.mini-q-eq.on i {
+  transform-origin: bottom center;
+  animation: miniEqBar 0.72s ease-in-out infinite;
+}
+
+.mini-q-eq.on i:nth-child(2) {
+  animation-delay: 0.18s;
+}
+
+.mini-q-eq.on i:nth-child(3) {
+  animation-delay: 0.34s;
+}
+
+.mini-q-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1.5px;
+}
+
+.mini-q-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--mp-text-1);
+  line-height: 1.25;
+}
+
+.mini-q-row.playing .mini-q-name {
+  font-weight: 600;
+}
+
+.mini-q-sub {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--mp-text-2);
+  line-height: 1.25;
+}
+
+.mini-q-now-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  height: 15px;
+  border-radius: 4px;
+  background: var(--mp-icon-hover-bg);
+  color: var(--mp-text-1);
+  font-size: 9.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.mini-q-dur {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--mp-text-3);
+  flex-shrink: 0;
+}
+
+.mini-q-acts {
+  display: none;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.mini-q-row:hover .mini-q-acts,
+.mini-q-row:focus-within .mini-q-acts {
+  display: inline-flex;
+}
+
+.mini-q-row:hover .mini-q-dur,
+.mini-q-row:focus-within .mini-q-dur {
+  display: none;
+}
+
+.mini-q-row.playing:hover .mini-q-dur {
+  display: inline;
+}
+
+.mini-q-act {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mp-icon-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.mini-q-act:hover {
+  background: var(--mp-icon-hover-bg);
+  color: var(--mp-text-1);
+}
+
+.mini-q-act.danger:hover {
+  background: rgba(232, 17, 35, 0.14);
+  color: #e81123;
+}
+
+.mini-drawer-empty {
+  padding: 28px 16px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--mp-text-3);
+}
