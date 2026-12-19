@@ -33,6 +33,7 @@ export const IPC_CHANNELS = [
   'updates:install',
   'window:minimize',
   'window:toggleMaximize',
+  'window:toggleFullscreen',
   'window:close',
   'window:toggleMiniMode',
   'window:setMiniExpanded',

@@ -42,6 +42,7 @@ export class PreloadDesktopClient implements DesktopClient {
     bootstrap: () => this.bridge.invoke<BootstrapSnapshot>('app:bootstrap'),
     minimize: () => this.bridge.invoke<void>('window:minimize'),
     toggleMaximize: () => this.bridge.invoke<void>('window:toggleMaximize'),
+    toggleFullscreen: () => this.bridge.invoke<void>('window:toggleFullscreen'),
     closeWindow: () => this.bridge.invoke<{ hiddenToTray: boolean }>('window:close'),
     toggleMiniMode: (open) => this.bridge.invoke<WindowStateSnapshot>('window:toggleMiniMode', { open }),
     setMiniExpanded: (expanded, mode) =>

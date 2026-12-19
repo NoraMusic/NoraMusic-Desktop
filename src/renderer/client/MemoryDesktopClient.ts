@@ -678,6 +678,9 @@ export class MemoryDesktopClient implements DesktopClient {
     toggleMaximize: async () => {
       return ok(undefined);
     },
+    toggleFullscreen: async () => {
+      return ok(undefined);
+    },
     closeWindow: async () => {
       return ok({ hiddenToTray: this.settingsState.minimizeToTray });
     },
@@ -958,8 +961,13 @@ export class MemoryDesktopClient implements DesktopClient {
   library: DesktopClient['library'] = {
     setFavorite: async ({ key, favorite }) => {
       const id = trackKeyToId(key);
-      if (favorite) this.favoriteIds.add(id);
-      else this.favoriteIds.delete(id);
+      if (favorite) {
+        const next = new Set<string>([id]);
+        for (const existingId of this.favoriteIds) next.add(existingId);
+        this.favoriteIds = next;
+      } else {
+        this.favoriteIds.delete(id);
+      }
       this.syncFavoritePlaylist();
       const snap = this.buildLibrarySnapshot();
       this.emit('library.changed', snap);
@@ -1018,7 +1026,7 @@ export class MemoryDesktopClient implements DesktopClient {
       }
       if (!pl.trackIds.includes(id)) {
         if (!pl.custom || !this.tracksMap.has(id)) return fail({ code: 'UNKNOWN', message: '歌单或曲目信息不可用。', retryable: false });
-        Object.assign(pl, updatePlaylistTracks(pl, [...pl.trackIds, id], (trackId) => this.tracksMap.get(trackId)?.artwork, previewPlaylistPlaceholder));
+        Object.assign(pl, updatePlaylistTracks(pl, [id, ...pl.trackIds], (trackId) => this.tracksMap.get(trackId)?.artwork, previewPlaylistPlaceholder));
         this.emit('library.changed', this.buildLibrarySnapshot());
         this.savePersisted();
       }
@@ -1243,15 +1251,14 @@ export class MemoryDesktopClient implements DesktopClient {
     }
     const present = new Set(playlist.systemFavorites ? this.favoriteIds : playlist.trackIds);
     const changed = ids.filter((id) => present.has(id) !== add);
-    for (const id of changed) {
-      if (add) present.add(id);
-      else present.delete(id);
-    }
+    const nextIds = add
+      ? [...changed, ...present]
+      : [...present].filter((id) => !changed.includes(id));
     if (playlist.systemFavorites) {
-      this.favoriteIds = present;
+      this.favoriteIds = new Set(nextIds);
       this.syncFavoritePlaylist();
     } else {
-      Object.assign(playlist, updatePlaylistTracks(playlist, [...present], (id) => this.tracksMap.get(id)?.artwork, previewPlaylistPlaceholder));
+      Object.assign(playlist, updatePlaylistTracks(playlist, nextIds, (id) => this.tracksMap.get(id)?.artwork, previewPlaylistPlaceholder));
     }
     const snapshot = this.buildLibrarySnapshot();
     this.emit('library.changed', snapshot);

@@ -31,7 +31,7 @@ export function applyCloudCollections(library: LibraryService, start: EntityMap,
     if (row.type === 'favorite') {
       if (row.value) {
         const id = importTrack(row.value.track);
-        if (changed) favorites.push({ id, present: true });
+        if (changed) favorites.push({ id, present: true, favoritedAtMs: row.value.favoritedAtMs });
       } else if (changed && latest?.type === 'favorite' && latest.value) {
         favorites.push({ id: libraryTrack(latest.value.track).id, present: false });
       }

@@ -16,6 +16,7 @@ export interface WindowAdapter {
   focus(): void;
   minimize(): void;
   toggleMaximize(): void;
+  toggleFullscreen?(): void;
   setAlwaysOnTop(value: boolean): void;
   setIgnoreMouseEvents(value: boolean, options?: { forward: boolean }): void;
   dragDesktopLyric?(phase: 'start' | 'move' | 'end' | 'center', dx?: number, dy?: number): void;
@@ -92,6 +93,16 @@ export class WindowManager {
     const state = this.ensure('main');
     this.adapters.get('main')?.toggleMaximize();
     state.maximized = !state.maximized;
+    state.minimized = false;
+    state.focused = true;
+    this.windows.set('main', state);
+    this.publish();
+    return { ...state };
+  }
+
+  toggleFullscreen(): ManagedWindow {
+    const state = this.ensure('main');
+    this.adapters.get('main')?.toggleFullscreen?.();
     state.minimized = false;
     state.focused = true;
     this.windows.set('main', state);

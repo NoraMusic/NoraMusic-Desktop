@@ -68,6 +68,7 @@ export interface DesktopClient {
     bootstrap(): Promise<Result<BootstrapSnapshot>>;
     minimize(): Promise<Result<void>>;
     toggleMaximize(): Promise<Result<void>>;
+    toggleFullscreen(): Promise<Result<void>>;
     closeWindow(): Promise<Result<{ hiddenToTray: boolean }>>;
     toggleMiniMode(open?: boolean): Promise<Result<WindowStateSnapshot>>;
     setMiniExpanded?(expanded: boolean, mode?: MiniPlayerMode): Promise<Result<void>>;

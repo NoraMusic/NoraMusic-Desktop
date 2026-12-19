@@ -898,6 +898,13 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({ standalone = false }) =>
         </div>
       ) : (
         <div className="mini-artwork-shell">
+          {/* Full-bleed blurred album-art ambient backdrop extending seamlessly behind the drawer */}
+          <div
+            className="mini-artwork-ambient"
+            aria-hidden="true"
+            style={{ backgroundImage: `url("${coverUrl}")` }}
+          />
+
           {/* Artwork Hero Section (full height in Artwork mode, fixed 268px in Expanded mode) */}
           <div className="mini-artwork-surface">
             <img className="mini-artwork-bg" src={coverUrl} alt="" draggable={false} />

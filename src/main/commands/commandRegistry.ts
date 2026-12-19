@@ -205,6 +205,10 @@ export class CommandRegistry {
       this.windows.toggleMaximize();
       return { ok: true, data: undefined };
     });
+    this.register('window:toggleFullscreen', async () => {
+      this.windows.toggleFullscreen();
+      return { ok: true, data: undefined };
+    });
     this.register('window:close', async () => {
       const data = this.windows.closeMain();
       if (!data.hiddenToTray) this.quit?.();

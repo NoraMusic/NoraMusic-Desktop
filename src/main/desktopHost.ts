@@ -585,6 +585,7 @@ export class DesktopHost {
       focus: () => { focus = true; if (loaded && this.showWindows) win.focus(); },
       minimize: () => win.minimize(),
       toggleMaximize: () => win.isMaximized() ? win.unmaximize() : win.maximize(),
+      toggleFullscreen: () => win.setFullScreen(!win.isFullScreen()),
       setAlwaysOnTop: (value) => win.setAlwaysOnTop(value),
       setIgnoreMouseEvents: (value, options) => win.setIgnoreMouseEvents(value, options),
       dragDesktopLyric: (phase, dx = 0, dy = 0) => {

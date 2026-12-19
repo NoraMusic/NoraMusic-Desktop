@@ -22,7 +22,7 @@ export interface RemotePlaylist {
 export interface PlaylistOrderData { ids: string[]; updatedAtMs: number }
 export interface SubscriptionData { name: string; url: string }
 export type Entity =
-  | { type: 'favorite'; id: string; value: { track: TrackSnapshot } | null }
+  | { type: 'favorite'; id: string; value: { track: TrackSnapshot; favoritedAtMs?: number } | null }
   | { type: 'recent'; id: string; value: RecentSnapshot | null }
   | { type: 'room-recent'; id: string; value: RecentRoomData | null }
   | { type: 'library-playlist' | 'legacy-playlist'; id: string; value: RemotePlaylist | null }
@@ -45,10 +45,22 @@ export const isSubscription = (type: Entity['type']) => type === 'plugin-subscri
 export function projectLibrary(library: LibraryService): EntityMap {
   const result: EntityMap = new Map();
   const save = (entity: Entity) => result.set(entityKey(entity), entity);
-  const { favoriteTrackIds, playlists, playlistOrder, recentHistory } = library.cloudCollections();
+  const { favoriteTrackIds, favoriteAddedAt, playlists, playlistOrder, recentHistory } = library.cloudCollections();
   for (const id of favoriteTrackIds) {
     const track = projectLibraryTrack(library, id);
-    if (track && Buffer.byteLength(track.key) <= 128) save({ type: 'favorite', id: track.key, value: { track } });
+    if (track && Buffer.byteLength(track.key) <= 128) {
+      const favoritedAtMs = favoriteAddedAt.get(id);
+      save({
+        type: 'favorite',
+        id: track.key,
+        value: {
+          track,
+          ...(typeof favoritedAtMs === 'number' && Number.isSafeInteger(favoritedAtMs) && favoritedAtMs > 0
+            ? { favoritedAtMs }
+            : {}),
+        },
+      });
+    }
   }
   for (const entry of recentHistory) {
     const track = projectLibraryTrack(library, entry.trackId);
@@ -234,7 +246,10 @@ function parseEntity(type: Entity['type'], id: string, raw: unknown, deleted: bo
     if (deleted || payload?.present === false) return { type, id, value: null };
     const track = parseTrack(payload?.track ?? payload?.trackSnapshot, lxBindings);
     if (!track || track.key !== id) throw badCloudResponse();
-    return { type, id, value: { track } };
+    const favoritedAtMs = typeof payload?.favoritedAtMs === 'number' && Number.isSafeInteger(payload.favoritedAtMs) && payload.favoritedAtMs > 0
+      ? payload.favoritedAtMs
+      : undefined;
+    return { type, id, value: { track, ...(favoritedAtMs && { favoritedAtMs }) } };
   }
   if (type === 'room-recent') {
     if (!CAP_ID.test(id)) return;
@@ -380,7 +395,7 @@ function mergePlaylist(base: RemotePlaylist | null, local: RemotePlaylist, remot
 export function same(a: Entity | undefined, b: Entity | undefined): boolean { return signature(a) === signature(b); }
 function signature(entity: Entity | undefined): string | undefined {
   if (!entity?.value) return;
-  if (entity.type === 'favorite') return entity.id;
+  if (entity.type === 'favorite') return `${entity.id}@${entity.value.favoritedAtMs ?? 0}`;
   if (entity.type === 'recent') return `${entity.id}@${entity.value.playedAtMs}|${entity.value.track.coverUrl ?? ''}`;
   if (entity.type === 'room-recent') return `${entity.id}@${entity.value.lastSeenAtMs}|${entity.value.name}`;
   if (entity.type === 'playlist-order') return JSON.stringify(entity.value.ids);
@@ -393,7 +408,7 @@ export function v2Operations(pending: Pending[]): Record<string, unknown>[] {
     let payload: object = entity.value ?? {};
     if (entity.type === 'favorite' && entity.value) {
       const { lxBinding: _binding, ...track } = entity.value.track;
-      payload = { track };
+      payload = { track, ...(entity.value.favoritedAtMs && { favoritedAtMs: entity.value.favoritedAtMs }) };
     } else if (entity.type === 'recent' && entity.value) {
       const { lxBinding: _binding, ...track } = entity.value.track;
       payload = { track, playedAt: new Date(entity.value.playedAtMs).toISOString() };

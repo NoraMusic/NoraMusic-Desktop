@@ -67,13 +67,39 @@ it('adds and removes a batch of favorites or playlist tracks in one storage writ
   const list = await library.createPlaylist('List', [one.key]);
   write.mockClear();
   changed.mockClear();
-  expect(await library.addTracksToPlaylist('pl_fav', [one.key, two.key, one.key])).toMatchObject({ changed: 2, skipped: 1 });
+  expect(await library.addTracksToPlaylist('pl_fav', [one.key, two.key, one.key])).toMatchObject({ changed: 2, skipped: 1, playlist: { trackIds: [one.id, two.id] } });
   expect(write.mock.calls[0][0]).toHaveLength(2);
-  expect(await library.addTracksToPlaylist(list.id, [two.key, one.key])).toMatchObject({ changed: 1, skipped: 1, playlist: { trackIds: [one.id, two.id] } });
+  expect(await library.addTracksToPlaylist(list.id, [two.key, one.key])).toMatchObject({ changed: 1, skipped: 1, playlist: { trackIds: [two.id, one.id] } });
   expect(await library.removeTracksFromPlaylist(list.id, [two.key, one.key])).toMatchObject({ changed: 2, skipped: 0, playlist: { artwork: NO_ARTWORK, trackIds: [] } });
   expect(await library.removeTracksFromPlaylist('pl_fav', [two.key, one.key])).toMatchObject({ changed: 2, skipped: 0 });
   expect(write).toHaveBeenCalledTimes(4);
   expect(changed).toHaveBeenCalledTimes(4);
+});
+
+it('orders newly favorited songs and newly added playlist tracks newest-first and persists across restore', async () => {
+  const { storage } = remoteTestStorage();
+  const library = new LibraryService(storage, tmpdir(), () => {});
+  const one = track('1');
+  const two = track('2');
+  const three = track('3');
+  await library.rememberRemote([{ track: one }, { track: two }, { track: three }]);
+
+  await library.favorite(one.key, true);
+  await library.favorite(two.key, true);
+  await library.favorite(three.key, true);
+  expect(library.snapshot().favoriteTrackIds).toEqual([three.id, two.id, one.id]);
+  expect(library.playlist('pl_fav')?.tracks.map((t) => t.id)).toEqual([three.id, two.id, one.id]);
+
+  const list = await library.createPlaylist('Newest First', [one.key]);
+  await library.editPlaylist(list.id, two.key, true);
+  await library.editPlaylist(list.id, three.key, true);
+  expect(library.playlist(list.id)?.tracks.map((t) => t.id)).toEqual([three.id, two.id, one.id]);
+
+  const restored = new LibraryService(storage, tmpdir(), () => {});
+  await restored.restore();
+  expect(restored.snapshot().favoriteTrackIds).toEqual([three.id, two.id, one.id]);
+  expect(restored.playlist('pl_fav')?.tracks.map((t) => t.id)).toEqual([three.id, two.id, one.id]);
+  expect(restored.playlist(list.id)?.tracks.map((t) => t.id)).toEqual([three.id, two.id, one.id]);
 });
 
 function wave(rate: number, bits: number): Buffer {

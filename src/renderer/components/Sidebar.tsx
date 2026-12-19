@@ -231,9 +231,9 @@ export const Sidebar: React.FC = () => {
           <button
             type="button"
             className="dot dot-g"
-            onClick={() => void client.app.toggleMaximize()}
-            title="最大化或还原"
-            aria-label="最大化窗口"
+            onClick={(event) => void (event.altKey ? client.app.toggleMaximize() : client.app.toggleFullscreen())}
+            title="进入或退出全屏"
+            aria-label="全屏窗口"
           />
         </div>
 

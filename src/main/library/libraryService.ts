@@ -60,9 +60,14 @@ export interface PlaylistOrderRecord {
   updatedAtMs: number;
 }
 
+export interface FavoriteRecord {
+  id: string;
+  favoritedAtMs?: number;
+}
+
 export interface CloudCollectionChanges {
   tracks: RemoteTrack[];
-  favorites: Array<{ id: string; present: boolean }>;
+  favorites: Array<{ id: string; present: boolean; favoritedAtMs?: number }>;
   playlists: Array<{ id: string; value?: LibraryPlaylist }>;
   playlistOrder?: PlaylistOrderRecord;
   storage: StorageEntry;
@@ -74,7 +79,7 @@ export class LibraryService {
   private retainedTracks?: () => Iterable<string>;
   private nextPrune = BROWSED_TRACK_LIMIT;
   private roots = new Map<string, Root>();
-  private favorites = new Set<string>();
+  private favorites = new Map<string, number>();
   private playlists = new Map<string, LibraryPlaylist>();
   private playlistOrder: PlaylistOrderRecord = { ids: [], updatedAtMs: 0 };
   private history = new Map<string, HistoryRecord>();
@@ -95,7 +100,7 @@ export class LibraryService {
   async restore(): Promise<void> {
     const [roots, files, remote, favorite, playlists, playlistOrders, history, dismissed] = await Promise.all([
       this.storage.read<Root>('root'), this.storage.read<LocalTrack>('file'),
-      this.storage.read<RemoteTrack>('remote'), this.storage.read<string>('favorite'),
+      this.storage.read<RemoteTrack>('remote'), this.storage.read<string | FavoriteRecord>('favorite'),
       this.storage.read<LibraryPlaylist>('playlist'), this.storage.read<PlaylistOrderRecord>('playlistOrder'),
       this.storage.read<HistoryRecord>('history'), this.storage.read<HistoryDismissal>('historyDismissed'),
     ]);
@@ -104,7 +109,19 @@ export class LibraryService {
     // resolvable, but do not advertise those files as independent local music.
     this.tracks = new Map(files.map(file => [file.track.id, inAudioCache(file.path) ? { ...file, legacyCacheFile: true } : file]));
     this.remote = new Map(remote.map((row) => [row.track.id, row]));
-    this.favorites = new Set(favorite);
+    const parsedFavorites = favorite
+      .map((entry, index): { id: string; favoritedAtMs: number; index: number } | undefined => {
+        if (typeof entry === 'string') return { id: entry, favoritedAtMs: 0, index };
+        if (entry && typeof entry === 'object' && typeof entry.id === 'string') {
+          const ts = typeof entry.favoritedAtMs === 'number' && Number.isFinite(entry.favoritedAtMs) && entry.favoritedAtMs > 0
+            ? entry.favoritedAtMs : 0;
+          return { id: entry.id, favoritedAtMs: ts, index };
+        }
+        return undefined;
+      })
+      .filter((entry): entry is { id: string; favoritedAtMs: number; index: number } => Boolean(entry))
+      .sort((a, b) => (b.favoritedAtMs - a.favoritedAtMs) || (a.index - b.index));
+    this.favorites = new Map(parsedFavorites.map(({ id, favoritedAtMs }) => [id, favoritedAtMs]));
     this.playlists = new Map(playlists.map((item) => [item.id, item]));
     const savedOrder = playlistOrders[0];
     this.playlistOrder = savedOrder && Array.isArray(savedOrder.ids)
@@ -144,7 +161,7 @@ export class LibraryService {
       if (recentHistory.length >= RECENT_HISTORY_LIMIT) break;
     }
     return {
-      favoriteTrackIds: [...this.favorites],
+      favoriteTrackIds: [...this.favorites.keys()],
       playlists: [this.favoritePlaylist(), ...this.orderedPlaylists().map((playlist) => this.presentPlaylist(playlist))],
       recentHistory,
       local: {
@@ -172,7 +189,7 @@ export class LibraryService {
   private async pruneBrowsedTracks(): Promise<void> {
     if (!this.retainedTracks || this.remote.size <= this.nextPrune) return;
     const keep = new Set(this.retainedTracks());
-    for (const id of this.favorites) keep.add(id);
+    for (const id of this.favorites.keys()) keep.add(id);
     for (const playlist of this.playlists.values()) for (const id of playlist.trackIds) keep.add(id);
     for (const { trackId } of this.history.values()) keep.add(trackId);
     for (const { trackId } of this.cloudHistory) keep.add(trackId);
@@ -468,9 +485,14 @@ export class LibraryService {
     return await this.serialize(async () => {
       if (onlyCurrent && !onlyCurrent()) throw new HostError('STALE_REVISION', '当前曲目已切换。', true);
       const id = this.requireTrack(key).id;
-      await this.storage.write([{ namespace: 'favorite', id, value: favorite ? id : undefined }]);
-      if (favorite) this.favorites.add(id);
-      else this.favorites.delete(id);
+      if (favorite) {
+        const favoritedAtMs = this.nextFavoriteTimestamp();
+        await this.storage.write([{ namespace: 'favorite', id, value: { id, favoritedAtMs } }]);
+        this.prependFavorites([{ id, favoritedAtMs }]);
+      } else {
+        await this.storage.write([{ namespace: 'favorite', id, value: undefined }]);
+        this.favorites.delete(id);
+      }
       this.changed();
       this.onCollectionsChanged?.();
       return this.snapshot();
@@ -558,15 +580,21 @@ export class LibraryService {
       if (!changed.length) return { playlist: this.presentPlaylist(playlist), changed: 0, skipped: keys.length };
       let next: LibraryPlaylist;
       if (isFavorites) {
-        await this.storage.write(changed.map((id) => ({ namespace: 'favorite', id, value: add ? id : undefined })));
-        for (const id of changed) {
-          if (add) this.favorites.add(id);
-          else this.favorites.delete(id);
+        if (add) {
+          const base = this.nextFavoriteTimestamp(changed.length);
+          const added = changed.map((trackId, index) => ({ id: trackId, favoritedAtMs: base - index }));
+          await this.storage.write(added.map(({ id: trackId, favoritedAtMs }) => ({
+            namespace: 'favorite', id: trackId, value: { id: trackId, favoritedAtMs },
+          })));
+          this.prependFavorites(added);
+        } else {
+          await this.storage.write(changed.map((trackId) => ({ namespace: 'favorite', id: trackId, value: undefined })));
+          for (const trackId of changed) this.favorites.delete(trackId);
         }
         next = this.favoritePlaylist();
       } else {
         const removed = new Set(changed);
-        next = this.withTracks(playlist, add ? [...playlist.trackIds, ...changed] : playlist.trackIds.filter((id) => !removed.has(id)));
+        next = this.withTracks(playlist, add ? [...changed, ...playlist.trackIds] : playlist.trackIds.filter((trackId) => !removed.has(trackId)));
         await this.storePlaylist(next);
       }
       this.collectionsChanged();
@@ -687,6 +715,7 @@ export class LibraryService {
   }
 
   cloudCollections(): Pick<LibrarySnapshot, 'favoriteTrackIds' | 'playlists'> & {
+    favoriteAddedAt: ReadonlyMap<string, number>;
     playlistOrder: PlaylistOrderRecord;
     recentHistory: HistoryRecord[];
   } {
@@ -704,7 +733,8 @@ export class LibraryService {
       .sort((a, b) => b.playedAtMs - a.playedAtMs)
       .slice(0, RECENT_HISTORY_LIMIT);
     return {
-      favoriteTrackIds: [...this.favorites],
+      favoriteTrackIds: [...this.favorites.keys()],
+      favoriteAddedAt: new Map(this.favorites),
       playlists: ordered,
       playlistOrder: {
         ids: ordered.map((playlist) => playlist.id),
@@ -772,15 +802,18 @@ export class LibraryService {
       await this.storage.write([
         storage,
         ...Array.from(remote, ([id, value]) => ({ namespace: 'remote', id, value })),
-        ...favorites.map(({ id, present }) => ({ namespace: 'favorite', id, value: present ? id : undefined })),
+        ...favorites.map(({ id, present, favoritedAtMs }) => ({
+          namespace: 'favorite',
+          id,
+          value: present
+            ? (favoritedAtMs && favoritedAtMs > 0 ? { id, favoritedAtMs } : id)
+            : undefined,
+        })),
         ...updatedPlaylists.map(({ id, value }) => ({ namespace: 'playlist', id, value })),
         ...(orderChanged ? [{ namespace: 'playlistOrder', id: 'default', value: nextOrder }] : []),
       ]);
       for (const [id, value] of remote) this.remote.set(id, value);
-      for (const { id, present } of favorites) {
-        if (present) this.favorites.add(id);
-        else this.favorites.delete(id);
-      }
+      if (favorites.length) this.applyCloudFavorites(favorites);
       for (const { id, value } of updatedPlaylists) {
         if (value) this.playlists.set(id, value);
         else this.playlists.delete(id);
@@ -983,10 +1016,57 @@ export class LibraryService {
     this.playlists.set(playlist.id, playlist);
   }
 
+  private nextFavoriteTimestamp(count = 1): number {
+    let maxExisting = 0;
+    for (const ts of this.favorites.values()) {
+      if (ts > maxExisting) maxExisting = ts;
+    }
+    return Math.max(Date.now(), maxExisting + count);
+  }
+
+  private prependFavorites(entries: ReadonlyArray<{ id: string; favoritedAtMs: number }>): void {
+    const next = new Map<string, number>();
+    for (const { id, favoritedAtMs } of entries) {
+      next.set(id, favoritedAtMs);
+    }
+    for (const [id, ts] of this.favorites) {
+      if (!next.has(id)) next.set(id, ts);
+    }
+    this.favorites = next;
+  }
+
+  private applyCloudFavorites(changes: ReadonlyArray<{ id: string; present: boolean; favoritedAtMs?: number }>): void {
+    const existingOrder = new Map<string, number>();
+    let orderIndex = 0;
+    for (const id of this.favorites.keys()) existingOrder.set(id, orderIndex++);
+    const merged = new Map(this.favorites);
+    const newlyAddedOrder = new Map<string, number>();
+    let newIndex = 0;
+    for (const { id, present, favoritedAtMs } of changes) {
+      if (!present) {
+        merged.delete(id);
+        continue;
+      }
+      const nextTs = favoritedAtMs && favoritedAtMs > 0 ? favoritedAtMs : (merged.get(id) ?? 0);
+      if (!existingOrder.has(id) && !newlyAddedOrder.has(id)) newlyAddedOrder.set(id, newIndex++);
+      merged.set(id, nextTs);
+    }
+    const sorted = [...merged.entries()].sort(([idA, tsA], [idB, tsB]) => {
+      if (tsA !== tsB) return tsB - tsA;
+      const newA = newlyAddedOrder.get(idA);
+      const newB = newlyAddedOrder.get(idB);
+      if (newA !== undefined && newB !== undefined) return newA - newB;
+      if (newA !== undefined) return -1;
+      if (newB !== undefined) return 1;
+      return (existingOrder.get(idA) ?? 0) - (existingOrder.get(idB) ?? 0);
+    });
+    this.favorites = new Map(sorted);
+  }
+
   private favoritePlaylist(): PlaylistSummary {
     return {
       id: FAVORITES, name: '喜爱的歌曲', subtitle: `${this.favorites.size} 首歌曲`, description: '',
-      curator: '本地', artwork: NO_ARTWORK, trackIds: [...this.favorites], trackCount: this.favorites.size, systemFavorites: true,
+      curator: '本地', artwork: NO_ARTWORK, trackIds: [...this.favorites.keys()], trackCount: this.favorites.size, systemFavorites: true,
     };
   }
 
