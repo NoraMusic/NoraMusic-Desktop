@@ -456,7 +456,8 @@ async function verifySourcePackages(
   await expectError(call('sources:importFromUrl', { url: `${EXAMPLES}/lx/nora-sample-alternate.js` }), 'SOURCE_REQUIRED');
 
   const { renderer } = smoke;
-  await renderer.executeJavaScript(`document.querySelector('button.sb-src-meta').click()`);
+  await renderer.executeJavaScript(`document.querySelector('#nav-settings').click()`);
+  await clickButton('音乐源');
   await until(() => shows('洛雪音源插件未启用'), 'the disabled LX-only settings');
   const runnerPids = new Set(pluginRunnerPids());
   await clickButton('启用洛雪音源插件');

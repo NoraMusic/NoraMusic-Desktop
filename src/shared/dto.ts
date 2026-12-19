@@ -609,6 +609,7 @@ export interface DesktopSettings extends AudioEffectsSettings, NetworkSettings, 
   dlStyle: DesktopLyricStyle;
   dlSubMode: DesktopLyricSubMode;
   dlFontSize: number;
+  dlBgAlpha?: number;
   dlAlign: DesktopLyricAlign;
   dlUseCustomStyle: boolean;
   globalKeysEnabled: boolean;

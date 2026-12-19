@@ -308,9 +308,17 @@ export const FullPlay: React.FC = () => {
             <button
               type="button"
               className={`fp-btn ic ${winState.desktopLyricVisible ? 'on' : ''}`}
-              onClick={() => void client.app.toggleDesktopLyric()}
-              title="桌面歌词"
-              aria-label="桌面歌词"
+              onClick={() => {
+                if (winState.desktopLyricLocked) void client.app.setDesktopLyricLocked(false);
+                else void client.app.toggleDesktopLyric();
+              }}
+              onContextMenu={(e) => {
+                if (!winState.desktopLyricVisible) return;
+                e.preventDefault();
+                void client.app.setDesktopLyricLocked(!winState.desktopLyricLocked);
+              }}
+              title={winState.desktopLyricLocked ? '解锁桌面歌词（点击或右键解锁 · Ctrl+Alt+U）' : '桌面歌词（右键锁定/解锁穿透）'}
+              aria-label={winState.desktopLyricLocked ? '解锁桌面歌词' : '桌面歌词'}
             >
               词
             </button>

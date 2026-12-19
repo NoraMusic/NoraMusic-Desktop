@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { DesktopLyricSubMode } from '../../shared';
 import {
   useDesktopClient,
   useDesktopSettings,
@@ -8,28 +7,121 @@ import {
   usePlayerSnapshot,
   useWindowState,
 } from '../client';
-import { LRC_FONT_OPTIONS } from '../data/seed';
 import { activeLyricIndex } from '../../shared/lyrics';
 import { TimedLyric } from './TimedLyric';
-import {
-  CloseIcon,
-  LockIcon,
-  NextSolidIcon,
-  PauseIcon,
-  PlayIcon,
-  PrevSolidIcon,
-  UnlockIcon,
-} from './Icons';
 
-const SUB_MODE_ORDER: DesktopLyricSubMode[] = ['next', 'trans', 'none'];
-const SUB_MODE_LABEL: Record<DesktopLyricSubMode, string> = {
-  next: '双行',
-  trans: '译文',
-  none: '单行',
-};
+const FONT_MIN = 18;
+const FONT_MAX = 32;
+const ALPHA_MIN = 25;
+const ALPHA_MAX = 92;
+const OFFSET_MIN = -2000;
+const OFFSET_MAX = 2000;
+const OFFSET_STEP = 100;
 
 export interface DesktopLyricProps {
   standalone?: boolean;
+}
+
+const PrevIcon: React.FC = () => (
+  <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <rect x="4" y="5" width="2.4" height="14" rx="1.2" />
+    <path d="M18.6 5.8a1.1 1.1 0 0 0-1.66-.95L8.2 10.65a1.55 1.55 0 0 0 0 2.7l8.74 5.8a1.1 1.1 0 0 0 1.66-.95V5.8Z" />
+  </svg>
+);
+
+const PlaySolidIcon: React.FC = () => (
+  <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <path d="M7.5 4.86a1.3 1.3 0 0 1 1.98-1.11l10.6 6.46a1.5 1.5 0 0 1 0 2.58l-10.6 6.46A1.3 1.3 0 0 1 7.5 18.14V4.86Z" />
+  </svg>
+);
+
+const PauseSolidIcon: React.FC = () => (
+  <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <rect x="6" y="4.5" width="4.4" height="15" rx="1.5" />
+    <rect x="13.6" y="4.5" width="4.4" height="15" rx="1.5" />
+  </svg>
+);
+
+const NextIcon: React.FC = () => (
+  <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <rect x="17.6" y="5" width="2.4" height="14" rx="1.2" />
+    <path d="M5.4 5.8a1.1 1.1 0 0 1 1.66-.95l8.74 5.8a1.55 1.55 0 0 1 0 2.7l-8.74 5.8a1.1 1.1 0 0 1-1.66-.95V5.8Z" />
+  </svg>
+);
+
+const LockStrokeIcon: React.FC = () => (
+  <svg
+    width="13.5"
+    height="13.5"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.5"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <rect x="5" y="11" width="14" height="10" rx="2.5" />
+    <path d="M8.5 11V7.5a3.5 3.5 0 0 1 7 0V11" />
+  </svg>
+);
+
+const UnlockStrokeIcon: React.FC = () => (
+  <svg
+    width="13"
+    height="13"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.5"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <rect x="5" y="11" width="14" height="10" rx="2.5" />
+    <path d="M8.5 11V7.5a3.5 3.5 0 0 1 6.6-1.6" />
+  </svg>
+);
+
+const SlidersStrokeIcon: React.FC = () => (
+  <svg
+    width="13.5"
+    height="13.5"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.5"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <line x1="4" y1="7" x2="20" y2="7" />
+    <circle cx="9" cy="7" r="2.2" fill="rgba(20, 22, 28, 0.9)" />
+    <line x1="4" y1="17" x2="20" y2="17" />
+    <circle cx="15" cy="17" r="2.2" fill="rgba(20, 22, 28, 0.9)" />
+  </svg>
+);
+
+const CloseStrokeIcon: React.FC = () => (
+  <svg
+    width="13.5"
+    height="13.5"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.5"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <line x1="6" y1="6" x2="18" y2="18" />
+    <line x1="18" y1="6" x2="6" y2="18" />
+  </svg>
+);
+
+function formatOffset(ms: number): string {
+  if (ms === 0) return '0 ms';
+  return `${ms > 0 ? '+' : ''}${ms} ms`;
 }
 
 export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }) => {
@@ -42,19 +134,63 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
 
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
   const [hovered, setHovered] = useState(false);
-  const wrapRef = useRef<HTMLDivElement | null>(null);
-  const toolbarRef = useRef<HTMLDivElement | null>(null);
-  const unlockRef = useRef<HTMLButtonElement | null>(null);
-  const textColRef = useRef<HTMLDivElement | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const subtitleBarRef = useRef<HTMLDivElement | null>(null);
+  const hoverBarRef = useRef<HTMLDivElement | null>(null);
+  const unlockBtnRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const settingsBtnRef = useRef<HTMLButtonElement | null>(null);
+
   const interactiveRef = useRef(false);
   const hoveredRef = useRef(false);
+  const settingsOpenRef = useRef(false);
   const draggingWinRef = useRef(false);
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+
+  settingsOpenRef.current = settingsOpen;
 
   const visible = standalone || winState.desktopLyricVisible;
   const locked = winState.desktopLyricLocked;
   const isPlaying = player.status === 'playing';
   const track = player.track;
+
+  // Immediately close popover & hover when locked
+  useEffect(() => {
+    if (!locked) return;
+    setSettingsOpen(false);
+    setHovered(false);
+    hoveredRef.current = false;
+    interactiveRef.current = false;
+    if (standalone) {
+      void client.app.setDesktopLyricInteractive?.(false, false);
+    }
+  }, [locked, standalone, client]);
+
+  // Close settings popover on outside click or Escape
+  useEffect(() => {
+    if (!settingsOpen) return;
+
+    const onPointerDown = (ev: MouseEvent) => {
+      const target = ev.target as Node | null;
+      if (!target) return;
+      if (popoverRef.current?.contains(target)) return;
+      if (settingsBtnRef.current?.contains(target)) return;
+      setSettingsOpen(false);
+    };
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setSettingsOpen(false);
+    };
+
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [settingsOpen]);
 
   // Dynamic click-through on transparent areas around standalone Electron desktop lyrics
   useEffect(() => {
@@ -72,23 +208,31 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
       setHovered(next);
     };
 
-    // Start click-through on transparent background until cursor enters actual lyric/control area
-    interactiveRef.current = false;
-    hoveredRef.current = false;
-    setHovered(false);
-    void client.app.setDesktopLyricInteractive?.(false, false);
+    // Start click-through on transparent background until cursor enters subtitle bar / controls
+    if (!settingsOpenRef.current) {
+      interactiveRef.current = false;
+      hoveredRef.current = false;
+      setHovered(false);
+      void client.app.setDesktopLyricInteractive?.(false, false);
+    }
 
     const inRect = (rect: DOMRect | undefined, x: number, y: number, pad = 6) =>
-      Boolean(rect && rect.width > 0 && rect.height > 0
-        && x >= rect.left - pad && x <= rect.right + pad
-        && y >= rect.top - pad && y <= rect.bottom + pad);
+      Boolean(
+        rect &&
+          rect.width > 0 &&
+          rect.height > 0 &&
+          x >= rect.left - pad &&
+          x <= rect.right + pad &&
+          y >= rect.top - pad &&
+          y <= rect.bottom + pad
+      );
 
     const inBridge = (topRect: DOMRect | undefined, bottomRect: DOMRect | undefined, x: number, y: number) => {
       if (!topRect || !bottomRect || topRect.width <= 0 || bottomRect.width <= 0) return false;
-      const left = Math.min(topRect.left, bottomRect.left) - 6;
-      const right = Math.max(topRect.right, bottomRect.right) + 6;
+      const left = Math.min(topRect.left, bottomRect.left) - 8;
+      const right = Math.max(topRect.right, bottomRect.right) + 8;
       const top = topRect.bottom - 2;
-      const bottom = bottomRect.top + 6;
+      const bottom = bottomRect.top + 8;
       return x >= left && x <= right && y >= top && y <= bottom;
     };
 
@@ -96,50 +240,67 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
       if (draggingWinRef.current) return;
       const x = ev.clientX;
       const y = ev.clientY;
-      const textRect = textColRef.current?.getBoundingClientRect();
+
+      const subRect = subtitleBarRef.current?.getBoundingClientRect();
 
       if (locked) {
-        // When locked: lyric text stays 100% click-through; hovering lyrics reveals frameless Unlock button,
-        // and ONLY hovering directly over the Unlock button temporarily accepts clicks to unlock!
-        const unlockRect = unlockRef.current?.getBoundingClientRect();
-        const overText = inRect(textRect, x, y, 8);
+        // Locked state: subtitle bar stays 100% click-through; hovering reveals a minimal Unlock pill
+        // and ONLY hovering directly over the Unlock pill temporarily accepts clicks to unlock.
+        const unlockRect = unlockBtnRef.current?.getBoundingClientRect();
+        const overSub = inRect(subRect, x, y, 4);
         const overUnlock = hoveredRef.current && inRect(unlockRect, x, y, 6);
-        const overBridge = hoveredRef.current && inBridge(unlockRect, textRect, x, y);
-        applyHovered(overText || overUnlock || overBridge);
+        const overBridge = hoveredRef.current && inBridge(unlockRect, subRect, x, y);
+        applyHovered(overSub || overUnlock || overBridge);
         applyInteractive(overUnlock, true);
         return;
       }
 
-      const barRect = toolbarRef.current?.getBoundingClientRect();
-      const overText = inRect(textRect, x, y, 8);
-      const overBar = inRect(barRect, x, y, 8);
-      const overBridge = hoveredRef.current && inBridge(barRect, textRect, x, y);
-      const active = overText || overBar || overBridge;
-      applyHovered(active);
+      const barRect = hoverBarRef.current?.getBoundingClientRect();
+      const popRect = settingsOpenRef.current ? popoverRef.current?.getBoundingClientRect() : undefined;
+
+      const overSub = inRect(subRect, x, y, 4);
+      const overBar = (hoveredRef.current || settingsOpenRef.current) && inRect(barRect, x, y, 6);
+      const overSubBarBridge = (hoveredRef.current || settingsOpenRef.current) && inBridge(barRect, subRect, x, y);
+      const overPop = settingsOpenRef.current && inRect(popRect, x, y, 6);
+      const overPopBridge = settingsOpenRef.current && inBridge(popRect, barRect, x, y);
+
+      const active = overSub || overBar || overSubBarBridge || overPop || overPopBridge;
+      applyHovered(active || settingsOpenRef.current);
       applyInteractive(active, false);
     };
 
     const onLeave = () => {
       if (draggingWinRef.current) return;
+      if (!settingsOpenRef.current) {
+        applyHovered(false);
+        applyInteractive(false, false);
+      } else {
+        applyInteractive(false, false);
+      }
+    };
+
+    const onBlur = () => {
+      if (draggingWinRef.current) return;
+      setSettingsOpen(false);
       applyHovered(false);
       applyInteractive(false, false);
     };
 
     window.addEventListener('mousemove', onPointerMove, { passive: true });
     document.documentElement.addEventListener('mouseleave', onLeave);
-    window.addEventListener('blur', onLeave);
+    window.addEventListener('blur', onBlur);
     return () => {
       window.removeEventListener('mousemove', onPointerMove);
       document.documentElement.removeEventListener('mouseleave', onLeave);
-      window.removeEventListener('blur', onLeave);
+      window.removeEventListener('blur', onBlur);
     };
   }, [standalone, visible, locked, client]);
 
-  // Clamp dragged position on window resize
+  // Clamp dragged position on window resize (in-app overlay preview mode)
   useEffect(() => {
     if (standalone || !pos) return;
     const onResize = () => {
-      const box = wrapRef.current;
+      const box = rootRef.current;
       const w = box?.offsetWidth || 440;
       const h = box?.offsetHeight || 96;
       setPos((cur) =>
@@ -173,26 +334,23 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
   const currentLine = displayIdx >= 0 ? lyrics.lines[displayIdx] : null;
   const nextLine = displayIdx >= 0 ? lyrics.lines[displayIdx + 1] ?? null : null;
 
-  const mainText = currentLine
-    ? currentLine.text
-    : track
-      ? track.title
-      : 'NoraMusic 桌面歌词';
+  const isSingleLine = settings.dlSubMode === 'none';
+  const isWordSweep = settings.lrcWordByWord;
+  const isFrameless = settings.dlStyle === 'float';
+  const fontSize = Math.max(FONT_MIN, Math.min(FONT_MAX, Math.round(settings.dlFontSize || 24)));
+  const bgAlphaPct = Math.max(ALPHA_MIN, Math.min(ALPHA_MAX, Math.round(settings.dlBgAlpha ?? 74)));
+  const offsetMs = Math.max(OFFSET_MIN, Math.min(OFFSET_MAX, Math.round(settings.lyricOffsetMs ?? 0)));
 
-  const subText =
-    settings.dlSubMode === 'none'
-      ? ''
-      : !currentLine
-        ? nextLine?.text || (track ? `${track.artistText} · 暂无时间轴歌词` : '')
-        : settings.dlSubMode === 'trans'
-          ? currentLine.translation || nextLine?.text || ''
-          : nextLine?.text || '';
+  const mainText = currentLine ? currentLine.text : track ? track.title : 'NoraMusic 桌面歌词';
+  const subText = isSingleLine
+    ? ''
+    : !currentLine
+      ? nextLine?.text || ''
+      : currentLine.translation || nextLine?.text || '';
 
-  const fontStack =
-    settings.lrcFonts
-      .map((id) => LRC_FONT_OPTIONS.find((o) => o.id === id)?.family)
-      .filter(Boolean)
-      .join(', ') || 'inherit';
+  const trackLabel = track
+    ? `${track.title}${track.artistText ? ` — ${track.artistText}` : ''}`
+    : '未在播放';
 
   const startDrag = (e: React.MouseEvent) => {
     if (locked || e.button !== 0) return;
@@ -201,7 +359,7 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
       e.preventDefault();
       draggingWinRef.current = true;
       interactiveRef.current = true;
-      void client.app.setDesktopLyricInteractive?.(true);
+      void client.app.setDesktopLyricInteractive?.(true, false);
       void client.app.dragDesktopLyric?.({ phase: 'start' });
 
       const startScreenX = e.screenX;
@@ -239,7 +397,7 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
       return;
     }
 
-    const box = wrapRef.current;
+    const box = rootRef.current;
     if (!box) return;
     const rect = box.getBoundingClientRect();
     dragRef.current = {
@@ -271,6 +429,46 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
     window.addEventListener('mouseup', onUp);
   };
 
+  const handleLock = () => {
+    setSettingsOpen(false);
+    setHovered(false);
+    void client.app.setDesktopLyricLocked(true);
+  };
+
+  const setLineMode = (single: boolean) => {
+    void client.settings.patch({
+      dlSubMode: single ? 'none' : 'next',
+      lrcDoubleLine: !single,
+      lrcShowTrans: !single,
+    });
+  };
+
+  const setSweepMode = (wordByWord: boolean) => {
+    void client.settings.patch({ lrcWordByWord: wordByWord });
+  };
+
+  const setBarStyle = (frameless: boolean) => {
+    void client.settings.patch({ dlStyle: frameless ? 'float' : 'glass' });
+  };
+
+  const setFontSize = (next: number) => {
+    const clamped = Math.max(FONT_MIN, Math.min(FONT_MAX, Math.round(next)));
+    void client.settings.patch({ dlFontSize: clamped, lrcSize: clamped });
+  };
+
+  const setBgAlpha = (next: number) => {
+    const clamped = Math.max(ALPHA_MIN, Math.min(ALPHA_MAX, Math.round(next)));
+    void client.settings.patch({ dlBgAlpha: clamped });
+  };
+
+  const stepOffset = (delta: number) => {
+    const next = Math.max(OFFSET_MIN, Math.min(OFFSET_MAX, offsetMs + delta));
+    void client.settings.patch({ lyricOffsetMs: next });
+  };
+
+  const fontPct = ((fontSize - FONT_MIN) / (FONT_MAX - FONT_MIN)) * 100;
+  const alphaPct = ((bgAlphaPct - ALPHA_MIN) / (ALPHA_MAX - ALPHA_MIN)) * 100;
+
   const alignCls =
     settings.dlAlign === 'left'
       ? 'align-left'
@@ -278,205 +476,290 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
         ? 'align-right'
         : '';
 
-  const wrapClasses = [
-    'desktop-lyric-wrap',
-    `style-${settings.dlStyle}`,
+  const rootClasses = [
+    'lx-lyric-root',
+    isFrameless ? 'style-float' : 'style-glass',
+    isSingleLine ? 'single-line' : 'double-line',
+    isWordSweep ? 'sweep-word' : 'sweep-line',
     locked ? 'locked' : '',
-    hovered ? 'dl-hovered' : '',
-    isPlaying ? 'playing' : 'paused',
-    settings.dlUseCustomStyle ? 'custom-style' : '',
+    hovered ? 'lx-hovered' : '',
+    settingsOpen && !locked ? 'lx-popover-open' : '',
     alignCls,
     pos ? 'dragged' : '',
   ]
     .filter(Boolean)
     .join(' ');
 
-  const mainStyle = (settings.dlUseCustomStyle
-    ? {
-        fontSize: `${settings.dlFontSize}px`,
-        fontFamily: fontStack,
-        fontWeight: settings.lrcWeight,
-        color: settings.lrcColor,
-        '--dl-custom-color': settings.lrcColor,
-        filter: `drop-shadow(0 1px 2px ${settings.lrcShadow}) drop-shadow(0 2px 8px ${settings.lrcShadow})`,
-      }
-    : {
-        fontSize: `${settings.dlFontSize}px`,
-        fontFamily: fontStack,
-        fontWeight: settings.lrcWeight,
-      }) as React.CSSProperties;
-
-  const subFontSize = Math.max(13, Math.round(settings.dlFontSize * 0.68));
-  const subStyle: React.CSSProperties = {
-    fontSize: `${subFontSize}px`,
-    fontFamily: fontStack,
-  };
-
-  const textColStyle: React.CSSProperties | undefined = undefined;
-
-  const songInfo = settings.lrcAlwaysSongInfo && track
-    ? `${track.title}${track.artistText ? ` — ${track.artistText}` : ''}`
-    : '';
-
-  const cycleSubMode = () => {
-    const idx = SUB_MODE_ORDER.indexOf(settings.dlSubMode);
-    const next = SUB_MODE_ORDER[(idx + 1) % SUB_MODE_ORDER.length];
-    void client.settings.patch({
-      dlSubMode: next,
-      lrcShowTrans: next === 'trans',
-      lrcDoubleLine: next === 'next',
-    });
-  };
-
-  const stepFont = (delta: number) => {
-    const next = Math.max(16, Math.min(44, settings.dlFontSize + delta));
-    void client.settings.patch({ dlFontSize: next, lrcSize: next });
-  };
+  const rootStyle = {
+    '--bar-alpha': (bgAlphaPct / 100).toFixed(2),
+    '--lx-font-size': `${fontSize}px`,
+    ...(pos ? { left: `${pos.x}px`, top: `${pos.y}px`, bottom: 'auto' } : {}),
+  } as React.CSSProperties;
 
   return (
     <div
-      ref={wrapRef}
+      ref={rootRef}
       id="desktop-lyric"
-      className={wrapClasses}
-      style={pos ? { left: `${pos.x}px`, top: `${pos.y}px`, bottom: 'auto' } : undefined}
+      className={rootClasses}
+      style={rootStyle}
       role="region"
       aria-label="桌面歌词"
     >
-      <button
-        ref={unlockRef}
-        type="button"
-        className="dl-unlock-pill"
-        onClick={() => void client.app.setDesktopLyricLocked(false)}
-        title="解锁桌面歌词 (Ctrl+Alt+U)"
-        aria-label="解锁桌面歌词"
-      >
-        <UnlockIcon size={13} />
-        <span>解锁</span>
-      </button>
-
-      <div ref={toolbarRef} className="dl-toolbar" inert={locked}>
-        <button
-          type="button"
-          className="dl-tbtn"
-          onClick={() => void client.player.previous()}
-          title="上一首"
-          aria-label="上一首"
-        >
-          <PrevSolidIcon size={12} />
-        </button>
-        <button
-          type="button"
-          className="dl-tbtn dl-tbtn-play"
-          onClick={() => void client.player.togglePlay()}
-          title={isPlaying ? '暂停' : '播放'}
-          aria-label={isPlaying ? '暂停' : '播放'}
-        >
-          {isPlaying ? <PauseIcon size={11} /> : <PlayIcon size={11} />}
-        </button>
-        <button
-          type="button"
-          className="dl-tbtn"
-          onClick={() => void client.player.next()}
-          title="下一首"
-          aria-label="下一首"
-        >
-          <NextSolidIcon size={12} />
-        </button>
-        <span className="dl-tsep" aria-hidden="true" />
-        <button
-          type="button"
-          className="dl-tbtn dl-tbtn-text"
-          onClick={cycleSubMode}
-          title="切换双行 / 译文 / 单行"
-        >
-          {SUB_MODE_LABEL[settings.dlSubMode] ?? '双行'}
-        </button>
-        <button
-          type="button"
-          className="dl-tbtn dl-tbtn-text mono"
-          onClick={() => stepFont(-2)}
-          title="减小字号"
-          aria-label="减小字号"
-        >
-          A-
-        </button>
-        <button
-          type="button"
-          className="dl-tbtn dl-tbtn-text mono"
-          onClick={() => stepFont(2)}
-          title="增大字号"
-          aria-label="增大字号"
-        >
-          A+
-        </button>
-        <button
-          type="button"
-          className="dl-tbtn"
-          onClick={() => {
-            if (standalone) void client.app.dragDesktopLyric?.({ phase: 'center' });
-            else setPos(null);
-          }}
-          title="恢复底部水平居中"
-          aria-label="桌面歌词居中"
-        >
-          <svg
-            width="12"
-            height="12"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
+      <div className="lx-anchor">
+        {/* Minimalist Unlock Pill shown on hover while locked (subtitle bar itself stays 100% click-through) */}
+        {locked && (
+          <button
+            ref={unlockBtnRef}
+            type="button"
+            className="lx-unlock-pill"
+            onClick={() => void client.app.setDesktopLyricLocked(false)}
+            title="解锁桌面歌词 (Ctrl+Alt+U)"
+            aria-label="解锁桌面歌词"
           >
-            <line x1="12" y1="3" x2="12" y2="21" />
-            <polyline points="8 8 4 12 8 16" />
-            <polyline points="16 8 20 12 16 16" />
-          </svg>
-        </button>
-        <span className="dl-tsep" aria-hidden="true" />
-        <button
-          type="button"
-          className="dl-tbtn"
-          onClick={() => void client.app.setDesktopLyricLocked(true)}
-          title="锁定并启用鼠标穿透 (Ctrl+Alt+U 解锁)"
-          aria-label="锁定桌面歌词"
-        >
-          <LockIcon size={12} />
-        </button>
-        <button
-          type="button"
-          className="dl-tbtn dl-tbtn-close"
-          onClick={() => void client.app.toggleDesktopLyric(false)}
-          title="关闭桌面歌词"
-          aria-label="关闭桌面歌词"
-        >
-          <CloseIcon size={12} />
-        </button>
-      </div>
+            <UnlockStrokeIcon />
+            <span>解锁</span>
+          </button>
+        )}
 
-      <div
-        className="dl-surface"
-        onDoubleClick={() => {
-          if (nextLine && player.playId && position.seekable) {
-            void client.player.seek({
-              playId: player.playId,
-              positionMs: Math.max(0, nextLine.startMs - lyrics.offsetMs),
-            });
-          }
-        }}
-      >
-        <div ref={textColRef} className="dl-text-col" style={textColStyle} onMouseDown={startDrag}>
-          {songInfo && (
-            <div className="dl-song" style={{ fontFamily: fontStack }}>
-              {songInfo}
+        {/* Level-1 Floating Capsule Hover Bar (positioned 8px above subtitle bar) */}
+        <div
+          ref={hoverBarRef}
+          className="lx-hover-bar"
+          role="toolbar"
+          aria-label="桌面歌词控制栏"
+          aria-hidden={locked || undefined}
+          inert={locked}
+        >
+          <span className="lx-track-info" title={trackLabel}>
+            {trackLabel}
+          </span>
+
+          <span className="lx-sep" aria-hidden="true" />
+
+          <button
+            type="button"
+            className="lx-icon-btn"
+            onClick={() => void client.player.previous()}
+            title="上一首"
+            aria-label="上一首"
+          >
+            <PrevIcon />
+          </button>
+          <button
+            type="button"
+            className="lx-icon-btn"
+            onClick={() => void client.player.togglePlay()}
+            title={isPlaying ? '暂停' : '播放'}
+            aria-label={isPlaying ? '暂停' : '播放'}
+          >
+            {isPlaying ? <PauseSolidIcon /> : <PlaySolidIcon />}
+          </button>
+          <button
+            type="button"
+            className="lx-icon-btn"
+            onClick={() => void client.player.next()}
+            title="下一首"
+            aria-label="下一首"
+          >
+            <NextIcon />
+          </button>
+
+          <span className="lx-sep" aria-hidden="true" />
+
+          <button
+            type="button"
+            className="lx-icon-btn"
+            onClick={handleLock}
+            title="锁定穿透 (Ctrl+Alt+U 解锁)"
+            aria-label="锁定穿透"
+          >
+            <LockStrokeIcon />
+          </button>
+          <button
+            ref={settingsBtnRef}
+            type="button"
+            className={`lx-icon-btn ${settingsOpen ? 'active' : ''}`}
+            onClick={() => setSettingsOpen((prev) => !prev)}
+            title="外观设置"
+            aria-label="外观设置"
+            aria-expanded={settingsOpen}
+            aria-haspopup="dialog"
+          >
+            <SlidersStrokeIcon />
+          </button>
+          <button
+            type="button"
+            className="lx-icon-btn danger"
+            onClick={() => void client.app.toggleDesktopLyric(false)}
+            title="关闭桌面歌词"
+            aria-label="关闭桌面歌词"
+          >
+            <CloseStrokeIcon />
+          </button>
+
+          {/* Level-2 Appearance Settings Popover (anchored above right edge of hover bar) */}
+          {settingsOpen && !locked && (
+            <div
+              ref={popoverRef}
+              className="lx-popover"
+              role="dialog"
+              aria-label="桌面歌词外观设置"
+            >
+              <div className="lx-pop-row">
+                <span className="lx-pop-label">显示行数</span>
+                <div className="lx-seg" role="group" aria-label="显示行数">
+                  <button
+                    type="button"
+                    className={`lx-seg-btn ${!isSingleLine ? 'active' : ''}`}
+                    aria-pressed={!isSingleLine}
+                    onClick={() => setLineMode(false)}
+                  >
+                    双行
+                  </button>
+                  <button
+                    type="button"
+                    className={`lx-seg-btn ${isSingleLine ? 'active' : ''}`}
+                    aria-pressed={isSingleLine}
+                    onClick={() => setLineMode(true)}
+                  >
+                    单行
+                  </button>
+                </div>
+              </div>
+
+              <div className="lx-pop-row">
+                <span className="lx-pop-label">扫词动效</span>
+                <div className="lx-seg" role="group" aria-label="扫词动效">
+                  <button
+                    type="button"
+                    className={`lx-seg-btn ${isWordSweep ? 'active' : ''}`}
+                    aria-pressed={isWordSweep}
+                    onClick={() => setSweepMode(true)}
+                  >
+                    逐字柔光
+                  </button>
+                  <button
+                    type="button"
+                    className={`lx-seg-btn ${!isWordSweep ? 'active' : ''}`}
+                    aria-pressed={!isWordSweep}
+                    onClick={() => setSweepMode(false)}
+                  >
+                    整行高亮
+                  </button>
+                </div>
+              </div>
+
+              <div className="lx-pop-row">
+                <span className="lx-pop-label">底框样式</span>
+                <div className="lx-seg" role="group" aria-label="底框样式">
+                  <button
+                    type="button"
+                    className={`lx-seg-btn ${!isFrameless ? 'active' : ''}`}
+                    aria-pressed={!isFrameless}
+                    onClick={() => setBarStyle(false)}
+                  >
+                    磨砂黑条
+                  </button>
+                  <button
+                    type="button"
+                    className={`lx-seg-btn ${isFrameless ? 'active' : ''}`}
+                    aria-pressed={isFrameless}
+                    onClick={() => setBarStyle(true)}
+                  >
+                    纯无框
+                  </button>
+                </div>
+              </div>
+
+              <div className="lx-pop-divider" aria-hidden="true" />
+
+              <div className="lx-pop-row">
+                <span className="lx-pop-label">字号大小</span>
+                <div className="lx-slider-wrap">
+                  <div className="lx-slider-track">
+                    <div className="lx-slider-fill" style={{ width: `${fontPct}%` }} />
+                  </div>
+                  <div className="lx-slider-thumb" style={{ left: `${fontPct}%` }} />
+                  <input
+                    type="range"
+                    className="lx-slider-input"
+                    min={FONT_MIN}
+                    max={FONT_MAX}
+                    step={1}
+                    value={fontSize}
+                    aria-label="字号大小"
+                    onChange={(e) => setFontSize(Number(e.target.value))}
+                  />
+                </div>
+                <span className="lx-pop-val">{fontSize}px</span>
+              </div>
+
+              <div className="lx-pop-row">
+                <span className="lx-pop-label">背景浓淡</span>
+                <div className="lx-slider-wrap">
+                  <div className="lx-slider-track">
+                    <div className="lx-slider-fill" style={{ width: `${alphaPct}%` }} />
+                  </div>
+                  <div className="lx-slider-thumb" style={{ left: `${alphaPct}%` }} />
+                  <input
+                    type="range"
+                    className="lx-slider-input"
+                    min={ALPHA_MIN}
+                    max={ALPHA_MAX}
+                    step={1}
+                    value={bgAlphaPct}
+                    aria-label="背景浓淡"
+                    onChange={(e) => setBgAlpha(Number(e.target.value))}
+                  />
+                </div>
+                <span className="lx-pop-val">{bgAlphaPct}%</span>
+              </div>
+
+              <div className="lx-pop-row">
+                <span className="lx-pop-label">歌词偏移</span>
+                <div className="lx-stepper" role="group" aria-label="歌词偏移">
+                  <button
+                    type="button"
+                    className="lx-step-btn"
+                    disabled={offsetMs <= OFFSET_MIN}
+                    onClick={() => stepOffset(-OFFSET_STEP)}
+                    aria-label="歌词提前 100 毫秒"
+                  >
+                    −
+                  </button>
+                  <span className="lx-step-val">{formatOffset(offsetMs)}</span>
+                  <button
+                    type="button"
+                    className="lx-step-btn"
+                    disabled={offsetMs >= OFFSET_MAX}
+                    onClick={() => stepOffset(OFFSET_STEP)}
+                    aria-label="歌词延后 100 毫秒"
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
             </div>
           )}
+        </div>
+
+        {/* Bottom Subtitle Bar (Idle Body — absolute screen Y stays completely stationary) */}
+        <div
+          ref={subtitleBarRef}
+          className="lx-subtitle-bar"
+          onMouseDown={startDrag}
+          onDoubleClick={() => {
+            if (!locked && nextLine && player.playId && position.seekable) {
+              void client.player.seek({
+                playId: player.playId,
+                positionMs: Math.max(0, nextLine.startMs - lyrics.offsetMs),
+              });
+            }
+          }}
+        >
           <div
             key={`${lyrics.playId}-${displayIdx}`}
-            className={`dl-main no-sweep ${settings.lrcAnim ? 'lyric-enter' : ''}`}
-            style={mainStyle}
+            className={`lx-main-line ${settings.lrcAnim ? 'lyric-enter' : ''}`}
           >
             {currentLine ? (
               <TimedLyric
@@ -484,16 +767,14 @@ export const DesktopLyric: React.FC<DesktopLyricProps> = ({ standalone = false }
                 nextStartMs={nextLine?.startMs}
                 positionMs={lyricPosition}
                 playing={isPlaying}
-                enabled={settings.lrcWordByWord}
+                enabled={isWordSweep}
               />
             ) : (
               mainText
             )}
           </div>
-          {subText && (
-            <div className="dl-sub" style={subStyle}>
-              {subText}
-            </div>
+          {!isSingleLine && subText && (
+            <div className="lx-sub-line">{subText}</div>
           )}
         </div>
       </div>

@@ -94,6 +94,7 @@ export class SettingsService {
       dlSubMode: DEFAULT_SETTINGS.dlSubMode,
       dlAlign: DEFAULT_SETTINGS.dlAlign,
       dlFontSize: DEFAULT_SETTINGS.dlFontSize,
+      dlBgAlpha: DEFAULT_SETTINGS.dlBgAlpha,
       ...DEFAULT_LYRIC_BEHAVIOR,
     });
   }
@@ -139,6 +140,7 @@ function normalizeSettings(input: Partial<DesktopSettings>): DesktopSettings {
   value.accentIdx = boundedInt(value.accentIdx, 0, 32, DEFAULT_SETTINGS.accentIdx);
   value.lrcSize = boundedInt(value.lrcSize, 8, 96, DEFAULT_SETTINGS.lrcSize);
   value.dlFontSize = boundedInt(value.dlFontSize, 8, 96, DEFAULT_SETTINGS.dlFontSize);
+  value.dlBgAlpha = boundedInt(value.dlBgAlpha, 25, 92, DEFAULT_SETTINGS.dlBgAlpha ?? 74);
   value.lyricOffsetMs = boundedInt(value.lyricOffsetMs, -120_000, 120_000, DEFAULT_SETTINGS.lyricOffsetMs);
   for (const key of ['lrcWeight', 'lrcColor', 'lrcShadow', 'lrcMaskColor'] as const) {
     if (typeof value[key] !== 'string' || value[key].length > 64) value[key] = DEFAULT_SETTINGS[key];

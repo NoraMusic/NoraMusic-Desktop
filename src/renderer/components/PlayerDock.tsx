@@ -62,7 +62,7 @@ export const PlayerDock: React.FC = () => {
   const library = useLibrarySnapshot();
   const sources = useSourcesSnapshot();
   const winState = useWindowState();
-  const canUnlockLyrics = winState.isElectron && winState.desktopLyricLocked;
+  const canUnlockLyrics = winState.desktopLyricLocked;
   const nav = useNavigation();
   const ui = useUI();
 
@@ -443,7 +443,18 @@ export const PlayerDock: React.FC = () => {
                 if (canUnlockLyrics) void client.app.setDesktopLyricLocked(false);
                 else void client.app.toggleDesktopLyric();
               }}
-              title={canUnlockLyrics ? '解锁桌面歌词' : '桌面歌词'}
+              onContextMenu={(e) => {
+                if (!winState.desktopLyricVisible) return;
+                e.preventDefault();
+                void client.app.setDesktopLyricLocked(!winState.desktopLyricLocked);
+              }}
+              title={
+                canUnlockLyrics
+                  ? '解锁桌面歌词（点击或右键解锁 · Ctrl+Alt+U）'
+                  : winState.desktopLyricVisible
+                    ? '桌面歌词（右键锁定/解锁穿透）'
+                    : '桌面歌词'
+              }
               aria-label={canUnlockLyrics ? '解锁桌面歌词' : '桌面歌词'}
               aria-pressed={canUnlockLyrics ? undefined : winState.desktopLyricVisible}
             >

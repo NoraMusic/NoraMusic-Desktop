@@ -46,10 +46,10 @@ import { SettingsService } from './settings/settingsService';
 import { APP_ORIGIN, AUDIO_ORIGIN, AUDIO_PAGE, audioCoverUrl, createAudioProtocol, createRendererProtocol } from './windows/appResources';
 import { WindowManager, type WindowAdapter } from './windows/windowManager';
 
-const PRESERVE_BOUNDS = { main: { width: 1240, height: 820 }, mini: { width: 364, height: 138 }, lyric: { width: 720, height: 136 } };
+const PRESERVE_BOUNDS = { main: { width: 1240, height: 820 }, mini: { width: 364, height: 138 }, lyric: { width: 820, height: 420 } };
 const MINI_ARTWORK_BOUNDS = { width: 304, height: 304 };
 const MINI_EXPANDED_BOUNDS = { width: 316, height: 460 };
-const LYRIC_BOTTOM_GAP = 24;
+const LYRIC_BOTTOM_GAP = 16;
 const AUDIO_PARTITION = 'persist:nora-audio';
 const FILE_SELECTION_TTL = 10 * 60_000;
 
@@ -144,7 +144,10 @@ export class DesktopHost {
     this.lyrics = new PlaybackLyrics(this.library, this.catalog, (lyrics) => { this.runtime.updateSnapshot({ lyrics }); this.updateTrayLyrics(); });
     this.windows = new WindowManager({
       createWindow: (role) => this.createWindow(role),
-      onStateChanged: (state) => { this.runtime.updateWindow(state); this.updateTrayMenu(); },
+      onStateChanged: (state) => {
+        this.runtime.updateWindow(state);
+        this.syncTray();
+      },
       minimizeToTray: () => this.settings.snapshot().minimizeToTray && this.ensureTray(),
     });
     this.playback = new PlaybackCoordinator({
@@ -358,7 +361,8 @@ export class DesktopHost {
   private createWindow(role: WindowRole): WindowAdapter {
     const desired = PRESERVE_BOUNDS[role];
     const saved = this.bounds.get(role);
-    const bounds = saved
+    const useSaved = saved && !(role === 'lyric' && (saved.height !== desired.height || saved.width !== desired.width));
+    const bounds = useSaved
       ? clamp(role === 'mini' ? { ...saved, width: desired.width, height: desired.height } : saved, desired)
       : role === 'lyric'
         ? this.defaultLyricBounds()
@@ -398,10 +402,10 @@ export class DesktopHost {
       ...bounds,
       show: false, frame: false, title: 'NoraMusic',
       ...(role !== 'lyric' ? { icon: loadBrandIcon(this.desktop) } : {}),
-      minWidth: role === 'main' ? 720 : isMini ? 280 : 240,
-      minHeight: role === 'main' ? 480 : isMini ? 132 : 90,
+      minWidth: role === 'main' ? 720 : isMini ? 280 : 480,
+      minHeight: role === 'main' ? 480 : isMini ? 132 : 420,
       ...(isMini ? { maxWidth: 460, maxHeight: 560 } : {}),
-      resizable: true, maximizable: role === 'main', fullscreenable: role === 'main',
+      resizable: role !== 'lyric', maximizable: role === 'main', fullscreenable: role === 'main',
       skipTaskbar: role !== 'main', alwaysOnTop: role !== 'main',
       acceptFirstMouse: role !== 'main',
       ...miniPlatformOptions,
@@ -411,6 +415,9 @@ export class DesktopHost {
       },
     });
     this.roleWindows.set(role, win);
+    if (role === 'lyric' && isMac) {
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    }
     const page = uiPage(role);
     hardenWindow(win, page);
     const move = () => this.saveBounds(role, win);
@@ -851,10 +858,24 @@ export class DesktopHost {
     return result.canceled ? undefined : result.filePaths[0];
   }
 
+  private needsTray(settings = this.settings.snapshot()): boolean {
+    return settings.minimizeToTray || settings.lrcStatusBar || this.windows.snapshot().desktopLyricVisible;
+  }
+
+  private syncTray(settings = this.settings.snapshot()): void {
+    if (this.needsTray(settings)) {
+      this.ensureTray();
+      this.updateTrayMenu();
+    } else if (this.tray) {
+      this.tray.destroy();
+      this.tray = undefined;
+      this.trayLine = '';
+    }
+  }
+
   private ensureTray(): boolean {
     if (this.tray) return true;
-    const { minimizeToTray, lrcStatusBar } = this.settings.snapshot();
-    if ((!minimizeToTray && !lrcStatusBar) || this.stopping) return false;
+    if (!this.needsTray() || this.stopping) return false;
     try {
       this.tray = new Tray(trayIcon(this.desktop));
       this.tray.setToolTip('NoraMusic');
@@ -869,11 +890,23 @@ export class DesktopHost {
   }
 
   private updateTrayMenu(): void {
+    const winState = this.windows.snapshot();
     this.tray?.setContextMenu(Menu.buildFromTemplate([
       { label: '打开 NoraMusic', click: () => this.windows.showMain() },
       { label: '播放 / 暂停', click: () => void this.playback.toggle().catch(() => {}) },
-      { label: '桌面歌词', click: () => this.windows.toggleDesktopLyric() },
-      { label: '解锁桌面歌词', enabled: this.windows.snapshot().desktopLyricLocked, click: () => this.windows.setDesktopLyricLocked(false) },
+      { label: '桌面歌词', type: 'checkbox', checked: winState.desktopLyricVisible, click: () => this.windows.toggleDesktopLyric() },
+      {
+        label: '锁定桌面歌词（鼠标穿透）',
+        type: 'checkbox',
+        checked: winState.desktopLyricLocked,
+        enabled: winState.desktopLyricVisible,
+        click: () => this.windows.setDesktopLyricLocked(!winState.desktopLyricLocked),
+      },
+      {
+        label: '桌面歌词恢复底部居中',
+        enabled: winState.desktopLyricVisible && !winState.desktopLyricLocked,
+        click: () => this.windows.dragDesktopLyric('center'),
+      },
       { type: 'separator' },
       { label: '退出', click: () => app.quit() },
     ]));
@@ -940,8 +973,7 @@ export class DesktopHost {
       this.cacheMaxGb = settings.cacheMaxGb;
       void this.storageManager.cache.trim().catch(error => this.storageManager.cache.report(error));
     }
-    if (settings.minimizeToTray || settings.lrcStatusBar) this.ensureTray();
-    else if (this.tray) { this.tray.destroy(); this.tray = undefined; this.trayLine = ''; }
+    this.syncTray(settings);
     const cover = settings.hdMediaCover ? audioCoverUrl(this.playback.snapshot().track?.artwork.url) : undefined;
     if (cover !== this.currentCover) {
       this.currentCover = cover;

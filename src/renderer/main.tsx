@@ -5,6 +5,7 @@ import './styles/app-overrides.css';
 import './styles/together.css';
 import './styles/frosted-redesign.css';
 import './styles/mini-player.css';
+import './styles/desktop-lyric.css';
 import { App } from './App';
 
 const requestedRole = new URLSearchParams(window.location.search).get('role');

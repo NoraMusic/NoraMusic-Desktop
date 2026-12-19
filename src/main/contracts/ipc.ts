@@ -226,7 +226,17 @@ export function validateIpcRequest(
   if (!allowed.has(channel)) {
     return error('UNKNOWN', 'This window is not allowed to call the channel');
   }
-  const lyricAllowedSettings = new Set(['dlStyle', 'dlFontSize', 'dlSubMode', 'lrcSize', 'lrcShowTrans', 'lrcDoubleLine']);
+  const lyricAllowedSettings = new Set([
+    'dlStyle',
+    'dlFontSize',
+    'dlSubMode',
+    'dlBgAlpha',
+    'lrcSize',
+    'lrcShowTrans',
+    'lrcDoubleLine',
+    'lrcWordByWord',
+    'lyricOffsetMs',
+  ]);
   if (context.role === 'lyric' && channel === 'settings:patch'
     && (!payload || typeof payload !== 'object'
       || Object.keys(payload).some((key) => !lyricAllowedSettings.has(key)))) {

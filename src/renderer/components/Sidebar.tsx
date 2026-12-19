@@ -4,97 +4,24 @@ import {
   useDesktopClient,
   useLibrarySnapshot,
   usePluginsSnapshot,
-  useSourcesSnapshot,
 } from '../client';
 import { useNavigation } from '../state/NavigationContext';
-import { enabledSources, needsSourcePermission } from '../state/sourceSelection';
 import { useUI } from '../state/UIContext';
-import { ChevRightIcon, GearIcon, PlusIcon } from './Icons';
+import { GearIcon, PlusIcon } from './Icons';
 import { getImportedPlaylistMeta } from './playlistSourceMeta';
 import { useStorage } from '../client/useStorage';
 import { useTogether } from '../client/useTogether';
-
-import type { MusicSourceDTO } from '../../shared';
-
-type SourceHealth = 'idle' | 'live' | 'warning' | 'error';
-
-function formatSourceLabel(raw: string): string {
-  const cleaned = raw
-    .replace(/\s*[\[【]\s*(?:已)?过期\s*[\]】]\s*/gi, ' ')
-    .replace(/\s*[\[【]\s*(?:已)?过(?:期)?\s*$/gi, '')
-    .replace(/\s*已过期\s*/gi, ' ')
-    .replace(/\s*[（(]([^()（）]+)[)）]\s*/g, ' · $1 ')
-    .replace(/\s*·\s*$/, '')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
-  return cleaned || raw;
-}
-
-function getSourceStatus(source?: MusicSourceDTO): {
-  health: SourceHealth;
-  label: string;
-  subtitle: string;
-  title: string;
-} {
-  if (!source) {
-    return {
-      health: 'idle',
-      label: '未启用音源',
-      subtitle: '点击前往音源设置',
-      title: '管理音乐源',
-    };
-  }
-  const label = formatSourceLabel(source.short || source.name);
-  if (needsSourcePermission(source)) {
-    return {
-      health: 'warning',
-      label,
-      subtitle: '待授权 · 点击处理',
-      title: `${source.name}（待授权，点击前往管理）`,
-    };
-  }
-  if (source.handshakeStatus === 'failed' || source.lastTest?.status === 'failed') {
-    return {
-      health: 'error',
-      label,
-      subtitle: '连接异常 · 点击管理',
-      title: `${source.name}（${source.lastTest?.message || '连接异常'}）`,
-    };
-  }
-  return {
-    health: 'live',
-    label,
-    subtitle: '运行正常 · 点击管理',
-    title: `${source.name}（运行正常，点击前往管理）`,
-  };
-}
-
-function getSourcesStatus(sources: MusicSourceDTO[]): ReturnType<typeof getSourceStatus> {
-  if (sources.length < 2) return getSourceStatus(sources[0]);
-  const statuses = sources.map(getSourceStatus);
-  const pending = statuses.filter(({ health }) => health === 'warning').length;
-  const failed = statuses.filter(({ health }) => health === 'error').length;
-  const issues = [pending ? `${pending} 个待授权` : '', failed ? `${failed} 个异常` : ''].filter(Boolean);
-  return {
-    health: failed === sources.length ? 'error' : issues.length ? 'warning' : 'live',
-    label: `已启用 ${sources.length} 个音源`,
-    subtitle: issues.length ? issues.join(' · ') : '运行正常 · 点击管理',
-    title: statuses.map(({ title }) => title).join('\n'),
-  };
-}
 
 export const Sidebar: React.FC = () => {
   const client = useDesktopClient();
   const capabilities = useCapabilities();
   const library = useLibrarySnapshot();
   const pluginsSnap = usePluginsSnapshot();
-  const sourcesSnap = useSourcesSnapshot();
   const nav = useNavigation();
   const ui = useUI();
   const storage = useStorage();
   const together = useTogether();
 
-  const sourceStatus = getSourcesStatus(enabledSources(sourcesSnap));
   const updateCount = pluginsSnap.plugins.filter((p) => p.installed && p.hasUpdate).length;
   const activeDownloads = storage.downloads.filter(({ status }) => status === 'queued' || status === 'downloading').length;
   const customPlaylists = useMemo(
@@ -474,28 +401,6 @@ export const Sidebar: React.FC = () => {
       </div>
 
       <div className="sb-footer">
-        <button
-          type="button"
-          className={`sb-src-meta ${sourceStatus.health}`}
-          onClick={() => nav.openSettingsTab('sources')}
-          title={sourceStatus.title}
-        >
-          <span
-            className={`sb-src-dot ${sourceStatus.health}`}
-            aria-hidden="true"
-          />
-          <span className="sb-src-info">
-            <span id="sb-live-txt" className="sb-src-name">
-              {sourceStatus.label}
-            </span>
-            <span className={`sb-src-sub ${sourceStatus.health}`}>
-              {sourceStatus.subtitle}
-            </span>
-          </span>
-          <span className="sb-src-chev" aria-hidden="true">
-            <ChevRightIcon size={12} />
-          </span>
-        </button>
         <button
           type="button"
           className={`sb-item ${isNavActive('settings') ? 'active' : ''}`}
