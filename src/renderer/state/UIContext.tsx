@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
 import type { PlaylistSummary, PluginImportPreflight, TrackKey, TrackSummary } from '../../shared';
+import type { AiMessage } from '../../shared/remoteSettings';
 
 interface TrackMoveActions {
   up?: () => void;
@@ -150,6 +151,9 @@ interface UIContextValue {
 
   searchInputRef: React.RefObject<HTMLInputElement | null>;
   focusSearchInput: () => void;
+
+  aiHistory: AiMessage[];
+  setAiHistory: React.Dispatch<React.SetStateAction<AiMessage[]>>;
 }
 
 const UICtx = createContext<UIContextValue | null>(null);
@@ -169,6 +173,7 @@ export const UIProvider: React.FC<{ children: React.ReactNode }> = ({ children }
   const [recordingShortcutId, setRecordingShortcutId] = useState<string | null>(null);
   const [dragOverlayVisible, setDragOverlayVisible] = useState(false);
   const [splashVisible, setSplashVisible] = useState(false);
+  const [aiHistory, setAiHistory] = useState<AiMessage[]>([]);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -325,6 +330,8 @@ export const UIProvider: React.FC<{ children: React.ReactNode }> = ({ children }
       dismissSplash,
       searchInputRef,
       focusSearchInput,
+      aiHistory,
+      setAiHistory,
     }),
     [
       sidebarCollapsed,
@@ -354,6 +361,7 @@ export const UIProvider: React.FC<{ children: React.ReactNode }> = ({ children }
       triggerSplash,
       dismissSplash,
       focusSearchInput,
+      aiHistory,
     ]
   );
 

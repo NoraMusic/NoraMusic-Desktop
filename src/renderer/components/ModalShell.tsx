@@ -495,7 +495,7 @@ export const ModalShell: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    className="btn primary"
+                    className="btn"
                     onClick={async () => {
                       const res = await client.plugins.confirmLocalInstall({
                         operationId: pre.operationId,
@@ -503,13 +503,40 @@ export const ModalShell: React.FC = () => {
                       if (res.ok) {
                         ui.closeModal();
                         nav.openSettingsTab('plugins', 'installed');
-                        ui.showToast(`已安装「${pre.plugin!.name}」，请在插件中心启用`);
+                        ui.showToast(`已安装「${pre.plugin!.name}」（未启用）`);
                       } else {
                         ui.showToast(res.error.message);
                       }
                     }}
                   >
-                    确认安装（默认停用）
+                    仅安装
+                  </button>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={async () => {
+                      const res = await client.plugins.confirmLocalInstall({
+                        operationId: pre.operationId,
+                      });
+                      if (!res.ok) {
+                        ui.showToast(res.error.message);
+                        return;
+                      }
+                      const enableRes = await client.plugins.setEnabled({
+                        pluginId: pre.plugin!.id,
+                        enabled: true,
+                        grantedPermissionKeys: pre.plugin!.permissions.map((g) => g.key),
+                      });
+                      ui.closeModal();
+                      nav.openSettingsTab('plugins', 'installed');
+                      if (enableRes.ok) {
+                        ui.showToast(`已安装并启用「${pre.plugin!.name}」`);
+                      } else {
+                        ui.showToast(`已安装「${pre.plugin!.name}」，但启用失败：${enableRes.error.message}`);
+                      }
+                    }}
+                  >
+                    安装并启用
                   </button>
                 </div>
               </>
@@ -770,11 +797,25 @@ export const ModalShell: React.FC = () => {
                     type="button"
                     className="btn primary"
                     onClick={async () => {
-                      await client.plugins.installFromStore({ pluginId: p.id });
-                      ui.showToast(`已安装「${p.name}」（默认停用，可在「已安装」中启用）`);
+                      const inst = await client.plugins.installFromStore({ pluginId: p.id });
+                      if (!inst.ok) {
+                        ui.showToast(inst.error.message);
+                        return;
+                      }
+                      const enableRes = await client.plugins.setEnabled({
+                        pluginId: p.id,
+                        enabled: true,
+                      });
+                      if (enableRes.ok) {
+                        ui.showToast(`已安装并启用「${p.name}」`);
+                      } else if (enableRes.error.code === 'PLUGIN_PERMISSION_REQUIRED') {
+                        ui.openModal({ kind: 'pluginPermission', pluginId: p.id, mode: 'enable' });
+                      } else {
+                        ui.showToast(`已安装「${p.name}」，但启用失败：${enableRes.error.message}`);
+                      }
                     }}
                   >
-                    安装插件
+                    安装并启用
                   </button>
                 )}
                 <button type="button" className="btn" onClick={ui.closeModal}>
@@ -1281,7 +1322,7 @@ export const ModalShell: React.FC = () => {
     >
       <div
         id="modal-body"
-        className={`modal-card lg-surface${modal.kind === 'sourceDetail' ? ' modal-card--source-detail' : ''}`}
+        className={`modal-card lg-surface${modal.kind === 'sourceDetail' ? ' modal-card--source-detail' : ''}${modal.kind === 'aiAssistant' ? ' modal-card--ai' : ''}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby={['editPlaylist', 'batchPlaylist', 'batchDownload', 'confirmLibraryAction', 'trackInfo'].includes(modal.kind)

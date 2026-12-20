@@ -1,3 +1,5 @@
+import type { TrackKey } from './dto';
+
 export const AI_PROVIDERS = [
   { id: 'deepseek', name: 'DeepSeek', defaultModel: 'deepseek-chat', baseUrl: 'https://api.deepseek.com/v1' },
   { id: 'openai', name: 'OpenAI', defaultModel: 'gpt-4o-mini', baseUrl: 'https://api.openai.com/v1' },
@@ -32,5 +34,51 @@ export type ProxyDraft = NetworkSettings & { password?: string | null };
 export type AiDraft = Pick<AiSettings, 'aiProvider' | 'aiBaseUrl' | 'aiModel'> & { apiKey?: string | null };
 export interface ProxyState { hasProxyPass: boolean; persistent: boolean }
 export interface AiState { configured: boolean; hasApiKey: boolean; persistent: boolean }
-export interface AiMessage { role: 'user' | 'assistant'; content: string }
+
+export interface AiTrackCard {
+  ref: string;
+  key: TrackKey;
+  title: string;
+  artistText: string;
+  album?: string;
+  durationMs?: number;
+  artworkUrl?: string;
+  sourceLabel?: string;
+}
+
+export interface AiPlaylistCard {
+  ref: string;
+  id: string;
+  name: string;
+  trackCount: number;
+  artworkUrl?: string;
+  sourceLabel?: string;
+  isLocal: boolean;
+}
+
+export interface AiToolExecution {
+  id: string;
+  name: string;
+  label: string;
+  status: 'running' | 'done' | 'error';
+  summary?: string;
+  tracks?: AiTrackCard[];
+  playlists?: AiPlaylistCard[];
+  lyricsText?: string;
+}
+
+export interface AiMessage {
+  role: 'user' | 'assistant';
+  content: string;
+  tools?: AiToolExecution[];
+}
+
+export type AiStreamEvent =
+  | { turnId: string; type: 'delta'; text: string }
+  | { turnId: string; type: 'tool_start'; tool: AiToolExecution }
+  | { turnId: string; type: 'tool_end'; tool: AiToolExecution }
+  | { turnId: string; type: 'speech'; action: 'speak' | 'stop'; text?: string }
+  | { turnId: string; type: 'done'; message: AiMessage }
+  | { turnId: string; type: 'error'; message: string };
+
 export interface ConnectionMeasurement { latencyMs: number }
