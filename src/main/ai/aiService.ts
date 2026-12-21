@@ -99,6 +99,57 @@ export class AiService {
     return { latencyMs: Math.round(performance.now() - start) };
   }
 
+  async listModels(input?: unknown): Promise<string[]> {
+    const { config, apiKey } = input === undefined ? { config: this.settings.snapshot(), apiKey: undefined } : readAi(input);
+    const target = aiTarget(config, true);
+    const key = this.key(target, apiKey);
+    try {
+      const origin = new URL(target.base).origin;
+      const response = await this.broker.request({
+        url: `${target.base}/models`,
+        method: 'GET',
+        endpoint: 'configured',
+        followRedirects: false,
+        timeoutMs: 15_000,
+        headers: {
+          authorization: `Bearer ${key}`,
+          accept: 'application/json',
+        },
+        authorize: (candidate) => { if (candidate !== origin) invalid('AI 服务域名与配置不符。'); },
+      });
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => {});
+        const status = response.status;
+        const message = status === 401 || status === 403
+          ? 'AI 服务拒绝了 API Key，无法获取模型列表。'
+          : status === 404
+            ? '当前服务未提供 /models 接口，请手动输入模型名称。'
+            : `获取模型列表失败（HTTP ${status}）。`;
+        throw new HostError('UNKNOWN', message, status === 429 || status >= 500);
+      }
+      const raw = JSON.parse((await boundedBody(response, MAX_REPLY)).toString('utf8')) as Record<string, unknown>;
+      const list = Array.isArray(raw.data) ? raw.data : Array.isArray(raw) ? raw : [];
+      const ids = new Set<string>();
+      for (const item of list) {
+        const id = typeof item === 'string'
+          ? item.trim()
+          : item && typeof item === 'object' && typeof (item as Record<string, unknown>).id === 'string'
+            ? String((item as Record<string, unknown>).id).trim()
+            : '';
+        if (id && id.length <= 256) ids.add(id);
+        if (ids.size >= 80) break;
+      }
+      const models = [...ids].sort((a, b) => a.localeCompare(b));
+      if (!models.length) {
+        throw new HostError('UNKNOWN', '未从服务返回可用模型，请手动输入模型名称。', false);
+      }
+      return models;
+    } catch (error) {
+      if (error instanceof HostError) throw error;
+      throw networkFailure(error);
+    }
+  }
+
   async chat(input: unknown): Promise<AiMessage> {
     if (this.activeTurn) throw new HostError('UNKNOWN', 'AI 助手正在回复。', true);
     const payload = record(input);

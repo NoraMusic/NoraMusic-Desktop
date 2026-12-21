@@ -233,6 +233,7 @@ export interface DesktopClient {
     read(): Promise<Result<AiState>>;
     save(draft: AiDraft): Promise<Result<AiState>>;
     test(draft?: AiDraft): Promise<Result<ConnectionMeasurement>>;
+    listModels(draft?: AiDraft): Promise<Result<string[]>>;
     chat(messages: AiMessage[], options?: { turnId?: string }): Promise<Result<AiMessage>>;
     cancel(): Promise<Result<void>>;
     clearSession(): Promise<Result<void>>;

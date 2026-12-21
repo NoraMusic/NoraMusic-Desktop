@@ -609,4 +609,42 @@ describe('AI music agent (tool calling + SSE streaming)', () => {
 
     tools.dispose();
   });
+
+  it('fetches, deduplicates, and sorts models from GET /v1/models using draft credentials', async () => {
+    let seenAuth = '';
+    let seenUrl = '';
+    const port = await listen(httpServer((req, res) => {
+      seenAuth = String(req.headers.authorization || '');
+      seenUrl = req.url || '';
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        data: [
+          { id: 'qwen-plus' },
+          { id: 'deepseek-chat' },
+          { id: 'qwen-plus' },
+          { id: 'gpt-4o-mini' },
+        ],
+      }));
+    }));
+
+    const { storage } = remoteTestStorage();
+    const settings = new SettingsService(storage);
+    const service = new AiService(
+      new NetworkBroker(),
+      settings,
+      new CredentialStore(storage, remoteTestCipher()),
+      () => null,
+    );
+
+    const models = await service.listModels({
+      aiProvider: 'custom',
+      aiBaseUrl: `http://127.0.0.1:${port}/v1`,
+      aiModel: '',
+      apiKey: 'draft-models-key',
+    });
+
+    expect(seenUrl).toBe('/v1/models');
+    expect(seenAuth).toBe('Bearer draft-models-key');
+    expect(models).toEqual(['deepseek-chat', 'gpt-4o-mini', 'qwen-plus']);
+  });
 });

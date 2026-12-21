@@ -211,6 +211,7 @@ export class PreloadDesktopClient implements DesktopClient {
     read: () => this.bridge.invoke('ai:read'),
     save: (draft) => this.bridge.invoke('ai:save', draft),
     test: (draft) => this.bridge.invoke('ai:test', draft),
+    listModels: (draft) => this.bridge.invoke('ai:models', draft),
     chat: (messages, options) => this.bridge.invoke('ai:chat', options?.turnId ? { messages, turnId: options.turnId } : { messages }),
     cancel: () => this.bridge.invoke('ai:cancel'),
     clearSession: () => this.bridge.invoke('ai:clearSession'),

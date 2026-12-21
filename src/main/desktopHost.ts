@@ -415,10 +415,9 @@ export class DesktopHost {
           }
         : isWin
           ? {
-              transparent: false,
-              backgroundMaterial: 'acrylic',
-              hasShadow: true,
-              roundedCorners: true,
+              transparent: true,
+              thickFrame: false,
+              hasShadow: false,
               backgroundColor: '#00000000',
             }
           : {

@@ -11,16 +11,15 @@ import { useCapabilities, useDesktopClient, useDesktopSettings, usePlayerSnapsho
 import { useNavigation } from '../state/NavigationContext';
 import { useUI } from '../state/UIContext';
 import { CloseIcon } from './Icons';
+import { AiMarkdown, stripMarkdownToPlainText } from './AiMarkdown';
 
-const SUGGESTIONS = [
-  '随机播放我最近常听的歌',
-  '找几首和当前歌曲风格相似的歌',
-  '帮我搜索周杰伦的热门歌曲',
-  '查看当前歌曲的歌词并解读',
-  '为这首歌调一套 10 段 EQ 音效',
-  '检查当前曲目音质和音源状态',
-  '开启桌面歌词并切换深色主题',
-  '30 分钟后自动暂停播放',
+const SUGGESTIONS: Array<{ text: string; tag: string }> = [
+  { tag: '漫游', text: '随机播放我最近常听的歌' },
+  { tag: '发现', text: '找几首和当前歌曲风格相似的歌' },
+  { tag: '搜歌', text: '帮我搜索周杰伦的热门歌曲' },
+  { tag: '歌词', text: '查看当前歌曲的歌词并解读' },
+  { tag: '音效', text: '为这首歌调一套 10 段 EQ 音效' },
+  { tag: '定时', text: '30 分钟后自动暂停播放' },
 ];
 
 interface SpeechRecognitionLike {
@@ -40,24 +39,10 @@ function getSpeechRecognitionCtor(): (new () => SpeechRecognitionLike) | undefin
   return (w.SpeechRecognition ?? w.webkitSpeechRecognition) as (new () => SpeechRecognitionLike) | undefined;
 }
 
-function stripMarkdownForSpeech(text: string): string {
-  return text.replace(/\*\*/g, '').replace(/[#`>]/g, '').trim();
-}
-
 function formatDuration(ms?: number): string {
   if (!ms || !Number.isFinite(ms) || ms <= 0) return '';
   const totalSec = Math.floor(ms / 1000);
   return `${Math.floor(totalSec / 60)}:${String(totalSec % 60).padStart(2, '0')}`;
-}
-
-function renderFormattedText(text: string): React.ReactNode {
-  const parts = text.split(/(\*\*[^*\n]+\*\*)/g);
-  return parts.map((part, idx) => {
-    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-      return <strong key={idx}>{part.slice(2, -2)}</strong>;
-    }
-    return <React.Fragment key={idx}>{part}</React.Fragment>;
-  });
 }
 
 export function AiAssistant() {
@@ -80,10 +65,22 @@ export function AiAssistant() {
   const [expandedLyrics, setExpandedLyrics] = useState<Record<string, boolean>>({});
   const [speaking, setSpeaking] = useState(false);
   const [listening, setListening] = useState(false);
+  const [favoritedRefs, setFavoritedRefs] = useState<Record<string, boolean>>({});
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const logRef = useRef<HTMLDivElement>(null);
   const activeTurnIdRef = useRef<string | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  const provider = AI_PROVIDERS.find(({ id }) => id === settings.aiProvider)!;
+  const provider = AI_PROVIDERS.find(({ id }) => id === settings.aiProvider) ?? AI_PROVIDERS[0];
+
+  const copyMessage = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard?.writeText(stripMarkdownToPlainText(text));
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1600);
+    } catch {
+      ui.showToast('复制失败');
+    }
+  };
 
   const stopSpeech = () => {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window && window.speechSynthesis) {
@@ -93,7 +90,7 @@ export function AiAssistant() {
   };
 
   const speakText = (raw: string) => {
-    const clean = stripMarkdownForSpeech(raw);
+    const clean = stripMarkdownToPlainText(raw);
     if (!clean) return;
     if (typeof window === 'undefined' || !('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') {
       ui.showToast('当前系统环境不支持语音朗读');
@@ -288,8 +285,12 @@ export function AiAssistant() {
 
   const favoriteCard = async (card: AiTrackCard) => {
     const res = await client.library.setFavorite({ key: card.key, favorite: true });
-    if (res.ok) ui.showToast(`已将《${card.title}》加入「喜爱的歌曲」`);
-    else ui.showToast(res.error.message);
+    if (res.ok) {
+      setFavoritedRefs((prev) => ({ ...prev, [card.ref]: true }));
+      ui.showToast(`已将《${card.title}》加入「喜爱的歌曲」`);
+    } else {
+      ui.showToast(res.error.message);
+    }
   };
 
   const playPlaylistCard = async (card: AiPlaylistCard) => {
@@ -315,7 +316,20 @@ export function AiAssistant() {
           return (
             <div key={tool.id} className={`ai-tool-block status-${tool.status}`}>
               <div className="ai-tool-pill">
-                <span className={`ai-tool-dot status-${tool.status}`} aria-hidden="true" />
+                <span className={`ai-tool-icon status-${tool.status}`} aria-hidden="true">
+                  {tool.status === 'done' ? (
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+                      <polyline points="20 6 9 17 4 12" />
+                    </svg>
+                  ) : tool.status === 'error' ? (
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round">
+                      <line x1="18" y1="6" x2="6" y2="18" />
+                      <line x1="6" y1="6" x2="18" y2="18" />
+                    </svg>
+                  ) : (
+                    <span className="ai-tool-dot status-running" />
+                  )}
+                </span>
                 <span className="ai-tool-name">{tool.label}</span>
                 {tool.summary && <span className="ai-tool-summary">{tool.summary}</span>}
                 {tool.status === 'running' && <span className="ai-tool-summary">执行中…</span>}
@@ -323,34 +337,57 @@ export function AiAssistant() {
 
               {tool.tracks && tool.tracks.length > 0 && (
                 <div className="ai-card-list">
-                  {tool.tracks.map((card) => (
-                    <div key={`${tool.id}:${card.ref}`} className="ai-track-card">
-                      {card.artworkUrl ? (
-                        <img className="ai-card-art" src={card.artworkUrl} alt="" />
-                      ) : (
-                        <div className="ai-card-art ai-card-art-fallback" aria-hidden="true">♪</div>
-                      )}
-                      <div className="ai-card-meta">
-                        <div className="ai-card-title">{card.title}</div>
-                        <div className="ai-card-sub">
-                          <span>{card.artistText}</span>
-                          {card.sourceLabel && <span className="ai-card-badge">{card.sourceLabel}</span>}
-                          {card.durationMs ? <span className="mono">{formatDuration(card.durationMs)}</span> : null}
+                  {tool.tracks.map((card) => {
+                    const isLiked = Boolean(favoritedRefs[card.ref]);
+                    return (
+                      <div key={`${tool.id}:${card.ref}`} className="ai-track-card">
+                        {card.artworkUrl ? (
+                          <img className="ai-card-art" src={card.artworkUrl} alt="" />
+                        ) : (
+                          <div className="ai-card-art ai-card-art-fallback" aria-hidden="true">♪</div>
+                        )}
+                        <div className="ai-card-meta">
+                          <div className="ai-card-title">{card.title}</div>
+                          <div className="ai-card-sub">
+                            <span className="ai-card-artist">{card.artistText}</span>
+                            {card.sourceLabel && <span className="ai-card-badge">{card.sourceLabel}</span>}
+                            {card.durationMs ? <span className="ai-card-dur mono">{formatDuration(card.durationMs)}</span> : null}
+                          </div>
+                        </div>
+                        <div className="ai-card-actions">
+                          <button type="button" className="ai-mini-btn primary" onClick={() => void playCard(card)}>
+                            <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                              <polygon points="6 4 20 12 6 20 6 4" />
+                            </svg>
+                            <span>播放</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="ai-icon-action"
+                            onClick={() => void enqueueCard(card)}
+                            title="加入下一首播放"
+                            aria-label="加入下一首播放"
+                          >
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <line x1="12" y1="5" x2="12" y2="19" />
+                              <line x1="5" y1="12" x2="19" y2="12" />
+                            </svg>
+                          </button>
+                          <button
+                            type="button"
+                            className={`ai-icon-action ai-icon-heart ${isLiked ? 'liked' : ''}`}
+                            onClick={() => void favoriteCard(card)}
+                            title="加入喜爱的歌曲"
+                            aria-label="加入喜爱的歌曲"
+                          >
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill={isLiked ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
+                            </svg>
+                          </button>
                         </div>
                       </div>
-                      <div className="ai-card-actions">
-                        <button type="button" className="ai-mini-btn primary" onClick={() => void playCard(card)}>
-                          播放
-                        </button>
-                        <button type="button" className="ai-mini-btn" onClick={() => void enqueueCard(card)} title="加入下一首播放">
-                          下一首
-                        </button>
-                        <button type="button" className="ai-mini-btn" onClick={() => void favoriteCard(card)} title="加入喜爱的歌曲">
-                          喜爱
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
 
@@ -366,13 +403,16 @@ export function AiAssistant() {
                       <div className="ai-card-meta">
                         <div className="ai-card-title">{pl.name}</div>
                         <div className="ai-card-sub">
-                          <span>{pl.trackCount > 0 ? `${pl.trackCount} 首` : '歌单'}</span>
+                          <span className="ai-card-artist">{pl.trackCount > 0 ? `${pl.trackCount} 首歌曲` : '歌单'}</span>
                           {pl.sourceLabel && <span className="ai-card-badge">{pl.sourceLabel}</span>}
                         </div>
                       </div>
                       <div className="ai-card-actions">
                         <button type="button" className="ai-mini-btn primary" onClick={() => void playPlaylistCard(pl)}>
-                          播放
+                          <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                            <polygon points="6 4 20 12 6 20 6 4" />
+                          </svg>
+                          <span>播放</span>
                         </button>
                         <button type="button" className="ai-mini-btn" onClick={() => openPlaylistCard(pl)}>
                           查看
@@ -414,76 +454,120 @@ export function AiAssistant() {
   };
 
   const hasConversation = history.length > 0 || Boolean(pendingUser);
+  const activeModelName = settings.aiModel || provider.defaultModel;
 
   return (
     <div className="ai-panel">
       <div className="ai-head">
         <div className="ai-head-title">
           <span className="ai-spark-badge" aria-hidden="true">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
               <path d="M12 2.5l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.9L12 2.5z" />
               <path d="M18.6 15.2l.9 2.3 2.3.9-2.3.9-.9 2.3-.9-2.3-2.3-.9 2.3-.9.9-2.3z" opacity="0.78" />
             </svg>
           </span>
-          <div>
+          <div className="ai-head-meta">
             <h3 className="ai-title">Nora AI 音乐助手</h3>
-            <div className="ai-subtitle">
-              {!available
-                ? 'AI 对话需在桌面应用中操作'
-                : ready?.configured
-                  ? `${provider.name} · ${settings.aiModel || provider.defaultModel} · 30 项桌面音乐工具已就绪`
-                  : ready
-                    ? '请先配置模型和 API Key'
-                    : error
-                      ? '无法读取配置'
-                      : '正在读取 AI 配置…'}
+            <div className="ai-subtitle" title={ready?.configured ? `${provider.name} · ${activeModelName}` : undefined}>
+              {!available ? (
+                'AI 对话需在桌面应用中操作'
+              ) : ready?.configured ? (
+                <>
+                  <span className="ai-status-dot" aria-hidden="true" />
+                  <span className="ai-subtitle-text">{provider.name} · {activeModelName}</span>
+                </>
+              ) : ready ? (
+                '尚未配置模型服务'
+              ) : error ? (
+                '无法读取配置'
+              ) : (
+                '正在读取配置…'
+              )}
             </div>
           </div>
         </div>
         <div className="ai-head-actions">
           {speaking && (
-            <button type="button" className="btn" onClick={stopSpeech}>
+            <button type="button" className="ai-ghost-btn accent" onClick={stopSpeech}>
               停止朗读
             </button>
           )}
           {hasConversation && (
-            <button type="button" className="btn" onClick={() => void handleClear()}>
-              新对话
+            <button type="button" className="ai-ghost-btn" onClick={() => void handleClear()}>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <line x1="12" y1="5" x2="12" y2="19" />
+                <line x1="5" y1="12" x2="19" y2="12" />
+              </svg>
+              <span>新对话</span>
             </button>
           )}
           {available && (
             <button
               type="button"
-              className="btn"
+              className="ai-ghost-btn"
               onClick={() => {
                 ui.closeModal();
                 nav.openSettingsTab('ai');
               }}
             >
-              配置
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <line x1="4" y1="21" x2="4" y2="14" />
+                <line x1="4" y1="10" x2="4" y2="3" />
+                <line x1="12" y1="21" x2="12" y2="12" />
+                <line x1="12" y1="8" x2="12" y2="3" />
+                <line x1="20" y1="21" x2="20" y2="16" />
+                <line x1="20" y1="12" x2="20" y2="3" />
+                <line x1="1" y1="14" x2="7" y2="14" />
+                <line x1="9" y1="8" x2="15" y2="8" />
+                <line x1="17" y1="16" x2="23" y2="16" />
+              </svg>
+              <span>配置</span>
             </button>
           )}
-          <button type="button" className="ic-btn" onClick={ui.closeModal} aria-label="关闭弹窗">
-            <CloseIcon size={14} />
+          <button type="button" className="ai-close-btn" onClick={ui.closeModal} aria-label="关闭弹窗">
+            <CloseIcon size={13} />
           </button>
         </div>
       </div>
 
-      <div className="ai-now-bar">
-        {track?.artwork?.url ? (
-          <img className="ai-now-art" src={track.artwork.url} alt="" />
-        ) : (
-          <div className="ai-now-art ai-card-art-fallback" aria-hidden="true">♪</div>
-        )}
-        <div className="ai-now-info">
-          <div className="ai-now-label">当前曲目</div>
-          <div className="ai-now-track">
-            {track ? `${track.title} · ${track.artistText}` : '未在播放'}
+      <div className="ai-now-wrap">
+        <div className="ai-now-bar">
+          {track?.artwork?.url ? (
+            <img className="ai-now-art" src={track.artwork.url} alt="" />
+          ) : (
+            <div className="ai-now-art ai-card-art-fallback" aria-hidden="true">♪</div>
+          )}
+          <div className="ai-now-info">
+            <div className="ai-now-label">
+              <span className={`ai-now-pulse ${player.status === 'playing' ? 'playing' : ''}`} aria-hidden="true" />
+              <span>{track ? (player.status === 'playing' ? '正在播放' : '当前暂停') : '当前曲目'}</span>
+            </div>
+            <div className="ai-now-track">
+              {track ? (
+                <>
+                  <span className="ai-now-title">{track.title}</span>
+                  <span className="ai-now-artist"> · {track.artistText}</span>
+                </>
+              ) : (
+                <span className="ai-now-artist">暂未播放歌曲</span>
+              )}
+            </div>
+          </div>
+          <div className="ai-now-right">
+            {settings.proEqOn && (
+              <span className="ai-now-pill">EQ · {settings.proEqPreset}</span>
+            )}
+            {track && ready?.configured && !busy && (
+              <button
+                type="button"
+                className="ai-now-quick"
+                onClick={() => void ask('找几首和当前歌曲风格相似的歌')}
+              >
+                找相似
+              </button>
+            )}
           </div>
         </div>
-        {settings.proEqOn && (
-          <span className="ai-now-pill">EQ · {settings.proEqPreset}</span>
-        )}
       </div>
 
       <div ref={logRef} className="ai-body" role="log" aria-label="AI 对话">
@@ -495,9 +579,10 @@ export function AiAssistant() {
               <div className="ai-welcome-hint">{error ? '无法读取 AI 配置。' : '正在读取 AI 配置…'}</div>
             ) : !ready.configured ? (
               <div className="ai-setup-card">
-                <div className="ai-setup-title">尚未配置 AI 服务</div>
+                <div className="ai-setup-icon" aria-hidden="true">✦</div>
+                <div className="ai-setup-title">先连接你的 AI 模型</div>
                 <div className="ai-setup-desc">
-                  支持 DeepSeek、OpenAI、硅基流动及任意 OpenAI 兼容接口。配置后可直接语音/文字点歌、切歌、管理歌单、查歌词和实时调节 10 段 EQ。
+                  支持 DeepSeek、OpenAI、硅基流动、通义千问及本地 Ollama。配置后即可语音或文字点歌、切歌、整理歌单、解读歌词与调节 10 段 EQ。
                 </div>
                 <button
                   type="button"
@@ -507,22 +592,32 @@ export function AiAssistant() {
                     nav.openSettingsTab('ai');
                   }}
                 >
-                  配置 AI 服务
+                  前往配置模型
                 </button>
               </div>
             ) : (
               <>
-                <div className="ai-welcome-lead">直接告诉我你想听什么，或让我帮你操控播放器</div>
+                <div className="ai-welcome-hero">
+                  <div className="ai-welcome-orb" aria-hidden="true">
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
+                      <path d="M12 2.5l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.9L12 2.5z" />
+                      <path d="M18.6 15.2l.9 2.3 2.3.9-2.3.9-.9 2.3-.9-2.3-2.3-.9 2.3-.9.9-2.3z" opacity="0.78" />
+                    </svg>
+                  </div>
+                  <div className="ai-welcome-lead">今天想听点什么？</div>
+                  <div className="ai-welcome-sub">支持点歌切歌、全网搜歌、歌单导入、查歌词、10 段 EQ 与语音控场</div>
+                </div>
                 <div className="ai-suggestions">
-                  {SUGGESTIONS.map((suggestion) => (
+                  {SUGGESTIONS.map((item) => (
                     <button
-                      key={suggestion}
+                      key={item.text}
                       type="button"
-                      className="ai-suggest-chip"
+                      className="ai-suggest-card"
                       disabled={busy}
-                      onClick={() => void ask(suggestion)}
+                      onClick={() => void ask(item.text)}
                     >
-                      {suggestion}
+                      <span className="ai-suggest-tag">{item.tag}</span>
+                      <span className="ai-suggest-text">{item.text}</span>
                     </button>
                   ))}
                 </div>
@@ -533,22 +628,38 @@ export function AiAssistant() {
 
         {history.map((message, index) => (
           <div key={index} className={`ai-msg ai-msg-${message.role}`}>
-            <div className="ai-msg-role-row">
-              <span className="ai-msg-role">{message.role === 'user' ? '你' : 'AI 助手'}</span>
-              {message.role === 'assistant' && message.content && (
-                <button
-                  type="button"
-                  className="ai-speak-btn"
-                  onClick={() => (speaking ? stopSpeech() : speakText(message.content))}
-                >
-                  {speaking ? '停止朗读' : '朗读'}
-                </button>
-              )}
-            </div>
+            {message.role === 'assistant' && (
+              <div className="ai-msg-head">
+                <div className="ai-msg-brand">
+                  <span className="ai-msg-avatar" aria-hidden="true">✦</span>
+                  <span className="ai-msg-role">Nora AI</span>
+                </div>
+                {message.content && (
+                  <div className="ai-msg-tools">
+                    <button
+                      type="button"
+                      className="ai-msg-action"
+                      onClick={() => (speaking ? stopSpeech() : speakText(message.content))}
+                    >
+                      {speaking ? '停止朗读' : '朗读'}
+                    </button>
+                    <button
+                      type="button"
+                      className="ai-msg-action"
+                      onClick={() => void copyMessage(`m-${index}`, message.content)}
+                    >
+                      {copiedKey === `m-${index}` ? '已复制' : '复制'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
             <div className="ai-msg-bubble">
               {message.role === 'assistant' && renderToolSection(message.tools)}
               {message.content && (
-                <div className="ai-msg-text">{renderFormattedText(message.content)}</div>
+                message.role === 'assistant'
+                  ? <AiMarkdown content={message.content} />
+                  : <div className="ai-msg-text">{message.content}</div>
               )}
             </div>
           </div>
@@ -556,7 +667,6 @@ export function AiAssistant() {
 
         {pendingUser && (
           <div className="ai-msg ai-msg-user">
-            <div className="ai-msg-role">你</div>
             <div className="ai-msg-bubble">
               <div className="ai-msg-text">{pendingUser}</div>
             </div>
@@ -565,17 +675,22 @@ export function AiAssistant() {
 
         {busy && (
           <div className="ai-msg ai-msg-assistant">
-            <div className="ai-msg-role">AI 助手</div>
+            <div className="ai-msg-head">
+              <div className="ai-msg-brand">
+                <span className="ai-msg-avatar pulsing" aria-hidden="true">✦</span>
+                <span className="ai-msg-role">Nora AI</span>
+              </div>
+            </div>
             <div className="ai-msg-bubble">
               {renderToolSection(streamTools)}
               {streamText ? (
-                <div className="ai-msg-text">
-                  {renderFormattedText(streamText)}
-                  <span className="ai-cursor" aria-hidden="true" />
-                </div>
+                <AiMarkdown content={streamText} streaming />
               ) : (
                 <div className="ai-thinking" role="status">
-                  {streamTools.some((t) => t.status === 'running') ? '正在执行音乐操作…' : 'AI 助手正在回复…'}
+                  <span className="ai-thinking-dots" aria-hidden="true">
+                    <i /><i /><i />
+                  </span>
+                  <span>{streamTools.some((t) => t.status === 'running') ? '正在执行音乐操作…' : '正在思考…'}</span>
                 </div>
               )}
             </div>
@@ -586,7 +701,7 @@ export function AiAssistant() {
           <div role="alert" className="ai-error-bar">
             <span>{error}</span>
             {pendingUser && (
-              <button type="button" className="btn" onClick={() => void ask(pendingUser)}>
+              <button type="button" className="ai-retry-btn" onClick={() => void ask(pendingUser)}>
                 重试
               </button>
             )}
@@ -596,40 +711,66 @@ export function AiAssistant() {
 
       {ready?.configured && (
         <form
-          className="ai-composer"
+          className="ai-composer-wrap"
           onSubmit={(event) => {
             event.preventDefault();
             void ask(prompt);
           }}
         >
-          <input
-            className="input ai-input"
-            aria-label="给 AI 助手的消息"
-            placeholder={listening ? '正在聆听语音指令…' : '例如：播一首周杰伦的晴天、开启桌面歌词、下载当前歌曲或调 EQ'}
-            maxLength={4000}
-            value={prompt}
-            disabled={busy}
-            onChange={(event) => setPrompt(event.target.value)}
-          />
-          <button
-            type="button"
-            className={`btn ai-mic-btn ${listening ? 'listening' : ''}`}
-            disabled={busy}
-            onClick={toggleVoiceInput}
-            aria-label={listening ? '停止语音输入' : '语音输入'}
-            title={listening ? '停止语音输入' : '语音输入'}
-          >
-            {listening ? '聆听中…' : '语音'}
-          </button>
-          {busy ? (
-            <button type="button" className="btn" onClick={() => void handleStop()}>
-              停止
-            </button>
-          ) : (
-            <button type="submit" className="btn primary" disabled={!prompt.trim()}>
-              发送
-            </button>
-          )}
+          <div className={`ai-composer-box ${listening ? 'listening' : ''}`}>
+            <input
+              className="ai-composer-input"
+              aria-label="给 AI 助手的消息"
+              placeholder={listening ? '正在聆听语音指令…' : '想听什么，或让我帮你切歌、查歌词、调音效…'}
+              maxLength={4000}
+              value={prompt}
+              disabled={busy}
+              onChange={(event) => setPrompt(event.target.value)}
+            />
+            <div className="ai-composer-actions">
+              <button
+                type="button"
+                className={`ai-composer-icon ai-mic-btn ${listening ? 'listening' : ''}`}
+                disabled={busy}
+                onClick={toggleVoiceInput}
+                aria-label={listening ? '停止语音输入' : '语音输入'}
+                title={listening ? '停止语音输入' : '语音输入'}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                  <line x1="12" y1="19" x2="12" y2="23" />
+                  <line x1="8" y1="23" x2="16" y2="23" />
+                </svg>
+              </button>
+              {busy ? (
+                <button
+                  type="button"
+                  className="ai-composer-send stop"
+                  onClick={() => void handleStop()}
+                  aria-label="停止"
+                  title="停止生成"
+                >
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <rect x="5" y="5" width="14" height="14" rx="2.5" />
+                  </svg>
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  className="ai-composer-send"
+                  disabled={!prompt.trim()}
+                  aria-label="发送"
+                  title="发送消息"
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <line x1="12" y1="19" x2="12" y2="5" />
+                    <polyline points="5 12 12 5 19 12" />
+                  </svg>
+                </button>
+              )}
+            </div>
+          </div>
         </form>
       )}
     </div>

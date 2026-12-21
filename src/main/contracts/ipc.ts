@@ -118,7 +118,7 @@ export const IPC_CHANNELS = [
   'storage:read', 'storage:setDirectory', 'storage:clearCache', 'storage:download', 'storage:manageDownload', 'storage:revealDownload',
   'storage:clearCacheTracks', 'storage:deleteDownloads',
   'network:read', 'network:save', 'network:testProxy',
-  'ai:read', 'ai:save', 'ai:test', 'ai:chat', 'ai:cancel', 'ai:clearSession',
+  'ai:read', 'ai:save', 'ai:test', 'ai:models', 'ai:chat', 'ai:cancel', 'ai:clearSession',
   'cloud:read', 'cloud:testServer', 'cloud:saveServer', 'cloud:signIn', 'cloud:register', 'cloud:signOut', 'cloud:account', 'cloud:sync',
   'together:read', 'together:create', 'together:join', 'together:dispatch', 'together:align', 'together:copyRoomId', 'together:leave',
   'settings:migrateLegacy',

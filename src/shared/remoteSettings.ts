@@ -1,10 +1,46 @@
 import type { TrackKey } from './dto';
 
 export const AI_PROVIDERS = [
-  { id: 'deepseek', name: 'DeepSeek', defaultModel: 'deepseek-chat', baseUrl: 'https://api.deepseek.com/v1' },
-  { id: 'openai', name: 'OpenAI', defaultModel: 'gpt-4o-mini', baseUrl: 'https://api.openai.com/v1' },
-  { id: 'siliconflow', name: '硅基流动', defaultModel: 'deepseek-ai/DeepSeek-V3', baseUrl: 'https://api.siliconflow.cn/v1' },
-  { id: 'custom', name: '自定义', defaultModel: '', baseUrl: '' },
+  {
+    id: 'deepseek',
+    name: 'DeepSeek',
+    defaultModel: 'deepseek-chat',
+    baseUrl: 'https://api.deepseek.com/v1',
+    suggestedModels: ['deepseek-chat', 'deepseek-reasoner'],
+  },
+  {
+    id: 'openai',
+    name: 'OpenAI',
+    defaultModel: 'gpt-4o-mini',
+    baseUrl: 'https://api.openai.com/v1',
+    suggestedModels: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini', 'o4-mini'],
+  },
+  {
+    id: 'siliconflow',
+    name: '硅基流动',
+    defaultModel: 'deepseek-ai/DeepSeek-V3',
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    suggestedModels: [
+      'deepseek-ai/DeepSeek-V3',
+      'deepseek-ai/DeepSeek-R1',
+      'Qwen/Qwen2.5-72B-Instruct',
+      'Pro/deepseek-ai/DeepSeek-V3',
+    ],
+  },
+  {
+    id: 'qwen',
+    name: '通义千问',
+    defaultModel: 'qwen-plus',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    suggestedModels: ['qwen-plus', 'qwen-turbo', 'qwen-max'],
+  },
+  {
+    id: 'custom',
+    name: '自定义',
+    defaultModel: '',
+    baseUrl: '',
+    suggestedModels: [] as readonly string[],
+  },
 ] as const;
 
 export interface NetworkSettings {

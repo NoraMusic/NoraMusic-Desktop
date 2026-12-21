@@ -85,3 +85,41 @@ it('renders interactive track cards from tool calls and clears conversation on N
   fireEvent.click(screen.getByRole('button', { name: '新对话' }));
   expect(clearSession).toHaveBeenCalledTimes(1);
 });
+
+it('renders Markdown headings, tables, lists, and inline formatting in assistant replies', async () => {
+  const bootstrap = client.app.bootstrap.bind(client.app);
+  vi.spyOn(client.app, 'bootstrap').mockImplementation(async () => {
+    const result = await bootstrap();
+    if (result.ok) result.data.capabilities.aiAssistant = true;
+    return result;
+  });
+  vi.spyOn(client.ai, 'read').mockResolvedValue({ ok: true, data: { configured: true, hasApiKey: true, persistent: true } });
+  vi.spyOn(client.ai, 'chat').mockResolvedValue({
+    ok: true,
+    data: {
+      role: 'assistant',
+      content: [
+        '## 你的歌单',
+        '| 歌单名 | 曲目数 |',
+        '|---|---|',
+        '| 我喜欢 | 437 首 |',
+        '',
+        '- **陈奕迅** — 10 次',
+        '- `EQ` 已开启',
+      ].join('\n'),
+    },
+  });
+
+  render(<App client={client} />);
+  fireEvent.click(await screen.findByRole('button', { name: '打开 AI 音乐助手' }));
+  const input = await screen.findByLabelText('给 AI 助手的消息');
+  fireEvent.change(input, { target: { value: '盘点我的听歌数据' } });
+  fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+  const log = screen.getByRole('log', { name: 'AI 对话' });
+  expect(await within(log).findByRole('heading', { level: 2, name: '你的歌单' })).toBeVisible();
+  expect(within(log).getByRole('table')).toBeVisible();
+  expect(within(log).getByText('437 首')).toBeVisible();
+  expect(within(log).getByRole('list')).toBeVisible();
+  expect(within(log).getByText('EQ').tagName).toBe('CODE');
+});
