@@ -432,6 +432,34 @@ export class CatalogService {
     }
   }
 
+  async searchTransient(query: string, scope: CatalogScope, maxItems = 12, cancellation?: AbortSignal): Promise<TrackSummary[]> {
+    const clean = query.trim();
+    if (!clean) return [];
+    const providers = this.select(scope, 'search');
+    if (!providers.length) return [];
+    const limitSignal = AbortSignal.any([AbortSignal.timeout(8000), ...(cancellation ? [cancellation] : [])]);
+    const collected = new Map<string, RemoteTrack>();
+    const perProvider = Math.max(5, Math.min(PAGE_SIZE, maxItems));
+    await Promise.all(providers.map(async (provider) => {
+      const signal = AbortSignal.any([limitSignal, provider.signal]);
+      try {
+        const raw = record(await this.limit.run(signal, () => provider.api.search({ query: clean, cursor: null, limit: perProvider, signal })));
+        signal.throwIfAborted();
+        for (const item of tracks(raw.items, provider)) {
+          const prior = collected.get(item.track.id);
+          collected.set(item.track.id, prior ? mergeTracks(prior, item) : item);
+        }
+      } catch {
+        // Skip failed provider and keep results from healthy providers
+      }
+    }));
+    const list = [...collected.values()];
+    if (list.length) {
+      await this.library.rememberRemote(list, limitSignal);
+    }
+    return list.slice(0, maxItems).map((item) => item.track);
+  }
+
   cancelSearch(id: string): void {
     if (this.current?.id === id) this.current.controller.abort();
   }

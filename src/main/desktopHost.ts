@@ -32,6 +32,7 @@ import { CloudSyncService } from './cloud/cloudSyncService';
 import { TogetherService } from './together/togetherService';
 import { CredentialStore } from './security/credentialStore';
 import { AiService } from './ai/aiService';
+import { AiMusicTools } from './ai/aiTools';
 import { NetworkSettingsService } from './settings/networkSettingsService';
 import { NetworkBroker } from './plugin/network';
 import { utilityTransport } from './plugin/utilityTransport';
@@ -132,7 +133,6 @@ export class DesktopHost {
     });
     this.networkSettings = new NetworkSettingsService(this.settings, this.credentials, this.network,
       (url) => session.defaultSession.resolveProxy(url));
-    this.ai = new AiService(this.network, this.settings, this.credentials, () => this.playback.snapshot().track);
     this.background = new BackgroundService(join(dataDir, 'backgrounds'), this.settings);
     this.audioSettings = new AudioSettingsService(this.settings, (command) => { this.createAudio(); this.sendAudio(command); },
       (state) => this.runtime.publish('audio.outputs', state), () => this.applySettings());
@@ -238,6 +238,38 @@ export class DesktopHost {
       }, updateStorage, this.sources.preflightDownload);
     this.storageManager = new StorageManagerService(this.settings, storageDirectories, cache, downloads,
       (state) => this.runtime.publish('storage.changed', state), () => this.applySettings(), this.artwork);
+    const aiTools = new AiMusicTools({
+      playback: this.playback,
+      library: this.library,
+      catalog: this.catalog,
+      plugins: this.plugins,
+      settings: this.settings,
+      onSettingsChanged: () => this.applySettings(),
+      storage: this.storageManager,
+      windows: this.windows,
+      lyrics: {
+        setOffset: (offsetMs) => this.lyrics.setOffset(offsetMs),
+        updateOffset: async (offsetMs) => {
+          await this.settings.patch({ lyricOffsetMs: offsetMs });
+          const timeline = this.lyrics.setOffset(offsetMs);
+          this.runtime.updateSnapshot({ lyrics: timeline });
+          this.applySettings();
+          return timeline;
+        },
+      },
+      audio: this.audioSettings,
+      dlna: this.dlna,
+      sources: this.sources,
+      together: this.together,
+    });
+    this.ai = new AiService(
+      this.network,
+      this.settings,
+      this.credentials,
+      () => this.playback.snapshot().track,
+      aiTools,
+      (event) => this.runtime.publish('ai.stream', event),
+    );
   }
 
   async start(): Promise<void> {
@@ -337,6 +369,7 @@ export class DesktopHost {
     powerMonitor.removeListener('resume', this.onPowerChange);
     powerMonitor.removeListener('resume', this.onCloudResume);
     this.commands?.dispose();
+    this.ai.dispose();
     const closingUpdates = this.updates.close();
     this.library.cancelScan();
     this.lyrics.close();
@@ -382,10 +415,9 @@ export class DesktopHost {
           }
         : isWin
           ? {
-              transparent: false,
-              backgroundMaterial: 'acrylic',
-              hasShadow: true,
-              roundedCorners: true,
+              transparent: true,
+              thickFrame: false,
+              hasShadow: false,
               backgroundColor: '#00000000',
             }
           : {

@@ -1,6 +1,6 @@
 import type { CloudConnection, CloudCredentials, CloudRegistration, CloudState } from './cloud';
 import type { CreateRoomInput, JoinRoomInput, RoomAction, TogetherState } from './together';
-import type { AiDraft, AiMessage, AiState, ConnectionMeasurement, ProxyDraft, ProxyState } from './remoteSettings';
+import type { AiDraft, AiMessage, AiState, AiStreamEvent, ConnectionMeasurement, ProxyDraft, ProxyState } from './remoteSettings';
 import type { AppUpdateState } from './updates';
 import type {
   AudioOutputSnapshot,
@@ -56,6 +56,7 @@ export interface TopicPayloadMap {
   'storage.changed': StorageSnapshot;
   'cloud.changed': CloudState;
   'updates.changed': AppUpdateState;
+  'ai.stream': AiStreamEvent;
 }
 
 export type TopicName = keyof TopicPayloadMap;
@@ -232,7 +233,10 @@ export interface DesktopClient {
     read(): Promise<Result<AiState>>;
     save(draft: AiDraft): Promise<Result<AiState>>;
     test(draft?: AiDraft): Promise<Result<ConnectionMeasurement>>;
-    chat(messages: AiMessage[]): Promise<Result<AiMessage>>;
+    listModels(draft?: AiDraft): Promise<Result<string[]>>;
+    chat(messages: AiMessage[], options?: { turnId?: string }): Promise<Result<AiMessage>>;
+    cancel(): Promise<Result<void>>;
+    clearSession(): Promise<Result<void>>;
   };
 
   cloud: {

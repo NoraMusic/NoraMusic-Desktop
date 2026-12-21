@@ -2103,9 +2103,21 @@ export const SettingsPage: React.FC = () => {
                                 setPluginActionId(p.id);
                                 try {
                                   const result = await client.plugins.installFromStore({ pluginId: p.id });
-                                  ui.showToast(result.ok
-                                    ? `已安装「${p.name}」（默认停用，请前往「已安装」手动启用）`
-                                    : result.error.message);
+                                  if (!result.ok) {
+                                    ui.showToast(result.error.message);
+                                    return;
+                                  }
+                                  const enableRes = await client.plugins.setEnabled({
+                                    pluginId: p.id,
+                                    enabled: true,
+                                  });
+                                  if (enableRes.ok) {
+                                    ui.showToast(`已安装并启用「${p.name}」`);
+                                  } else if (enableRes.error.code === 'PLUGIN_PERMISSION_REQUIRED') {
+                                    ui.openModal({ kind: 'pluginPermission', pluginId: p.id, mode: 'enable' });
+                                  } else {
+                                    ui.showToast(`已安装「${p.name}」，但启用失败：${enableRes.error.message}`);
+                                  }
                                 } finally { setPluginActionId(undefined); }
                               }}
                             >

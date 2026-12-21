@@ -2056,7 +2056,10 @@ export class MemoryDesktopClient implements DesktopClient {
     read: async () => unavailable('AI 助手'),
     save: async () => unavailable('AI 助手'),
     test: async () => unavailable('AI 连接测试'),
+    listModels: async () => unavailable('获取模型列表'),
     chat: async () => unavailable('AI 对话'),
+    cancel: async () => ({ ok: true, data: undefined }),
+    clearSession: async () => ({ ok: true, data: undefined }),
   };
 
   cloud: DesktopClient['cloud'] = {

@@ -820,7 +820,16 @@ export class CommandRegistry {
       const ai = this.options.ai;
       this.register('ai:read', () => ({ ok: true, data: ai.state() }));
       this.register('ai:test', async (input) => ({ ok: true, data: await ai.test(input) }));
+      this.register('ai:models', async (input) => ({ ok: true, data: await ai.listModels(input) }));
       this.register('ai:chat', async (input) => ({ ok: true, data: await ai.chat(input) }));
+      this.register('ai:cancel', () => {
+        ai.cancel();
+        return { ok: true, data: undefined };
+      });
+      this.register('ai:clearSession', () => {
+        ai.clearSession();
+        return { ok: true, data: undefined };
+      });
       this.register('ai:save', async (input) => {
         const data = await ai.save(input);
         this.settingsChanged?.();

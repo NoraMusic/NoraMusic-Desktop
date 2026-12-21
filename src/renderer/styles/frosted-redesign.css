@@ -1272,6 +1272,8 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  flex-shrink: 0;
+  white-space: nowrap;
   cursor: pointer;
   transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
 }
@@ -1287,6 +1289,7 @@
 .fav-chip small {
   font-size: 11px;
   opacity: 0.68;
+  flex-shrink: 0;
 }
 
 .ps-toolbar-left {
@@ -1352,19 +1355,27 @@
   border: 0;
   border-radius: 999px;
   background: transparent;
-  color: var(--accent-vivid);
+  color: #fa233b;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  opacity: 0.85;
+  opacity: 0.9;
   flex-shrink: 0;
   transition: transform 140ms ease, background 140ms ease, opacity 140ms ease;
 }
 .ts-row-heart:hover {
   opacity: 1;
-  background: var(--accent-soft);
+  background: rgba(250, 35, 59, 0.11);
+  color: #fa233b;
   transform: scale(1.08);
+}
+[data-theme="dark"] .ts-row-heart,
+[data-theme="dark"] .ts-row-heart:hover {
+  color: #ff4d63;
+}
+[data-theme="dark"] .ts-row-heart:hover {
+  background: rgba(250, 35, 59, 0.18);
 }
 
 /* Favorites Cover Wall Grid View */
@@ -2379,6 +2390,7 @@
   margin: 0;
   flex-wrap: nowrap;
   overflow-x: auto;
+  max-width: 100%;
   scrollbar-width: none;
 }
 .ps-toolbar.has-leading .fav-artist-bar::-webkit-scrollbar {
@@ -3250,6 +3262,40 @@
 [data-theme="dark"] .ctx-submenu .dl-default-tag {
   background: rgba(255, 255, 255, 0.10);
   color: #d4d4d8;
+}
+
+/* Unified Red Favorite / Heart Buttons (always red regardless of accent preset) */
+.pb-fav-btn.on,
+.pb-fav-btn.on:hover,
+#pb-fav.on,
+#pb-fav.on:hover,
+.recent-tl-fav.liked,
+.recent-tl-fav:hover,
+.recent-card-like.liked,
+.recent-card-like.liked:hover,
+.fp-heart.liked,
+.ctx-item.liked .ctx-ic {
+  color: #fa233b;
+}
+#pb-fav.heart-pop.on::after,
+.fp-heart.heart-pop.liked::after {
+  border-color: #fa233b;
+}
+[data-theme="dark"] .pb-fav-btn.on,
+[data-theme="dark"] .pb-fav-btn.on:hover,
+[data-theme="dark"] #pb-fav.on,
+[data-theme="dark"] #pb-fav.on:hover,
+[data-theme="dark"] .recent-tl-fav.liked,
+[data-theme="dark"] .recent-tl-fav:hover,
+[data-theme="dark"] .recent-card-like.liked,
+[data-theme="dark"] .recent-card-like.liked:hover,
+[data-theme="dark"] .fp-heart.liked,
+[data-theme="dark"] .ctx-item.liked .ctx-ic {
+  color: #ff4d63;
+}
+[data-theme="dark"] #pb-fav.heart-pop.on::after,
+[data-theme="dark"] .fp-heart.heart-pop.liked::after {
+  border-color: #ff4d63;
 }
 
 /* MiniWindow balanced overrides moved to mini-player.css */

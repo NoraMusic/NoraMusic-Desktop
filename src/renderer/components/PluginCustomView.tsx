@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { PluginDTO, TrackKey } from '../../shared';
-import { useDesktopClient, usePlayerSnapshot, useSourcesSnapshot } from '../client';
+import { useDesktopClient, useDesktopSettings, usePlayerSnapshot, useSourcesSnapshot } from '../client';
 import { useNavigation } from '../state/NavigationContext';
 import { useUI } from '../state/UIContext';
 
@@ -46,24 +46,31 @@ function buildBridgeScript(
   pluginName: string,
   mode: PluginCustomViewMode,
   initialTheme: string,
-  accent: { vivid: string; soft: string; text: string }
+  accent: { vivid: string; soft: string; text: string },
+  initialHasGlobalBg: boolean
 ): string {
   const safePluginId = JSON.stringify(pluginId);
   const safePluginName = JSON.stringify(pluginName);
   const safeMode = JSON.stringify(mode);
   const safeTheme = JSON.stringify(initialTheme);
   const safeAccent = JSON.stringify(accent);
-  return `<script>
+  const safeHasGlobalBg = JSON.stringify(Boolean(initialHasGlobalBg));
+  return `<style id="nora-host-base">
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-corner { background: transparent; }
+</style>
+<script>
 (function () {
   var PLUGIN_ID = ${safePluginId};
   var PLUGIN_NAME = ${safePluginName};
   var MODE = ${safeMode};
   var currentTheme = ${safeTheme};
   var currentAccent = ${safeAccent};
+  var currentHasGlobalBg = ${safeHasGlobalBg};
   var seq = 0;
   var pending = new Map();
 
-  function applyTheme(theme, accent) {
+  function applyTheme(theme, accent, hasGlobalBg) {
     if (theme) {
       currentTheme = theme;
       document.documentElement.setAttribute('data-theme', theme);
@@ -74,8 +81,12 @@ function buildBridgeScript(
       if (accent.soft) document.documentElement.style.setProperty('--accent-soft', accent.soft);
       if (accent.text) document.documentElement.style.setProperty('--accent-text', accent.text);
     }
+    if (typeof hasGlobalBg === 'boolean') {
+      currentHasGlobalBg = hasGlobalBg;
+      document.documentElement.setAttribute('data-has-bg', hasGlobalBg ? 'true' : 'false');
+    }
   }
-  applyTheme(currentTheme, currentAccent);
+  applyTheme(currentTheme, currentAccent, currentHasGlobalBg);
 
   function invoke(method, payload) {
     return new Promise(function (resolve, reject) {
@@ -102,8 +113,8 @@ function buildBridgeScript(
       return;
     }
     if (msg.__noraPluginEvent === 'theme' && typeof msg.theme === 'string') {
-      applyTheme(msg.theme, msg.accent);
-      window.dispatchEvent(new CustomEvent('nora:theme', { detail: { theme: msg.theme, accent: msg.accent } }));
+      applyTheme(msg.theme, msg.accent, typeof msg.hasGlobalBg === 'boolean' ? msg.hasGlobalBg : undefined);
+      window.dispatchEvent(new CustomEvent('nora:theme', { detail: { theme: msg.theme, accent: msg.accent, hasGlobalBg: currentHasGlobalBg } }));
     }
     if (msg.__noraPluginEvent === 'sources') {
       window.dispatchEvent(new CustomEvent('nora:sources', { detail: msg.snapshot }));
@@ -168,7 +179,8 @@ function buildBridgeScript(
     },
     theme: {
       get: function () { return currentTheme; },
-      getAccent: function () { return currentAccent; }
+      getAccent: function () { return currentAccent; },
+      hasGlobalBg: function () { return currentHasGlobalBg; }
     }
   });
 })();
@@ -210,9 +222,10 @@ function injectBridge(
   pluginName: string,
   mode: PluginCustomViewMode,
   theme: string,
-  accent: { vivid: string; soft: string; text: string }
+  accent: { vivid: string; soft: string; text: string },
+  hasGlobalBg: boolean
 ): string {
-  const script = buildBridgeScript(pluginId, pluginName, mode, theme, accent);
+  const script = buildBridgeScript(pluginId, pluginName, mode, theme, accent, hasGlobalBg);
   if (/<head\b[^>]*>/i.test(html)) {
     return html.replace(/<head\b[^>]*>/i, (match) => `${match}\n${script}`);
   }
@@ -221,6 +234,7 @@ function injectBridge(
 
 export const PluginCustomView: React.FC<{ plugin: PluginDTO; mode?: PluginCustomViewMode }> = ({ plugin, mode = 'home' }) => {
   const client = useDesktopClient();
+  const settings = useDesktopSettings();
   const player = usePlayerSnapshot();
   const sourcesSnap = useSourcesSnapshot();
   const nav = useNavigation();
@@ -230,6 +244,8 @@ export const PluginCustomView: React.FC<{ plugin: PluginDTO; mode?: PluginCustom
   playerRef.current = player;
   const sourcesRef = useRef(sourcesSnap);
   sourcesRef.current = sourcesSnap;
+  const hasGlobalBgRef = useRef(settings.bgEnabled);
+  hasGlobalBgRef.current = settings.bgEnabled;
   const [overlayVisible, setOverlayVisible] = useState(false);
   const [inlineHeight, setInlineHeight] = useState(0);
 
@@ -238,21 +254,23 @@ export const PluginCustomView: React.FC<{ plugin: PluginDTO; mode?: PluginCustom
   const srcDoc = useMemo(() => {
     if (!customUi || customUi.kind !== 'html') return undefined;
     const theme = document.documentElement.dataset.theme || 'light';
-    return injectBridge(customUi.html, plugin.id, plugin.name, mode, theme, readHostAccent());
+    return injectBridge(customUi.html, plugin.id, plugin.name, mode, theme, readHostAccent(), hasGlobalBgRef.current);
   }, [customUi, mode, plugin.id, plugin.name]);
 
-  // Notify iframe when host theme or accent changes
+  // Notify iframe when host theme, accent, or custom global background changes
   useEffect(() => {
-    const observer = new MutationObserver(() => {
+    const pushTheme = () => {
       const theme = document.documentElement.dataset.theme || 'light';
       iframeRef.current?.contentWindow?.postMessage(
-        { __noraPluginEvent: 'theme', theme, accent: readHostAccent() },
+        { __noraPluginEvent: 'theme', theme, accent: readHostAccent(), hasGlobalBg: hasGlobalBgRef.current },
         '*'
       );
-    });
+    };
+    pushTheme();
+    const observer = new MutationObserver(pushTheme);
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style'] });
     return () => observer.disconnect();
-  }, []);
+  }, [settings.bgEnabled]);
 
   // Push sources snapshot to source plugins
   useEffect(() => {
@@ -571,6 +589,11 @@ export const PluginCustomView: React.FC<{ plugin: PluginDTO; mode?: PluginCustom
   if (!customUi) return null;
 
   const handleLoad = () => {
+    const theme = document.documentElement.dataset.theme || 'light';
+    iframeRef.current?.contentWindow?.postMessage(
+      { __noraPluginEvent: 'theme', theme, accent: readHostAccent(), hasGlobalBg: hasGlobalBgRef.current },
+      '*'
+    );
     if (plugin.kind === 'source') {
       iframeRef.current?.contentWindow?.postMessage(
         { __noraPluginEvent: 'sources', snapshot: sourcesRef.current },

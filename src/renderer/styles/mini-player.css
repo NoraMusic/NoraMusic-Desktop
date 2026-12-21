@@ -93,11 +93,16 @@
   box-shadow: var(--mp-inset-highlight);
 }
 
-/* On Windows 11 (native DWM acrylic + rounded corners), let DWM clip outer corners so no grey triangles appear */
+/* On Windows (transparent layered frameless window), preserve crisp CSS rounded corners & surface clarity */
 .mini-window.mini-standalone.mini-native-win {
-  border-radius: 0;
-  border: 0;
-  box-shadow: none;
+  --mp-bg: rgba(250, 251, 253, 0.94);
+  border-radius: var(--mp-radius);
+  border: var(--mp-border);
+  box-shadow: var(--mp-inset-highlight);
+}
+
+[data-theme="dark"] .mini-window.mini-standalone.mini-native-win {
+  --mp-bg: rgba(26, 28, 34, 0.92);
 }
 
 /* Browser overlay preview dimensions for the 3 states */
@@ -139,41 +144,41 @@
 
 .mini-resize-n {
   top: 0;
-  left: 12px;
-  right: 12px;
-  height: 7px;
+  left: 8px;
+  right: 8px;
+  height: 4px;
   cursor: ns-resize;
 }
 
 .mini-resize-s {
   bottom: 0;
-  left: 12px;
-  right: 12px;
-  height: 7px;
+  left: 8px;
+  right: 8px;
+  height: 4px;
   cursor: ns-resize;
 }
 
 .mini-resize-w {
-  top: 12px;
-  bottom: 12px;
+  top: 8px;
+  bottom: 8px;
   left: 0;
-  width: 7px;
+  width: 4px;
   cursor: ew-resize;
 }
 
 .mini-resize-e {
-  top: 12px;
-  bottom: 12px;
+  top: 8px;
+  bottom: 8px;
   right: 0;
-  width: 7px;
+  width: 4px;
   cursor: ew-resize;
 }
 
 .mini-resize-nw {
   top: 0;
   left: 0;
-  width: 14px;
-  height: 14px;
+  width: 8px;
+  height: 8px;
   z-index: 32;
   cursor: nwse-resize;
 }
@@ -181,8 +186,8 @@
 .mini-resize-ne {
   top: 0;
   right: 0;
-  width: 14px;
-  height: 14px;
+  width: 8px;
+  height: 8px;
   z-index: 32;
   cursor: nesw-resize;
 }
@@ -190,8 +195,8 @@
 .mini-resize-sw {
   bottom: 0;
   left: 0;
-  width: 14px;
-  height: 14px;
+  width: 8px;
+  height: 8px;
   z-index: 32;
   cursor: nesw-resize;
 }
@@ -199,8 +204,8 @@
 .mini-resize-se {
   bottom: 0;
   right: 0;
-  width: 14px;
-  height: 14px;
+  width: 8px;
+  height: 8px;
   z-index: 32;
   cursor: nwse-resize;
 }
@@ -216,11 +221,11 @@
    Top Controls: Frameless (Compact) vs Dark Liquid Glass Capsule (Artwork/Expanded)
    ========================================================================= */
 
-/* Compact Dedicated 26px Top Bar Row — Always Visible, Zero Overlap with Cover & Title */
+/* Compact Dedicated 28px Top Bar Row — Always Visible, Zero Overlap with Cover & Resize Handles */
 .mini-compact-topbar {
   position: relative;
   z-index: 6;
-  height: 26px;
+  height: 28px;
   flex-shrink: 0;
   padding: 6px 12px 0;
   display: flex;

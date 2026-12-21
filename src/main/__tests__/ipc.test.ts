@@ -91,12 +91,16 @@ describe('IPC request policy', () => {
 });
 
 it('only accepts proxy configuration and AI calls from the main window main frame', () => {
-  for (const channel of ['network:read', 'network:save', 'network:testProxy', 'ai:read', 'ai:save', 'ai:test', 'ai:chat']) {
+  for (const channel of ['network:read', 'network:save', 'network:testProxy', 'ai:read', 'ai:save', 'ai:test', 'ai:models', 'ai:chat', 'ai:cancel', 'ai:clearSession']) {
     expect(validateIpcRequest(channel, {}, trusted).ok).toBe(true);
     expect(validateIpcRequest(channel, {}, { ...trusted, isMainFrame: false }).ok).toBe(false);
     for (const role of ['mini', 'lyric'] as const) {
       expect(validateIpcRequest(channel, {}, { ...trusted, role }).ok).toBe(false);
     }
+  }
+  expect(canReadTopic('main', 'ai.stream')).toBe(true);
+  for (const role of ['mini', 'lyric'] as const) {
+    expect(canReadTopic(role, 'ai.stream')).toBe(false);
   }
 });
 

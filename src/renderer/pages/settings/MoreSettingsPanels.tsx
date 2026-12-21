@@ -460,6 +460,16 @@ export const NetworkSettingsPanel: React.FC = () => {
   );
 };
 
+const AI_CAPABILITY_TAGS = [
+  '播控与队列',
+  '多源搜歌',
+  '歌单导入与整理',
+  '真实歌词',
+  '10 段 EQ / 音效',
+  '离线下载 / 投屏',
+  '一起听 / 语音交互',
+];
+
 export const AiSettingsPanel: React.FC = () => {
   const client = useDesktopClient();
   const ui = useUI();
@@ -467,74 +477,376 @@ export const AiSettingsPanel: React.FC = () => {
   const { aiProvider, aiBaseUrl, aiModel, aiShowOrb } = useDesktopSettings();
   const [draft, setDraft] = useState<AiDraft>({ aiProvider, aiBaseUrl, aiModel });
   const [configured, setConfigured] = useState<AiState>();
-  const [busy, setBusy] = useState<'test' | 'save'>();
-  const [notice, setNotice] = useState<{ text: string; error?: boolean }>();
+  const [busy, setBusy] = useState<'test' | 'save' | 'models'>();
+  const [notice, setNotice] = useState<{ text: string; tone?: 'ok' | 'error' }>();
+  const [showKey, setShowKey] = useState(false);
+  const [fetchedModels, setFetchedModels] = useState<string[]>([]);
+  const [modelFilter, setModelFilter] = useState('');
+
   useEffect(() => setDraft({ aiProvider, aiBaseUrl, aiModel }), [aiProvider, aiBaseUrl, aiModel]);
   useEffect(() => {
     if (supported) void client.ai.read().then((result) => { if (result.ok) setConfigured(result.data); });
   }, [client, supported]);
-  const update = (patch: Partial<AiDraft>) => { setDraft((state) => ({ ...state, ...patch })); setNotice(undefined); };
-  const provider = AI_PROVIDERS.find(({ id }) => id === draft.aiProvider)!;
-  const hasSaved = aiProvider === draft.aiProvider && aiBaseUrl === draft.aiBaseUrl && configured?.hasApiKey;
+
+  const update = (patch: Partial<AiDraft>) => {
+    setDraft((state) => ({ ...state, ...patch }));
+    setNotice(undefined);
+  };
+
+  const provider = AI_PROVIDERS.find(({ id }) => id === draft.aiProvider) ?? AI_PROVIDERS[0];
+  const hasSaved = aiProvider === draft.aiProvider && aiBaseUrl === draft.aiBaseUrl && Boolean(configured?.hasApiKey);
+  const activeModel = draft.aiModel.trim() || provider.defaultModel;
+  const isDirty =
+    draft.aiProvider !== aiProvider ||
+    draft.aiBaseUrl.trim() !== aiBaseUrl.trim() ||
+    draft.aiModel.trim() !== aiModel.trim() ||
+    draft.apiKey !== undefined;
+
+  const keyStatus =
+    draft.apiKey === null
+      ? { label: '保存后清除', tone: 'warn' as const }
+      : draft.apiKey
+        ? { label: '待保存新密钥', tone: 'info' as const }
+        : hasSaved
+          ? configured?.persistent
+            ? { label: '已加密保存', tone: 'ok' as const }
+            : { label: '仅本次会话有效', tone: 'warn' as const }
+          : { label: '未配置', tone: 'muted' as const };
+
+  const visibleFetchedModels = modelFilter.trim()
+    ? fetchedModels.filter((m) => m.toLowerCase().includes(modelFilter.trim().toLowerCase()))
+    : fetchedModels;
+
+  const switchProvider = (id: AiDraft['aiProvider']) => {
+    if (id === draft.aiProvider) return;
+    setFetchedModels([]);
+    setModelFilter('');
+    setShowKey(false);
+    if (id === aiProvider) {
+      update({ aiProvider: id, aiBaseUrl, aiModel, apiKey: undefined });
+    } else {
+      update({ aiProvider: id, aiModel: '', aiBaseUrl: '', apiKey: undefined });
+    }
+  };
+
+  const loadModels = async () => {
+    setBusy('models');
+    setNotice(undefined);
+    try {
+      const result = await client.ai.listModels(draft);
+      if (result.ok) {
+        setFetchedModels(result.data);
+        setModelFilter('');
+        setNotice(
+          result.data.length > 0
+            ? { text: `已获取 ${result.data.length} 个可用模型，点击下方标签即可选用。`, tone: 'ok' }
+            : { text: '接口已响应，但未返回模型列表，请手动填写模型名称。' },
+        );
+      } else {
+        setNotice({ text: result.error.message, tone: 'error' });
+      }
+    } finally {
+      setBusy(undefined);
+    }
+  };
+
   const test = async () => {
-    setBusy('test'); setNotice(undefined);
+    setBusy('test');
+    setNotice(undefined);
     try {
       const result = await client.ai.test(draft);
-      setNotice(result.ok ? { text: `模型已回复 · ${result.data.latencyMs} ms` } : { text: result.error.message, error: true });
-    } finally { setBusy(undefined); }
+      setNotice(
+        result.ok
+          ? { text: `连接成功 · 模型已回复（${result.data.latencyMs} ms）`, tone: 'ok' }
+          : { text: result.error.message, tone: 'error' },
+      );
+    } finally {
+      setBusy(undefined);
+    }
   };
+
   const save = async () => {
-    setBusy('save'); setNotice(undefined);
+    setBusy('save');
+    setNotice(undefined);
     try {
       const result = await client.ai.save(draft);
       if (result.ok) {
         setConfigured(result.data);
         setDraft((state) => ({ ...state, apiKey: undefined }));
-        setNotice({ text: result.data.hasApiKey && !result.data.persistent ? '配置已保存。API Key 仅保留到应用退出。' : '配置已保存。' });
-      } else setNotice({ text: result.error.message, error: true });
-    } finally { setBusy(undefined); }
+        setShowKey(false);
+        setNotice({
+          text: result.data.hasApiKey && !result.data.persistent
+            ? '配置已保存。API Key 仅保留到应用退出。'
+            : '模型配置已保存。',
+          tone: 'ok',
+        });
+      } else {
+        setNotice({ text: result.error.message, tone: 'error' });
+      }
+    } finally {
+      setBusy(undefined);
+    }
   };
+
   if (!supported) return <p>AI 助手需在桌面应用中操作。</p>;
+
   return (
-    <section>
+    <section className="ai-cfg-section">
       <div className="set-sec-head">
-        <span className="set-group-title">AI 音乐助手配置</span>
-        <button type="button" className="set-text-btn" onClick={() => ui.openModal({ kind: 'aiAssistant' })}>打开 AI 助手对话</button>
+        <div className="ai-cfg-head-left">
+          <span className="set-group-title">AI 音乐助手配置</span>
+          <span className={`ai-cfg-status-badge ${configured?.hasApiKey ? 'ready' : 'idle'}`}>
+            <span className="ai-cfg-status-dot" aria-hidden="true" />
+            {configured?.hasApiKey ? '已就绪' : '未配置'}
+          </span>
+        </div>
+        <button type="button" className="set-text-btn" onClick={() => ui.openModal({ kind: 'aiAssistant' })}>
+          打开 AI 助手对话
+        </button>
       </div>
+
       <div className="set-card">
-        <div className="set-row">
-          <div><div className="set-row-title">模型服务商</div><div className="set-row-sub">自定义服务须兼容 OpenAI Chat Completions</div></div>
-          <div className="seg-control" aria-label="模型服务商">
-            {AI_PROVIDERS.map(({ id, name }) => <button key={id} type="button" className={`seg-tab ${draft.aiProvider === id ? 'active' : ''}`}
-              disabled={!!busy} aria-pressed={draft.aiProvider === id} onClick={() => { if (id !== draft.aiProvider) update({ aiProvider: id, aiModel: '', aiBaseUrl: '', apiKey: undefined }); }}>{name}</button>)}
+        <div className="set-row ai-cfg-provider-row">
+          <div>
+            <div className="set-row-title">模型服务商</div>
+            <div className="set-row-sub">内置常用预设，自定义服务兼容 OpenAI Chat Completions 与本地 Ollama</div>
+          </div>
+          <div className="seg-control ai-cfg-seg" aria-label="模型服务商">
+            {AI_PROVIDERS.map(({ id, name }) => (
+              <button
+                key={id}
+                type="button"
+                className={`seg-tab ${draft.aiProvider === id ? 'active' : ''}`}
+                disabled={!!busy}
+                aria-pressed={draft.aiProvider === id}
+                onClick={() => switchProvider(id)}
+              >
+                {name}
+              </button>
+            ))}
           </div>
         </div>
-        <div className="dir-box">
-          {draft.aiProvider === 'custom' && <input className="input mono" aria-label="AI Base URL" placeholder="https://api.example.com/v1"
-            value={draft.aiBaseUrl} disabled={!!busy} onChange={(e) => update({ aiBaseUrl: e.target.value, apiKey: undefined })} />}
+
+        <div className="ai-cfg-form">
+          <div className="ai-cfg-field">
+            <div className="ai-cfg-label-row">
+              <label className="ai-cfg-label" htmlFor="ai-cfg-base-url">接口地址（Base URL）</label>
+              <span className="ai-cfg-hint">
+                {draft.aiProvider === 'custom' ? '填写至 /v1，支持 http://127.0.0.1:11434/v1' : '官方预设地址'}
+              </span>
+            </div>
+            {draft.aiProvider === 'custom' ? (
+              <input
+                id="ai-cfg-base-url"
+                className="input mono"
+                aria-label="AI Base URL"
+                placeholder="https://api.example.com/v1"
+                value={draft.aiBaseUrl}
+                disabled={!!busy}
+                onChange={(e) => {
+                  setFetchedModels([]);
+                  update({ aiBaseUrl: e.target.value, apiKey: undefined });
+                }}
+              />
+            ) : (
+              <div className="ai-cfg-endpoint mono" title={`${provider.baseUrl}/chat/completions`}>
+                <span className="ai-cfg-endpoint-url">{provider.baseUrl}</span>
+                <span className="ai-cfg-endpoint-path">/chat/completions</span>
+              </div>
+            )}
+          </div>
+
+          <div className="ai-cfg-field">
+            <div className="ai-cfg-label-row">
+              <label className="ai-cfg-label" htmlFor="ai-cfg-api-key">API Key</label>
+              <span className={`ai-cfg-pill ${keyStatus.tone}`}>{keyStatus.label}</span>
+            </div>
+            <div className="ai-cfg-input-row">
+              <div className="ai-cfg-key-wrap">
+                <input
+                  id="ai-cfg-api-key"
+                  className="input mono"
+                  type={showKey ? 'text' : 'password'}
+                  aria-label="AI API Key"
+                  autoComplete="new-password"
+                  placeholder={hasSaved && draft.apiKey !== null ? '已保存，留空保持不变；输入新密钥可覆盖' : '粘贴 sk-... 密钥'}
+                  value={draft.apiKey ?? ''}
+                  disabled={!!busy}
+                  onChange={(e) => update({ apiKey: e.target.value || undefined })}
+                />
+                <button
+                  type="button"
+                  className="proxy-eye-btn"
+                  aria-label={showKey ? '隐藏 API Key' : '显示 API Key'}
+                  title={showKey ? '隐藏 API Key' : '显示 API Key'}
+                  disabled={!!busy}
+                  onClick={() => setShowKey((v) => !v)}
+                >
+                  {showKey ? (
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+                      <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+                      <line x1="1" y1="1" x2="23" y2="23" />
+                    </svg>
+                  ) : (
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                      <circle cx="12" cy="12" r="3" />
+                    </svg>
+                  )}
+                </button>
+              </div>
+              {hasSaved && draft.apiKey !== null && (
+                <button type="button" className="btn" disabled={!!busy} onClick={() => update({ apiKey: null })}>
+                  清除
+                </button>
+              )}
+              {draft.apiKey === null && (
+                <button type="button" className="btn" disabled={!!busy} onClick={() => update({ apiKey: undefined })}>
+                  撤销清除
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="ai-cfg-field">
+            <div className="ai-cfg-label-row">
+              <label className="ai-cfg-label" htmlFor="ai-cfg-model">模型名称</label>
+              <button
+                type="button"
+                className="ai-cfg-fetch-btn"
+                disabled={!!busy}
+                onClick={() => void loadModels()}
+              >
+                {busy === 'models' ? '拉取中…' : '获取模型列表'}
+              </button>
+            </div>
+            <input
+              id="ai-cfg-model"
+              className="input mono"
+              aria-label="模型名称"
+              placeholder={provider.defaultModel ? `留空默认使用 ${provider.defaultModel}` : '输入模型名称，例如 gpt-4o-mini'}
+              value={draft.aiModel}
+              disabled={!!busy}
+              onChange={(e) => update({ aiModel: e.target.value })}
+            />
+
+            {fetchedModels.length > 0 ? (
+              <div className="ai-cfg-chips-panel">
+                <div className="ai-cfg-chips-head">
+                  <span className="ai-cfg-hint">已拉取 {fetchedModels.length} 个可用模型</span>
+                  <div className="ai-cfg-chips-tools">
+                    {fetchedModels.length > 8 && (
+                      <input
+                        className="ai-cfg-filter-input"
+                        type="search"
+                        placeholder="筛选模型…"
+                        aria-label="筛选已拉取的模型"
+                        value={modelFilter}
+                        onChange={(e) => setModelFilter(e.target.value)}
+                      />
+                    )}
+                    <button
+                      type="button"
+                      className="ai-cfg-link-btn"
+                      onClick={() => { setFetchedModels([]); setModelFilter(''); }}
+                    >
+                      收起
+                    </button>
+                  </div>
+                </div>
+                <div className="ai-cfg-chips fetched">
+                  {visibleFetchedModels.length > 0 ? (
+                    visibleFetchedModels.map((modelId) => {
+                      const active = activeModel === modelId;
+                      return (
+                        <button
+                          key={modelId}
+                          type="button"
+                          className={`ai-cfg-chip mono ${active ? 'active' : ''}`}
+                          disabled={!!busy}
+                          onClick={() => update({ aiModel: modelId })}
+                        >
+                          {modelId}
+                        </button>
+                      );
+                    })
+                  ) : (
+                    <span className="ai-cfg-hint">无匹配模型</span>
+                  )}
+                </div>
+              </div>
+            ) : provider.suggestedModels.length > 0 ? (
+              <div className="ai-cfg-chips-panel">
+                <div className="ai-cfg-chips-head">
+                  <span className="ai-cfg-hint">推荐模型（点击快选）</span>
+                </div>
+                <div className="ai-cfg-chips">
+                  {provider.suggestedModels.map((modelId) => {
+                    const active = activeModel === modelId;
+                    const isDefault = modelId === provider.defaultModel;
+                    return (
+                      <button
+                        key={modelId}
+                        type="button"
+                        className={`ai-cfg-chip mono ${active ? 'active' : ''}`}
+                        disabled={!!busy}
+                        onClick={() => update({ aiModel: modelId })}
+                      >
+                        <span>{modelId}</span>
+                        {isDefault && <span className="ai-cfg-chip-tag">默认</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="set-row ai-cfg-footer">
+          <div
+            className={`ai-cfg-notice ${notice?.tone === 'error' ? 'err' : notice?.tone === 'ok' ? 'ok' : isDirty ? 'dirty' : ''}`}
+            role={notice?.tone === 'error' ? 'alert' : 'status'}
+          >
+            {notice?.text || (isDirty ? '有未保存的更改，点击「保存配置」后生效。' : '测试连接会向所选模型发送一条极短探测消息。')}
+          </div>
           <div className="dir-input-row">
-            <input className="input mono" type="password" aria-label="AI API Key" autoComplete="new-password"
-              placeholder={hasSaved && draft.apiKey !== null ? 'API Key 已配置' : '输入 API Key'} value={draft.apiKey ?? ''}
-              disabled={!!busy} onChange={(e) => update({ apiKey: e.target.value || undefined })} />
-            {hasSaved && draft.apiKey !== null && <button type="button" className="btn" disabled={!!busy} onClick={() => update({ apiKey: null })}>清除</button>}
-          </div>
-          <input className="input mono" aria-label="模型名称" placeholder={provider.defaultModel || '输入模型名称'}
-            value={draft.aiModel} disabled={!!busy} onChange={(e) => update({ aiModel: e.target.value })} />
-          {(draft.apiKey === null || hasSaved && !configured?.persistent) && <div className="set-row-sub">
-            {draft.apiKey === null ? '保存后清除 API Key。' : 'API Key 仅保留到应用退出。'}
-          </div>}
-        </div>
-        <div className="set-row">
-          <div className="set-row-sub" role={notice?.error ? 'alert' : 'status'}>{notice?.text || '测试会向所选模型发送一条短消息。'}</div>
-          <div className="dir-input-row">
-            <button type="button" className="btn" disabled={!!busy} onClick={() => void test()}>{busy === 'test' ? '测试中…' : '测试连接'}</button>
-            <button type="button" className="btn primary" disabled={!!busy} onClick={() => void save()}>{busy === 'save' ? '保存中…' : '保存配置'}</button>
+            <button type="button" className="btn" disabled={!!busy} onClick={() => void test()}>
+              {busy === 'test' ? '测试中…' : '测试连接'}
+            </button>
+            <button type="button" className="btn primary" disabled={!!busy} onClick={() => void save()}>
+              {busy === 'save' ? '保存中…' : '保存配置'}
+            </button>
           </div>
         </div>
+      </div>
+
+      <div className="set-card ai-cfg-sub-card">
         <div className="set-row">
-          <div className="set-row-title">在顶栏显示 AI 助手入口</div>
-          <button type="button" role="switch" aria-label="在顶栏显示 AI 助手入口" aria-checked={aiShowOrb} className={`switch ${aiShowOrb ? 'on' : ''}`}
-            onClick={() => void client.settings.patch({ aiShowOrb: !aiShowOrb }).then((result) => { if (!result.ok) ui.showToast(result.error.message); })} />
+          <div>
+            <div className="set-row-title">在顶栏显示 AI 助手入口</div>
+            <div className="set-row-sub">开启后可在顶部导航栏一键呼出，支持文字与语音点歌控场</div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-label="在顶栏显示 AI 助手入口"
+            aria-checked={aiShowOrb}
+            className={`switch ${aiShowOrb ? 'on' : ''}`}
+            onClick={() => void client.settings.patch({ aiShowOrb: !aiShowOrb }).then((result) => { if (!result.ok) ui.showToast(result.error.message); })}
+          />
+        </div>
+        <div className="set-row ai-cfg-cap-row">
+          <div>
+            <div className="set-row-title">已支持工具能力</div>
+            <div className="set-row-sub">推荐使用支持 Function Calling 的模型以获得完整控制体验</div>
+          </div>
+          <div className="ai-cfg-cap-tags">
+            {AI_CAPABILITY_TAGS.map((tag) => (
+              <span key={tag} className="ai-cfg-cap-tag">{tag}</span>
+            ))}
+          </div>
         </div>
       </div>
     </section>
