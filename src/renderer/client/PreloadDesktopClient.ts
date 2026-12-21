@@ -68,6 +68,8 @@ export class PreloadDesktopClient implements DesktopClient {
     read: () => this.bridge.invoke('updates:read'),
     check: () => this.bridge.invoke('updates:check'),
     install: (input) => this.bridge.invoke('updates:install', input),
+    cancel: (input) => this.bridge.invoke('updates:cancel', input),
+    quit: (input) => this.bridge.invoke('updates:quit', input),
   };
 
   player: DesktopClient['player'] = {

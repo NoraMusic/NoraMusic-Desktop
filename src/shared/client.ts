@@ -87,6 +87,8 @@ export interface DesktopClient {
     read(): Promise<Result<AppUpdateState>>;
     check(): Promise<Result<AppUpdateState>>;
     install(input: { id: string }): Promise<Result<AppUpdateState>>;
+    cancel(input: { id: string }): Promise<Result<void>>;
+    quit(input: { id: string }): Promise<Result<void>>;
   };
 
   player: {

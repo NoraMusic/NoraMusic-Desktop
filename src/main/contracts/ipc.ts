@@ -31,6 +31,8 @@ export const IPC_CHANNELS = [
   'updates:read',
   'updates:check',
   'updates:install',
+  'updates:cancel',
+  'updates:quit',
   'window:minimize',
   'window:toggleMaximize',
   'window:toggleFullscreen',
@@ -252,7 +254,7 @@ function validatePayload(channel: IpcChannel, payload: unknown): Result<void> {
     case 'updates:read': case 'updates:check':
       if (payload !== undefined) return error('UNKNOWN', '应用更新参数无效。');
       break;
-    case 'updates:install':
+    case 'updates:install': case 'updates:cancel': case 'updates:quit':
       if (!hasOnlyFields(payload, ['id'], (v) => isOpaqueId(v.id))) return error('UNKNOWN', '应用更新标识无效。');
       break;
     case 'together:read': case 'together:align': case 'together:copyRoomId': case 'together:leave':

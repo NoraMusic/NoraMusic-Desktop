@@ -78,7 +78,7 @@ export interface CommandRegistryOptions {
   library: LibraryService;
   catalog: CatalogService;
   settings: SettingsService;
-  updates?: Pick<AppUpdateService, 'read' | 'check' | 'install'>;
+  updates?: Pick<AppUpdateService, 'read' | 'check' | 'install' | 'cancel'>;
   plugins?: PluginCommandService;
   sources?: SourceCommandService;
   dialog?: CommandDialog;
@@ -194,6 +194,18 @@ export class CommandRegistry {
     this.register('updates:read', async () => ({ ok: true, data: updates.read() }));
     this.register('updates:check', async () => ({ ok: true, data: await updates.check() }));
     this.register('updates:install', async (payload) => ({ ok: true, data: await updates.install(text(record(payload).id)) }));
+    this.register('updates:cancel', async (payload) => {
+      await updates.cancel(text(record(payload).id));
+      return { ok: true, data: undefined };
+    });
+    this.register('updates:quit', async (payload) => {
+      const release = updates.read().release;
+      if (!release?.forceUpdate || release.id !== text(record(payload).id)) {
+        throw new HostError('APP_UPDATE_FAILED', '更新信息已失效，请重新检查更新。');
+      }
+      this.quit?.();
+      return { ok: true, data: undefined };
+    });
   }
 
   private registerWindowCommands(): void {

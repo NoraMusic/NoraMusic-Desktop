@@ -109,6 +109,11 @@ it('restricts update commands and progress to the main window and accepts only a
   expect(validateIpcRequest('updates:install', { id: 'release-1' }, trusted).ok).toBe(true);
   expect(validateIpcRequest('updates:install', { id: 'release-1', url: 'https://example.com/installer' }, trusted).ok).toBe(false);
   expect(validateIpcRequest('updates:install', undefined, trusted).ok).toBe(false);
+  for (const channel of ['updates:cancel', 'updates:quit']) {
+    expect(validateIpcRequest(channel, { id: 'release-1' }, trusted).ok).toBe(true);
+    expect(validateIpcRequest(channel, undefined, trusted).ok).toBe(false);
+    expect(validateIpcRequest(channel, { id: 'release-1' }, { ...trusted, role: 'mini' }).ok).toBe(false);
+  }
   expect(canReadTopic('main', 'updates.changed')).toBe(true);
   for (const role of ['mini', 'lyric'] as const) {
     expect(validateIpcRequest('updates:check', undefined, { ...trusted, role }).ok).toBe(false);

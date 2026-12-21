@@ -28,13 +28,14 @@ export function AppUpdatesProvider({ children }: { children: React.ReactNode }) 
     return () => { active = false; unsubscribe(); };
   }, [client, updates]);
 
-  async function check() {
+  async function check(onError?: (message: string) => void) {
     if (!updates || checking) return;
     setChecking(true);
     try {
       const result = await updates.check();
       if (!result.ok) {
-        showToast(result.error.message);
+        if (onError) onError(result.error.message);
+        else showToast(result.error.message);
         return;
       }
       setState(result.data);
@@ -49,7 +50,7 @@ export function AppUpdatesProvider({ children }: { children: React.ReactNode }) 
       {children}
       {updates && state && release && (release.forceUpdate || release.id !== dismissed) && (
         <AppUpdateDialog key={release.id} state={state} release={release} onDismiss={() => setDismissed(release.id)}
-          install={updates.install} />
+          updates={updates} checking={checking} check={check} />
       )}
     </UpdatesContext.Provider>
   );
@@ -77,19 +78,23 @@ export function AppUpdateSettings() {
   );
 }
 
-function AppUpdateDialog({ state, release, onDismiss, install }: {
+function AppUpdateDialog({ state, release, onDismiss, updates, checking, check }: {
   state: AppUpdateState;
   release: AppUpdateRelease;
   onDismiss: () => void;
-  install: NonNullable<DesktopClient['updates']>['install'];
+  updates: NonNullable<DesktopClient['updates']>;
+  checking: boolean;
+  check: (onError: (message: string) => void) => Promise<void>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [pending, setPending] = useState(false);
   const [requestError, setRequestError] = useState<string>();
-  const busy = pending || state.phase === 'downloading' || state.phase === 'verifying' || state.phase === 'opening';
+  const downloading = state.phase === 'downloading';
+  const busy = checking || pending || downloading || state.phase === 'verifying' || state.phase === 'opening';
+  const error = requestError || state.error;
   const status = {
     idle: '',
-    downloading: `正在下载 · ${Math.floor(100 * state.downloadedBytes / release.sizeBytes)}%`,
+    downloading: state.retrying || `正在下载 · ${Math.floor(100 * state.downloadedBytes / release.sizeBytes)}%`,
     verifying: '正在校验 SHA256…',
     opening: '正在打开安装器…',
     opened: '安装器已打开，请按提示完成更新。',
@@ -106,9 +111,14 @@ function AppUpdateDialog({ state, release, onDismiss, install }: {
     setPending(true);
     setRequestError(undefined);
     try {
-      const result = await install({ id: release.id });
+      const result = await updates.install({ id: release.id });
       if (!result.ok) setRequestError(result.error.message);
     } finally { setPending(false); }
+  }
+
+  async function stop(action: 'cancel' | 'quit') {
+    const result = await updates[action]({ id: release.id });
+    if (!result.ok) setRequestError(result.error.message);
   }
 
   return (
@@ -129,14 +139,21 @@ function AppUpdateDialog({ state, release, onDismiss, install }: {
           {status && <p role="status">{status}</p>}
         </>
       )}
-      {(requestError || state.error) && <p role="alert">{requestError || state.error}</p>}
+      {error && <p role="alert">{error}</p>}
       <div className="app-update-actions">
-        {!release.forceUpdate && <button type="button" className="btn" onClick={onDismiss} disabled={busy}>
+        {release.forceUpdate ? <button type="button" className="btn" onClick={() => void stop('quit')}>
+          退出应用
+        </button> : !downloading && <button type="button" className="btn" onClick={onDismiss} disabled={busy}>
           {state.phase === 'opened' ? '关闭' : '稍后再说'}
         </button>}
-        <button type="button" className="btn primary" disabled={busy} onClick={() => void download()}>
-          {state.phase === 'error' || requestError || state.phase === 'opened' ? '重新下载' : '下载并安装'}
-        </button>
+        {error && <button type="button" className="btn" disabled={busy} onClick={() => void check(setRequestError)}>
+          {checking ? '正在检查…' : '重新检查'}
+        </button>}
+        {downloading ? <button type="button" className="btn" onClick={() => void stop('cancel')}>
+          取消下载
+        </button> : <button type="button" className="btn primary" disabled={busy} onClick={() => void download()}>
+          {error || state.phase === 'opened' ? '重新下载' : '下载并安装'}
+        </button>}
       </div>
     </dialog>
   );

@@ -15,6 +15,8 @@ function renderUpdates(initial: AppUpdateState, updates: Partial<NonNullable<Des
       read: async () => ({ ok: true, data: idle } as const),
       check: async () => ({ ok: true, data: initial } as const),
       install: async () => ({ ok: true, data: idle } as const),
+      cancel: async () => ({ ok: true, data: undefined } as const),
+      quit: async () => ({ ok: true, data: undefined } as const),
       ...updates,
     },
   });
@@ -71,7 +73,9 @@ it('keeps a forced update open and reflects IPC download progress and verificati
   const install = vi.fn<NonNullable<DesktopClient['updates']>['install']>().mockResolvedValue({
     ok: false, error: { code: 'APP_UPDATE_FAILED', message: '下载文件 SHA256 校验失败。', retryable: true },
   });
-  const { publish, dispose } = renderUpdates(forced, { install });
+  const quit = vi.fn().mockResolvedValue({ ok: true });
+  const check = vi.fn().mockResolvedValue({ ok: true, data: { ...forced, release: { ...forced.release, id: 'new', latestVersion: '1.2.0' } } });
+  const { publish, dispose } = renderUpdates(forced, { install, quit, check });
   try {
     await screen.findByText('当前版本 v1.0.0');
     publish(forced);
@@ -88,5 +92,25 @@ it('keeps a forced update open and reflects IPC download progress and verificati
     publish({ ...forced, phase: 'error', downloadedBytes: 100, error: '下载文件 SHA256 校验失败。' });
     expect(within(dialog).getByRole('alert')).toHaveTextContent('SHA256 校验失败');
     expect(within(dialog).getByRole('button', { name: '重新下载' })).toBeEnabled();
+    fireEvent.click(within(dialog).getByRole('button', { name: '重新检查' }));
+    const newer = await screen.findByRole('dialog', { name: 'NoraMusic v1.2.0' });
+    expect(within(newer).queryByRole('alert')).toBeNull();
+    fireEvent.click(within(newer).getByRole('button', { name: '退出应用' }));
+    expect(quit).toHaveBeenCalledWith({ id: 'new' });
+  } finally { dispose(); }
+});
+
+it('shows the retry reason and lets users cancel while the server prepares an installer', async () => {
+  const cancel = vi.fn().mockResolvedValue({ ok: true });
+  const { publish, dispose } = renderUpdates(state, { cancel });
+  try {
+    await screen.findByText('当前版本 v1.0.0');
+    publish({ ...state, phase: 'downloading', downloadedBytes: 45, retrying: '服务器正在准备安装包，2 秒后自动重试…' });
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('status')).toHaveTextContent('2 秒后自动重试');
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消下载' }));
+    expect(cancel).toHaveBeenCalledWith({ id: 'manifest-id' });
+    publish(state);
+    expect(within(dialog).getByRole('button', { name: '稍后再说' })).toBeEnabled();
   } finally { dispose(); }
 });

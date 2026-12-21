@@ -12,5 +12,6 @@ export interface AppUpdateState {
   release?: AppUpdateRelease;
   phase: 'idle' | 'downloading' | 'verifying' | 'opening' | 'opened' | 'error';
   downloadedBytes: number;
+  retrying?: string;
   error?: string;
 }

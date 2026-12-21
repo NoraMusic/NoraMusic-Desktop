@@ -2631,7 +2631,7 @@ html[data-window-role="main"] {
   color: var(--text-2);
 }
 .app-update-dialog progress { width: 100%; accent-color: var(--accent-vivid); }
-.app-update-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.app-update-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 .perm-origin-list {
   display: flex;
   flex-wrap: wrap;

@@ -27,14 +27,16 @@ export type RequestOptions = {
   // Media playback has a separate URL shape while retaining the public network policy.
   endpoint?: 'configured' | 'media';
   followRedirects?: false;
-  timeoutMs?: number;
+  // null disables the total deadline; the socket inactivity timeout still applies.
+  timeoutMs?: number | null;
+  idleTimeoutMs?: number;
   routing?: NetworkRouting;
 };
 
 const ALLOWED = new Set(['accept', 'authorization', 'content-type', 'if-none-match', 'origin', 'range', 'referer', 'user-agent']);
 const LX_ALLOWED = new Set(['x-api-key', 'x-request-id']);
 const FORWARD = new Set(['accept', 'range', 'user-agent']);
-const RESPONSE_HEADERS = ['accept-ranges', 'content-length', 'content-range', 'content-type', 'etag'];
+const RESPONSE_HEADERS = ['accept-ranges', 'content-length', 'content-range', 'content-type', 'etag', 'retry-after'];
 
 export class NetworkBroker {
   private active = 0;
@@ -73,7 +75,10 @@ export class NetworkBroker {
       let headers = requestHeaders(options.headers, options.headerPolicy);
       let method = options.method ?? 'GET';
       let body = method === 'GET' || method === 'HEAD' ? undefined : options.body;
-      const signal = AbortSignal.any([AbortSignal.timeout(options.timeoutMs ?? (body ? 12_000 : 10 * 60_000)), ...(options.signal ? [options.signal] : [])]);
+      const signals = options.signal ? [options.signal] : [];
+      if (options.timeoutMs !== null) signals.push(AbortSignal.timeout(options.timeoutMs ?? (body ? 12_000 : 10 * 60_000)));
+      const signal = AbortSignal.any(signals);
+      const idleMs = options.idleTimeoutMs ?? options.timeoutMs ?? 10_000;
       const routing = options.routing ?? this.routing?.();
       const ca = routing?.trustSystemCert ? systemCA() : undefined;
       for (let hop = 0; hop <= 4; hop++) {
@@ -86,7 +91,7 @@ export class NetworkBroker {
         const socket = await routedSocket(routes, pins, url, signal, ca);
         let response: IncomingMessage;
         try {
-          response = await requestOnce(url, method, body, headers, pins, socket, ca, signal, options.timeoutMs ?? 10_000);
+          response = await requestOnce(url, method, body, headers, pins, socket, ca, signal, idleMs);
         } catch (error) {
           socket?.destroy();
           throw error;
@@ -181,12 +186,17 @@ function requestOnce(url: URL, method: string, body: string | undefined, headers
   socket: Socket | undefined, ca: string[] | undefined, signal: AbortSignal, idleMs: number): Promise<IncomingMessage> {
   return new Promise((resolve, reject) => {
     const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
+    let incoming: IncomingMessage | undefined;
     const req = request(url, {
       ...connectionOptions(pins, socket), method, headers: { ...headers, 'accept-encoding': 'identity',
         ...(body !== undefined && { 'content-length': String(Buffer.byteLength(body)) }) }, signal,
       ...(url.protocol === 'https:' ? { ca, rejectUnauthorized: true } : {}),
-    }, resolve);
-    req.setTimeout(idleMs, () => req.destroy(new DOMException('Request timed out', 'TimeoutError')));
+    }, (response) => { incoming = response; resolve(response); });
+    req.setTimeout(idleMs, () => {
+      const error = new DOMException('Request timed out', 'TimeoutError');
+      incoming?.destroy(error);
+      req.destroy(error);
+    });
     req.once('error', reject);
     req.end(body);
   });
