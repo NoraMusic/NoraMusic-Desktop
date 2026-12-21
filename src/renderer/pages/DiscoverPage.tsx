@@ -1,6 +1,7 @@
 import { pageRequest } from '../client/pagePreload';
 import React, { useEffect, useState } from 'react';
 import type { DiscoverPlaylistCategory, DiscoverSnapshot, PluginDTO } from '../../shared';
+import { sizedArtworkUrl } from '../../shared/playlistArtwork';
 import { useDesktopClient, usePluginsSnapshot } from '../client';
 import { useNavigation } from '../state/NavigationContext';
 import { useUI } from '../state/UIContext';
@@ -140,7 +141,7 @@ function LegacyDiscovery({ catalogs, source, section }: {
                     }}
                   >
                     <div className="rank-art">
-                      <img src={rk.artwork.url} alt="" loading="lazy" />
+                      <img src={sizedArtworkUrl(rk.artwork.url, 'card')} alt="" loading="lazy" />
                       <span>{rk.name}</span>
                     </div>
                     <div className="rank-lines">

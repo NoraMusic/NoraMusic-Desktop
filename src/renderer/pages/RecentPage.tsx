@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import type { PlayHistoryEntry } from '../../shared';
+import { sizedArtworkUrl } from '../../shared/playlistArtwork';
 import { useDesktopClient, useLibrarySnapshot, usePlayerSnapshot, useQueueSnapshot } from '../client';
 import { useNavigation } from '../state/NavigationContext';
 import { useUI } from '../state/UIContext';
@@ -82,7 +83,7 @@ export const RecentPage: React.FC = () => {
             isActivePlaying: isCurrent && player.status === 'playing',
             isFav: favSet.has(entry.track.id),
             relativeText: formatRelative(entry.playedAtMs, now),
-            coverUrl: entry.track.artwork.url || '/assets/desktop/cover-1.jpg',
+            coverUrl: sizedArtworkUrl(entry.track.artwork.url || '/assets/desktop/cover-1.jpg', 'card'),
           };
         }),
     [favSet, library.recentHistory, player.status, player.track?.id]

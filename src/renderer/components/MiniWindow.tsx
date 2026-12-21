@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { MiniPlayerMode, MiniResizeEdge, PlayMode } from '../../shared';
 import { activeLyricIndex } from '../../shared/lyrics';
+import { sizedArtworkUrl } from '../../shared/playlistArtwork';
 import {
   useDesktopClient,
   useDesktopSettings,
@@ -233,6 +234,7 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({ standalone = false }) =>
   const [volumeHud, setVolumeHud] = useState<number | null>(null);
 
   const rootRef = useRef<HTMLDivElement>(null);
+  const lyricsListRef = useRef<HTMLDivElement>(null);
   const activeLyricRef = useRef<HTMLButtonElement | null>(null);
   const lastCollapsedModeRef = useRef<'compact' | 'artwork'>('compact');
   const volumeHudTimer = useRef<number | null>(null);
@@ -251,6 +253,16 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({ standalone = false }) =>
     }
   }, [viewMode]);
 
+  // Only the list should scroll. scrollIntoView also moves the oversized artwork backdrop's container.
+  const centerActiveLyric = useCallback((behavior: ScrollBehavior) => {
+    const list = lyricsListRef.current;
+    const line = activeLyricRef.current;
+    if (!list || !line) return;
+    const top = Math.max(0, line.offsetTop + (line.offsetHeight - list.clientHeight) / 2);
+    if (typeof list.scrollTo === 'function') list.scrollTo({ top, behavior });
+    else list.scrollTop = top;
+  }, []);
+
   // Observe real-time container height for continuous 3-state morphing
   useEffect(() => {
     const el = rootRef.current;
@@ -260,11 +272,12 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({ standalone = false }) =>
       const h = entry?.contentRect?.height ?? el.getBoundingClientRect().height;
       if (h > 0) {
         setObservedMode(miniModeFromHeight(h));
+        centerActiveLyric('instant');
       }
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [standalone, winState.miniMode]);
+  }, [centerActiveLyric, standalone, winState.miniMode]);
 
   // Sync standalone Electron window size only when programmatically requested
   const requestMode = useCallback(
@@ -309,14 +322,16 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({ standalone = false }) =>
     return () => window.removeEventListener('pointerdown', onPointerDown);
   }, [volumeOpen]);
 
-  // Space key toggles play/pause; Escape closes volume popover
+  // Escape dismisses the volume popover first, then returns to the main window.
   useEffect(() => {
     const active = standalone || winState.miniMode;
     if (!active) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
-      if (e.key === 'Escape' && volumeOpen) {
-        setVolumeOpen(false);
+      if (e.key === 'Escape' && !e.repeat && (volumeOpen || standalone)) {
+        e.preventDefault();
+        if (volumeOpen) setVolumeOpen(false);
+        else void client.app.showMainWindow();
         return;
       }
       if (e.code !== 'Space' || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -355,11 +370,8 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({ standalone = false }) =>
   // Smoothly scroll active lyric line into view inside Expanded Lyrics drawer
   useEffect(() => {
     if (viewMode !== 'expanded' || drawerTab !== 'lyrics') return;
-    const el = activeLyricRef.current;
-    if (el && typeof el.scrollIntoView === 'function') {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }
-  }, [activeLyricIdx, drawerTab, viewMode]);
+    centerActiveLyric('smooth');
+  }, [activeLyricIdx, centerActiveLyric, drawerTab, lyrics.playId, viewMode]);
 
   const flashVolumeHud = useCallback((vol: number) => {
     setVolumeHud(vol);
@@ -907,7 +919,7 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({ standalone = false }) =>
 
           {/* Artwork Hero Section (full height in Artwork mode, fixed 268px in Expanded mode) */}
           <div className="mini-artwork-surface">
-            <img className="mini-artwork-bg" src={coverUrl} alt="" draggable={false} />
+            <img className="mini-artwork-bg" src={sizedArtworkUrl(coverUrl, 'large')} alt="" draggable={false} />
 
             {/* Absolute floating top bar with bare macOS dots + Dark Liquid Glass capsule */}
             <div className="mini-floating-top">{renderTopControls(true)}</div>
@@ -982,7 +994,7 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({ standalone = false }) =>
               {drawerTab === 'lyrics' ? (
                 <div className="mini-lyrics-panel" role="tabpanel" aria-label="实时歌词">
                   {lyricLines.length > 0 ? (
-                    <div className="mini-lyrics-list">
+                    <div className="mini-lyrics-list" ref={lyricsListRef}>
                       {lyricLines.map((line, index) => {
                         const isActive = index === activeLyricIdx;
                         return (

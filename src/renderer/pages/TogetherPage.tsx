@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from 'react';
 import type { CatalogSearchState, Result, TrackSummary } from '../../shared';
+import { sizedArtworkUrl } from '../../shared/playlistArtwork';
 import {
   ROOM_CODE_MAX, ROOM_ID, ROOM_NAME_MAX, ROOM_TEXT_MAX, roomCanManage, roomCanPlay, roomEntryError, roomPosition, utf8Length,
   type CreateRoomInput, type RecentRoom, type RoomAction, type RoomRole, type RoomSnapshot, type TogetherState,
@@ -972,7 +973,7 @@ function LiveRoom({
               <div className="tg-stage-row">
                 <div className={`tg-stage-art ${coverUrl ? '' : 'is-empty'}`}>
                   {coverUrl ? (
-                    <img className="img-fill" src={coverUrl} alt="" />
+                    <img className="img-fill" src={sizedArtworkUrl(coverUrl, 'card')} alt="" />
                   ) : (
                     <div className="tg-vinyl-placeholder" aria-hidden="true">
                       <span className="tg-vinyl-ring" />

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { TrackKey, TrackSummary } from '../../shared';
+import { sizedArtworkUrl } from '../../shared/playlistArtwork';
 import { useDesktopClient, usePlayerSnapshot } from '../client';
 import { useNavigation } from '../state/NavigationContext';
 import { useUI } from '../state/UIContext';
@@ -536,7 +537,7 @@ export const TrackStream: React.FC<TrackStreamProps> = ({
                 <div className="fav-grid-art">
                   <img
                     className="img-fill"
-                    src={track.artwork.url || FALLBACK_COVER}
+                    src={sizedArtworkUrl(track.artwork.url || FALLBACK_COVER, 'card')}
                     alt=""
                     loading="lazy"
                     decoding="async"

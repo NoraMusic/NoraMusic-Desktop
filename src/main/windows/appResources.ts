@@ -1,5 +1,6 @@
 import { readFile, realpath } from 'node:fs/promises';
 import { basename, dirname, extname, join } from 'node:path';
+import { sizedArtworkUrl, type ArtworkSize } from '../../shared/playlistArtwork';
 import { artworkPlaylistId, artworkTrackId } from '../catalog/trackArtwork';
 import { backgroundType, BACKGROUND_PREFIX } from '../settings/backgroundService';
 import { openLocal } from '../playback/mediaBroker';
@@ -53,9 +54,9 @@ const PLACEHOLDER = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"
 export function createRendererProtocol(
   renderer: string, artwork: string, remoteArtwork: RemoteArtwork,
   background?: { directory: string; current: () => string },
-  readTrackArtwork?: (id: string) => Promise<ArtworkImage | undefined>,
+  readTrackArtwork?: (id: string, size?: ArtworkSize) => Promise<ArtworkImage | undefined>,
   readAccountAvatar?: (id: string) => CloudAvatarImage | undefined,
-  readPlaylistArtwork?: (id: string) => Promise<{ image?: ArtworkImage; fallback: string } | undefined>,
+  readPlaylistArtwork?: (id: string, size?: ArtworkSize) => Promise<{ image?: ArtworkImage; fallback: string } | undefined>,
   readPluginIcon?: (id: string) => Promise<{ bytes: Buffer; mime: string } | undefined> | undefined,
 ) {
   return async function render(request: Request): Promise<Response> {
@@ -94,17 +95,18 @@ export function createRendererProtocol(
     }
     const remote = /^\/catalog-art\/([a-f0-9]{64})$/.exec(path);
     const trackId = artworkTrackId(path);
+    const size = url.search === '?size=large' ? 'large' : url.search === '?size=card' ? 'card' : undefined;
     if (remote || trackId) {
-      const image = trackId ? await readTrackArtwork?.(trackId) : await remoteArtwork.read(remote![1]);
+      const image = trackId ? await readTrackArtwork?.(trackId, size) : await remoteArtwork.read(remote![1], { size });
       if (image) return respond(request, new Uint8Array(image.bytes), image.mime, UI_POLICY);
       return respond(request, PLACEHOLDER, MIME['.svg'], UI_POLICY);
     }
     const playlistId = artworkPlaylistId(path);
     if (playlistId) {
-      const cover = await readPlaylistArtwork?.(playlistId);
+      const cover = await readPlaylistArtwork?.(playlistId, size);
       if (cover?.image) return respond(request, new Uint8Array(cover.image.bytes), cover.image.mime, UI_POLICY);
       if (cover && audioCoverUrl(cover.fallback)) {
-        return render(new Request(new URL(cover.fallback, APP_ORIGIN), { method: request.method, signal: request.signal }));
+        return render(new Request(new URL(sizedArtworkUrl(cover.fallback, size), APP_ORIGIN), { method: request.method, signal: request.signal }));
       }
       return respond(request, PLACEHOLDER, MIME['.svg'], UI_POLICY);
     }
@@ -150,10 +152,14 @@ export function createAudioProtocol(desktop: string, cover?: { current: () => st
       return serve(request, join(desktop, 'audio.js'), MIME['.js'], AUDIO_POLICY);
     }
     if (cover && request.url === cover.current() && request.url.startsWith(`${AUDIO_ORIGIN}/cover/`)) {
-      return cover.read(new Request(APP_ORIGIN + new URL(request.url).pathname.slice('/cover'.length), { method: request.method, signal: request.signal }));
+      return cover.read(new Request(mediaArtworkUrl(request.url), { method: request.method, signal: request.signal }));
     }
     return missing();
   };
+}
+
+export function mediaArtworkUrl(audioUrl: string): string {
+  return sizedArtworkUrl(APP_ORIGIN + new URL(audioUrl).pathname.slice('/cover'.length), 'large');
 }
 
 function isBundledAsset(path: string): boolean {

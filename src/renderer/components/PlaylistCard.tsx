@@ -1,5 +1,6 @@
 import React from 'react';
 import type { PlaylistSummary } from '../../shared';
+import { sizedArtworkUrl } from '../../shared/playlistArtwork';
 import { useDesktopClient } from '../client';
 import { useNavigation } from '../state/NavigationContext';
 import { useUI } from '../state/UIContext';
@@ -85,7 +86,7 @@ export const PlaylistCard: React.FC<PlaylistCardProps> = ({
         ) : (
           <img
             className="img-fill"
-            src={playlist.artwork.url}
+            src={sizedArtworkUrl(playlist.artwork.url, 'card')}
             alt={playlist.name}
             loading="lazy"
             draggable={false}

@@ -83,6 +83,40 @@ describe('MiniWindow Apple Music 3-state resizable UI', () => {
     expect(screen.getByRole('button', { name: '关闭迷你播放器' })).toBeInTheDocument();
   });
 
+  it('centers a sought lyric within its list without scrolling the surrounding window', async () => {
+    const client = new MemoryDesktopClient({ persist: false, role: 'mini' });
+    const { container } = renderMini(client);
+    fireEvent.click(await screen.findByRole('button', { name: '歌词' }));
+
+    const list = container.querySelector<HTMLElement>('.mini-lyrics-list')!;
+    const line = list.querySelectorAll<HTMLButtonElement>('.mini-lyric-line')[5];
+    Object.defineProperty(list, 'clientHeight', { value: 100 });
+    Object.defineProperties(line, { offsetTop: { value: 240 }, offsetHeight: { value: 32 } });
+    list.scrollTo = vi.fn();
+    line.scrollIntoView = vi.fn();
+
+    fireEvent.click(line);
+    expect(line).toHaveClass('active');
+    expect(list.scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 206 }));
+    expect(line.scrollIntoView).not.toHaveBeenCalled();
+  });
+
+  it('lets Escape dismiss the volume popup before returning from the standalone player', async () => {
+    const client = new MemoryDesktopClient({ persist: false, role: 'mini' });
+    const showMain = vi.spyOn(client.app, 'showMainWindow');
+    renderMini(client);
+    fireEvent.click(await screen.findByRole('button', { name: '歌词' }));
+    fireEvent.click(screen.getByRole('button', { name: '音量控制' }));
+    expect(screen.getByRole('dialog', { name: '调节音量' })).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: '调节音量' })).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape', repeat: true });
+    expect(showMain).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(showMain).toHaveBeenCalledTimes(1);
+  });
+
   it('supports transport, shuffle/repeat, time toggle, wheel volume, and Space play/pause', async () => {
     const client = new MemoryDesktopClient();
     const togglePlay = vi.spyOn(client.player, 'togglePlay');

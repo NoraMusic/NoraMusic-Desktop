@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { trackKeyToId, type TrackSummary } from '../../shared';
+import { sizedArtworkUrl } from '../../shared/playlistArtwork';
 import { CatalogService, type CatalogProvider } from '../catalog/catalogService';
 import { RemoteArtwork } from '../catalog/remoteArtwork';
 import { applyCloudCollections } from '../cloud/applyCloudCollections';
@@ -43,6 +44,60 @@ class ArtworkNetwork extends NetworkBroker {
       : new Response(jpeg);
   }
 }
+
+it('upgrades a synced Kuwo thumbnail for playback, reuses it across windows and falls back offline', async () => {
+  const thumb = 'https://img2.kuwo.cn/star/albumcover/120/a/b/cover.jpg';
+  const large = thumb.replace('/120/', '/1000/');
+  const card = thumb.replace('/120/', '/500/');
+  const network = new ArtworkNetwork();
+  const remote = new RemoteArtwork(network);
+  const library = new LibraryService(remoteTestStorage().storage, '/unused', () => {});
+  const saved = cloudTrack({ schemaVersion: 1, key: 'kw:42', title: 'Song', artistNames: ['Singer'], coverUrl: thumb });
+  await library.rememberRemote([saved]);
+  const catalog = new CatalogService(library, undefined, remote);
+  const provider = coverProvider(origin => origin === new URL(thumb).origin, vi.fn());
+  provider.registration.platforms = ['kw'];
+  const stop = catalog.register(provider);
+  const render = createRendererProtocol('/unused', '/unused', remote, undefined, (id, size) => catalog.readTrackArtwork(id, size));
+  const url = library.trackById(saved.track.id)!.artwork.url;
+  const audio = audioCoverUrl(url)!;
+  const media = createAudioProtocol('/unused', { current: () => audio, read: render });
+  await render(new Request(url));
+  await Promise.all([render(new Request(sizedArtworkUrl(url, 'large'))), media(new Request(audio))]);
+  expect(network.requests).toEqual([thumb, large]);
+  network.offline = true;
+  expect((await render(new Request(sizedArtworkUrl(url, 'card')))).headers.get('content-type')).toBe('image/jpeg');
+  expect(network.requests).toEqual([thumb, large, card]);
+  stop();
+  expect((await render(new Request(sizedArtworkUrl(url, 'large')))).headers.get('content-type')).toBe('image/svg+xml');
+});
+
+it('shares a cover lookup across sizes without leaking or requesting ungranted variants', async () => {
+  const large = 'https://covers.example.com/album/large.webp';
+  const network = new ArtworkNetwork();
+  const remote = new RemoteArtwork(network);
+  const library = new LibraryService(remoteTestStorage().storage, '/unused', () => {});
+  const saved = cloudTrack({ schemaVersion: 1, key: 'qs:42', title: 'Song', artistNames: ['Singer'] });
+  await library.rememberRemote([saved]);
+  const search = vi.fn(async () => ({ items: [
+    { platform: 'qs', trackId: '42', artworkUrl: cover, artworkLargeUrl: large },
+  ] }));
+  const catalog = new CatalogService(library, undefined, remote);
+  const allowed = (origin: string) => origin === new URL(cover).origin;
+  catalog.register(coverProvider(allowed, search));
+  const { id } = saved.track;
+  await Promise.all([catalog.readTrackArtwork(id), catalog.readTrackArtwork(id, 'large')]);
+  expect(search).toHaveBeenCalledOnce();
+  expect(network.requests).toEqual([cover, large]);
+  expect(library.remoteTrackById(id)?.artworkSource?.largeUrl).toBe(large);
+  expect(JSON.stringify(library.trackById(id))).not.toContain('covers.example.com');
+
+  const ref = remote.issueWithSource(cover, 'denied', new AbortController().signal, allowed, false, undefined,
+    { largeUrl: 'https://ungranted.example.com/large.webp' })!;
+  expect(ref.source.largeUrl).toBeUndefined();
+  expect((await remote.read(ref.artwork.url.split('/').at(-1)!, { size: 'large' }))?.bytes).toEqual(jpeg);
+  expect(network.requests).toEqual([cover, large, cover]);
+});
 
 it('reuses a resolved cover across app sessions and respects both artwork origins', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'nora-cover-test-'));

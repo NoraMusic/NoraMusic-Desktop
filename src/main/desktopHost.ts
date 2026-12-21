@@ -43,7 +43,7 @@ import { PlaybackLyrics } from './playback/playbackLyrics';
 import { createEmptyBootstrapSnapshot } from './runtime/defaultSnapshot';
 import { DesktopRuntime } from './runtime/desktopRuntime';
 import { SettingsService } from './settings/settingsService';
-import { APP_ORIGIN, AUDIO_ORIGIN, AUDIO_PAGE, audioCoverUrl, createAudioProtocol, createRendererProtocol } from './windows/appResources';
+import { APP_ORIGIN, AUDIO_ORIGIN, AUDIO_PAGE, audioCoverUrl, createAudioProtocol, createRendererProtocol, mediaArtworkUrl } from './windows/appResources';
 import { WindowManager, type WindowAdapter } from './windows/windowManager';
 
 const PRESERVE_BOUNDS = { main: { width: 1240, height: 820 }, mini: { width: 364, height: 138 }, lyric: { width: 820, height: 420 } };
@@ -230,7 +230,7 @@ export class DesktopHost {
       async (track, signal) => {
         const cover = audioCoverUrl(track.artwork.url);
         if (!cover || !this.rendererResources) return;
-        const response = await this.rendererResources(new Request(APP_ORIGIN + new URL(cover).pathname.slice('/cover'.length), { signal }));
+        const response = await this.rendererResources(new Request(mediaArtworkUrl(cover), { signal }));
         const mime = response.headers.get('content-type') ?? '';
         if (!response.ok || !['image/jpeg', 'image/png', 'image/webp'].includes(mime)) return;
         const bytes = Buffer.from(await response.arrayBuffer());
@@ -271,8 +271,8 @@ export class DesktopHost {
       && (permission === 'speaker-selection' || (permission === 'media' && details.mediaType === 'audio')));
     const renderer = createRendererProtocol(join(this.desktop, '..', 'renderer'), join(this.dataDir, 'artwork'), this.artwork, {
       directory: this.background.directory, current: () => this.settings.snapshot().bgSrc,
-    }, (id) => this.catalog.readTrackArtwork(id), (id) => this.cloud.readAccountAvatar(id),
-    (id) => this.catalog.readCloudPlaylistArtwork(id), (id) => this.plugins.readStoreIcon(id));
+    }, (id, size) => this.catalog.readTrackArtwork(id, size), (id) => this.cloud.readAccountAvatar(id),
+    (id, size) => this.catalog.readCloudPlaylistArtwork(id, size), (id) => this.plugins.readStoreIcon(id));
     this.rendererResources = renderer;
     await this.storageManager.restore();
     await this.library.limitBrowsedTracks(() => [

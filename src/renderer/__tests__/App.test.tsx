@@ -16,7 +16,8 @@ describe('NoraMusic Desktop Frontend (F01 / F02 / F03)', () => {
   it('enables multiple sources in settings, reorders them, and supports both ways of disabling them', async () => {
     client = new MemoryDesktopClient({ persist: false });
     render(<App client={client} />);
-    fireEvent.click(await screen.findByRole('button', { name: /LX 主源/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /设置/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '音乐源' }));
     const primary = await screen.findByRole('switch', { name: /启用音源：LX 聚合主源/ });
     const backup = screen.getByRole('switch', { name: '启用音源：LX 公益备用源' });
     expect(primary).toBeChecked();
@@ -28,7 +29,8 @@ describe('NoraMusic Desktop Frontend (F01 / F02 / F03)', () => {
     expect(within(priority).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
       expect.stringContaining('LX 聚合主源'), expect.stringContaining('LX 公益备用源'),
     ]);
-    expect(screen.getByRole('button', { name: /已启用 2 个音源.*运行正常/ })).toBeVisible();
+    expect(screen.getByText('已启用 2 个音源')).toBeVisible();
+    expect(backup).toBeChecked();
 
     fireEvent.click(screen.getByRole('button', { name: '上移音源：LX 公益备用源' }));
     await waitFor(() => expect(within(priority).getAllByRole('listitem')[0]).toHaveTextContent('LX 公益备用源'));
@@ -118,6 +120,29 @@ describe('NoraMusic Desktop Frontend (F01 / F02 / F03)', () => {
     });
   });
 
+  it('requests a large cover only for the visible full player and expanded mini player', async () => {
+    client = new MemoryDesktopClient({ persist: false });
+    const snapshot = await client.app.bootstrap();
+    if (!snapshot.ok || !snapshot.data.player.track) throw new Error('Missing test track');
+    const url = `app://noramusic/catalog-art/${'b'.repeat(64)}`;
+    snapshot.data.player.track = { ...snapshot.data.player.track, artwork: { kind: 'remote', url } };
+    vi.spyOn(client.app, 'bootstrap').mockResolvedValue(snapshot);
+    const { container } = render(<App client={client} />);
+    await screen.findByTitle('网易云曲库');
+    expect(container.querySelector('#pb-art-img')).toHaveAttribute('src', url);
+    expect(container.querySelector('.fp-cover img')).toHaveAttribute('src', url);
+    fireEvent.click(screen.getByRole('button', { name: '展开全屏播放' }));
+    expect(container.querySelector('.fp-cover img')).toHaveAttribute('src', `${url}?size=large`);
+    fireEvent.click(screen.getByRole('tab', { name: '黑胶' }));
+    expect(container.querySelector('.vinyl-label img')).toHaveAttribute('src', `${url}?size=large`);
+    fireEvent.click(screen.getByRole('button', { name: '收起全屏播放' }));
+    fireEvent.click(screen.getByRole('button', { name: '迷你播放器' }));
+    const compact = await screen.findByRole('button', { name: '展开全出血大封面模式' });
+    expect(compact.querySelector('img')).toHaveAttribute('src', url);
+    fireEvent.click(compact);
+    expect(document.querySelector('.mini-artwork-bg')).toHaveAttribute('src', `${url}?size=large`);
+  });
+
   it('controls playback dock, queue drawer, fullplay (cover/vinyl/pure + Esc), and desktop lyric lock/unlock (F02)', async () => {
     client = new MemoryDesktopClient({ persist: false });
     render(<App client={client} />);
@@ -146,7 +171,7 @@ describe('NoraMusic Desktop Frontend (F01 / F02 / F03)', () => {
     fireEvent.click(screen.getByRole('button', { name: '桌面歌词' }));
     expect(await screen.findByRole('region', { name: '桌面歌词' })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: '锁定桌面歌词' }));
+    fireEvent.click(screen.getByRole('button', { name: '锁定穿透' }));
     expect(screen.getByRole('region', { name: '桌面歌词' })).toHaveClass('locked');
 
     fireEvent.keyDown(window, { key: 'u', ctrlKey: true, altKey: true });

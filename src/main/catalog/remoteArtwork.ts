@@ -1,11 +1,15 @@
 import type { ArtworkRef } from '../../shared';
-import { NO_ARTWORK } from '../../shared/playlistArtwork';
+import { NO_ARTWORK, type ArtworkSize } from '../../shared/playlistArtwork';
 import { sha256 } from '../plugin/artifact';
 import { boundedBody, hostname, httpsUrl, type NetworkBroker } from '../plugin/network';
 import { ARTWORK_TTL, ArtworkDiskCache, MAX_IMAGE_BYTES, type ArtworkData } from './artworkDiskCache';
+import { artworkVariant } from './artworkVariant';
+import { catalogArtworkId } from './trackArtwork';
 
 interface ArtworkLease {
+  scope: string;
   url: URL;
+  largeUrl?: string;
   cacheKey: string;
   lookup: boolean;
   lookupOrigins: Map<string, string>;
@@ -27,6 +31,7 @@ export interface ArtworkImage extends ArtworkData { mime: string; expiresAt: num
 
 export interface ArtworkSource {
   url: string;
+  largeUrl?: string;
   lookup: boolean;
   lookupOrigins?: Record<string, string>;
 }
@@ -64,7 +69,7 @@ export class RemoteArtwork {
 
   issueWithSource(
     value: unknown, scope: string, signal: AbortSignal, allows: ArtworkLease['allows'], lookup = false, origins?: unknown,
-    options?: { json: unknown; fallback: unknown },
+    options?: { json: unknown; fallback: unknown } | { largeUrl: unknown },
   ):
     { artwork: ArtworkRef; source: ArtworkSource } | undefined {
     if (typeof value !== 'string' || signal.aborted) return;
@@ -72,20 +77,28 @@ export class RemoteArtwork {
     try { url = httpsUrl(value); } catch { return; }
     if (!allows(url.origin)) return;
     const lookupOrigins = readLookupOrigins(lookup ? origins : undefined, allows);
-    const json = options && readJsonLookup(options.json);
-    if (options && (!lookup || !json)) return;
+    const jsonOptions = options && 'json' in options ? options : undefined;
+    const json = jsonOptions && readJsonLookup(jsonOptions.json);
+    if (jsonOptions && (!lookup || !json)) return;
     let fallback: URL | undefined;
-    if (typeof options?.fallback === 'string') {
+    if (typeof jsonOptions?.fallback === 'string') {
       try {
-        const candidate = httpsUrl(options.fallback);
+        const candidate = httpsUrl(jsonOptions.fallback);
         if (allows(candidate.origin)) fallback = candidate;
       } catch { /* Leave out an invalid fallback. */ }
+    }
+    let largeUrl: string | undefined;
+    if (!lookup && options && 'largeUrl' in options && typeof options.largeUrl === 'string') {
+      try {
+        const candidate = httpsUrl(options.largeUrl);
+        if (candidate.href !== url.href && allows(candidate.origin)) largeUrl = candidate.href;
+      } catch { /* Keep the original artwork. */ }
     }
     const cacheParts: unknown[] = lookupOrigins.size ? [lookup, url.href, [...lookupOrigins].sort()] : [lookup, url.href];
     if (json) cacheParts.push(json, fallback?.href);
     const cacheKey = sha256(JSON.stringify(cacheParts));
-    const id = sha256(JSON.stringify([scope, cacheKey]));
-    const lease = this.leases.get(id) ?? { url, cacheKey, lookup, lookupOrigins, json, fallback, allows, signal };
+    const id = sha256(JSON.stringify(largeUrl ? [scope, cacheKey, largeUrl] : [scope, cacheKey]));
+    const lease = this.leases.get(id) ?? { scope, url, largeUrl, cacheKey, lookup, lookupOrigins, json, fallback, allows, signal };
     this.leases.delete(id);
     this.leases.set(id, lease);
     if (this.leases.size > 8192) {
@@ -95,13 +108,24 @@ export class RemoteArtwork {
     }
     return {
       artwork: { kind: 'remote', url: `app://noramusic/catalog-art/${id}` },
-      source: { url: url.href, lookup, ...(lookupOrigins.size && { lookupOrigins: Object.fromEntries(lookupOrigins) }) },
+      source: { url: url.href, lookup, ...(largeUrl && { largeUrl }), ...(lookupOrigins.size && { lookupOrigins: Object.fromEntries(lookupOrigins) }) },
     };
   }
 
-  async read(id: string, { cacheOnly = false }: { cacheOnly?: boolean } = {}): Promise<ArtworkImage | undefined> {
+  async read(id: string, { cacheOnly = false, size }: { cacheOnly?: boolean; size?: ArtworkSize } = {}): Promise<ArtworkImage | undefined> {
     const lease = this.leases.get(id);
     if (!lease || lease.signal.aborted || !lease.allows(lease.url.origin)) return;
+    if (size && !lease.lookup) {
+      const variant = lease.largeUrl ?? artworkVariant(lease.url, size);
+      if (variant) {
+        // Reuse the normal authorization, request coalescing and URL-based disk key.
+        // A failed upgrade can still use the original cached thumbnail offline.
+        const key = catalogArtworkId(this.issue(variant, lease.scope, lease.signal, lease.allows).url);
+        const image = key && await this.read(key, { cacheOnly });
+        if (image) return image;
+        if (lease.signal.aborted || !lease.allows(lease.url.origin)) return;
+      }
+    }
     const cached = this.images.get(id);
     if (cached) {
       this.images.delete(id);

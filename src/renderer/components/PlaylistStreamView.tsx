@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import type { PlaylistSummary, TrackKey, TrackSummary } from '../../shared';
-import { isPlaceholderArtwork } from '../../shared/playlistArtwork';
+import { isPlaceholderArtwork, sizedArtworkUrl } from '../../shared/playlistArtwork';
 import { useDesktopClient, useQueueSnapshot } from '../client';
 import { useNavigation } from '../state/NavigationContext';
 import { useUI } from '../state/UIContext';
@@ -310,7 +310,7 @@ export const PlaylistStreamView: React.FC<PlaylistStreamViewProps> = ({
                 >
                   <img
                     className="img-fill"
-                    src={track.artwork.url || FALLBACK_COVER}
+                    src={sizedArtworkUrl(track.artwork.url || FALLBACK_COVER, 'card')}
                     alt=""
                     loading="lazy"
                     decoding="async"
@@ -330,7 +330,7 @@ export const PlaylistStreamView: React.FC<PlaylistStreamViewProps> = ({
 
           <div className="ps-hero-main">
             <div className="ps-hero-art" aria-hidden="true">
-              <img className="img-fill" src={playlist.artwork.url} alt="" />
+              <img className="img-fill" src={sizedArtworkUrl(playlist.artwork.url, 'card')} alt="" />
               {importMeta && (
                 <span className="ps-hero-art-badge">{importMeta.badgeLabel}</span>
               )}

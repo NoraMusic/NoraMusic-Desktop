@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { activeLyricIndex } from '../../shared/lyrics';
+import { sizedArtworkUrl } from '../../shared/playlistArtwork';
 import { TimedLyric } from './TimedLyric';
 import type { PlayMode } from '../../shared';
 import {
@@ -108,6 +109,8 @@ export const FullPlay: React.FC = () => {
   const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const track = player.track;
+  const coverUrl = track?.artwork.url || '/assets/desktop/cover-1.jpg';
+  const foregroundUrl = ui.fullPlay && !ui.fpPure ? sizedArtworkUrl(coverUrl, 'large') : coverUrl;
   const isPlaying = player.status === 'playing';
   const isFav = track ? library.favoriteTrackIds.includes(track.id) : false;
   const durationMs = position.durationMs ?? player.durationMs;
@@ -233,18 +236,18 @@ export const FullPlay: React.FC = () => {
     >
       <img
         className="fp-bg-img"
-        src={track?.artwork.url || '/assets/desktop/cover-1.jpg'}
+        src={coverUrl}
         alt=""
       />
       <img
         className="fp-bg-orb"
-        src={track?.artwork.url || '/assets/desktop/cover-1.jpg'}
+        src={coverUrl}
         alt=""
         aria-hidden="true"
       />
       <img
         className="fp-bg-orb-2"
-        src={track?.artwork.url || '/assets/desktop/cover-1.jpg'}
+        src={coverUrl}
         alt=""
         aria-hidden="true"
       />
@@ -441,7 +444,7 @@ export const FullPlay: React.FC = () => {
                 <div className="vinyl-aura" aria-hidden="true">
                   <img
                     className="vinyl-aura-img"
-                    src={track?.artwork.url || '/assets/desktop/cover-1.jpg'}
+                    src={coverUrl}
                     alt=""
                   />
                   <div className="vinyl-aura-corona" />
@@ -451,7 +454,7 @@ export const FullPlay: React.FC = () => {
                     <div className="vinyl-label">
                       <img
                         className="img-fill"
-                        src={track?.artwork.url || '/assets/desktop/cover-1.jpg'}
+                        src={foregroundUrl}
                         alt=""
                       />
                     </div>
@@ -531,7 +534,7 @@ export const FullPlay: React.FC = () => {
                 <div className="fp-cover-aura" aria-hidden="true">
                   <img
                     className="fp-cover-aura-img"
-                    src={track?.artwork.url || '/assets/desktop/cover-1.jpg'}
+                    src={coverUrl}
                     alt=""
                   />
                 </div>
@@ -547,7 +550,7 @@ export const FullPlay: React.FC = () => {
                 >
                   <img
                     className="img-fill"
-                    src={track?.artwork.url || '/assets/desktop/cover-1.jpg'}
+                    src={foregroundUrl}
                     alt=""
                   />
                 </div>
@@ -876,7 +879,7 @@ export const FullPlay: React.FC = () => {
           <div style={{ width: 38, height: 38, borderRadius: 8, overflow: 'hidden', flexShrink: 0 }}>
             <img
               className="img-fill"
-              src={track?.artwork.url || '/assets/desktop/cover-1.jpg'}
+              src={coverUrl}
               alt=""
             />
           </div>
